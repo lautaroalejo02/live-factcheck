@@ -9,9 +9,21 @@ on a slow socket write. Background tasks:
 * Scribe reader (`scribe-reader`): reads Scribe events. Partials and the final
   `transcript.delta` of each turn go straight to the outbox. Final turns,
   speaker merges are queued for the worker. Speaker names are applied at once.
-* worker (`scribe-worker`): takes queued final turns and merges one at a time,
-  so the buffer and the ledger never see two lane runs at once. A slow
-  fact-check delays later *cards*, never audio forwarding or transcript deltas.
+* worker (`scribe-worker`): the serial lane. Takes queued final turns and merges
+  one at a time, in arrival order, and does only the cheap part: buffer, triage,
+  rhetoric cards, the buffer/ledger half of a merge. It never waits for a fact-check.
+* fact-check jobs (`scribe-factcheck`): the slow part of a turn (rewrite, cache,
+  search, escalation, claim store, contradiction judging) and the contradiction
+  recheck after a merge. They run concurrently, at most `factcheck_concurrency` at
+  a time, and emit each card as soon as it is ready. Cards of different turns may
+  therefore leave in a different order than the turns arrived; a card always
+  follows its own turn's transcript delta.
+
+Merge ordering rule: a merge is applied by the worker in arrival order with the
+turns (buffer, ledger rows and aliases, `speakers.merged` frame), and its recheck
+runs as a job afterwards. A job already in flight resolves its speaker when it
+stores the claim, so a claim that finishes after the merge is stored under the
+canonical id and searches the canonical speaker's claims itself.
 
 Audio goes from `audio.chunk` to the Scribe socket inside `handle()`, which is a
 quick send, so a lane run cannot hold it up either.
@@ -25,13 +37,13 @@ import binascii
 import contextlib
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from live_factcheck.config import Settings, key_configured
 from live_factcheck.fixtures import Fixture, FixtureMerge, FixtureUtterance, UnknownFixture, load_fixture
 from live_factcheck.ledger import Ledger
-from live_factcheck.pipeline import LaneServices, Pipeline, services_for_fixture
+from live_factcheck.pipeline import FactJob, LaneServices, Pipeline, services_for_fixture
 from live_factcheck.protocol import (
     AudioAck,
     AudioChunk,
@@ -106,6 +118,9 @@ class SessionEngine:
         self._reader_task: asyncio.Task[None] | None = None
         self._worker_task: asyncio.Task[None] | None = None
         self._work: asyncio.Queue[AsrEvent] = asyncio.Queue()
+        # Slow-phase jobs in flight or waiting for a slot. `_slots` bounds how many run.
+        self._jobs: set[asyncio.Task[None]] = set()
+        self._slots = asyncio.Semaphore(max(1, settings.factcheck_concurrency))
         self._services: LaneServices | None = None
         self._names: dict[str, str] = {}
         # Merges seen by the reader but not yet applied by the worker. The reader
@@ -263,6 +278,14 @@ class SessionEngine:
             await connection.close()
         await _cancel(reader)
         await _cancel(worker)
+        # The worker is gone, so no new job can start while these are cancelled.
+        jobs = list(self._jobs)
+        for job in jobs:
+            job.cancel()
+        for job in jobs:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await job
+        self._jobs.clear()
         self._work = asyncio.Queue()
         self._pending_aliases.clear()
 
@@ -403,25 +426,27 @@ class SessionEngine:
     # -- live: worker -------------------------------------------------------
 
     async def _work_loop(self) -> None:
-        """Run final turns and merges through the pipeline, one at a time, in order."""
+        """The serial lane: final turns and merges, one at a time, in arrival order.
+
+        Only the cheap, order-sensitive part runs here. Anything slow is handed to
+        `_launch`, so one slow fact-check never delays the next turn's triage.
+        """
 
         while True:
             item = await self._work.get()
             try:
-                messages = await self._process(item)
+                await self._process(item)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 logger.exception("pipeline failed on a turn")
                 self._report_internal(exc)
-                continue
-            self.emit(*messages)
 
-    async def _process(self, item: AsrEvent) -> list[ServerMessage]:
+    async def _process(self, item: AsrEvent) -> None:
         services = self._services
         session_id = self.session_id
         if services is None or session_id is None:
-            return []
+            return
         if isinstance(item, AsrUtterance):
             canonical = self.pipeline.buffer.resolve(item.speaker_id)
             turn = FixtureUtterance(
@@ -434,25 +459,59 @@ class SessionEngine:
                 text=item.text,
                 is_final=True,
             )
-            batch = await self.pipeline.consume_utterance(session_id, turn, services)
+            started = await self.pipeline.begin_utterance(session_id, turn, services)
             # The reader already sent this turn's final delta; do not send it twice.
-            return [
-                message
-                for message in batch
-                if not (isinstance(message, TranscriptDelta) and message.utterance_id == item.utterance_id)
-            ]
-        if isinstance(item, AsrSpeakerMerge):
+            self.emit(
+                *(
+                    message
+                    for message in started.messages
+                    if not (isinstance(message, TranscriptDelta) and message.utterance_id == item.utterance_id)
+                )
+            )
+            if started.fact is not None:
+                job: FactJob = started.fact
+                self._launch(lambda: self.pipeline.run_fact_check(job, services, self.emit_one), "fact-check")
+        elif isinstance(item, AsrSpeakerMerge):
             merge = FixtureMerge(
                 kind="speakers_merged",
                 from_speaker_id=item.from_speaker_id,
                 to_speaker_id=item.to_speaker_id,
                 to_speaker_label=item.to_speaker_label or self._names.get(item.to_speaker_id),
             )
-            batch = await self.pipeline.consume_merge(session_id, merge, services)
+            messages, moved = self.pipeline.apply_merge(session_id, merge)
+            self.emit(*messages)
             if self._pending_aliases.get(item.from_speaker_id) == item.to_speaker_id:
                 del self._pending_aliases[item.from_speaker_id]
-            return batch
-        return []
+            if moved:
+                self._launch(
+                    lambda: self.pipeline.recheck_merged(session_id, merge, moved, services, self.emit_one),
+                    "merge-recheck",
+                )
+
+    def emit_one(self, message: ServerMessage) -> None:
+        self.outbox.put_nowait(message)
+
+    def _launch(self, work: Callable[[], Awaitable[None]], what: str) -> None:
+        """Run slow work as its own task, `factcheck_concurrency` at a time.
+
+        An unexpected exception ends only this job: it is logged and reported once
+        as `internal_error`, exactly as a failing turn was before, and other jobs and
+        turns carry on. Cancellation (stop, disconnect) passes through.
+        """
+
+        async def run() -> None:
+            async with self._slots:
+                try:
+                    await work()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.exception("%s failed on a turn", what)
+                    self._report_internal(exc)
+
+        task = self._spawn(run(), "scribe-factcheck")
+        self._jobs.add(task)
+        task.add_done_callback(self._jobs.discard)
 
     # -- plumbing -----------------------------------------------------------
 

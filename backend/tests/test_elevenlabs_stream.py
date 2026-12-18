@@ -7,6 +7,7 @@ from http import HTTPStatus
 
 import pytest
 
+from live_factcheck.config import Settings
 from live_factcheck.guards import quote_verbatim
 from live_factcheck.providers.base import AsrUtterance, ProviderNotConfigured
 from live_factcheck.providers.elevenlabs import ElevenLabsScribeProvider
@@ -229,10 +230,20 @@ def test_transcript_and_audio_flow_while_a_fact_check_is_still_running() -> None
 
 
 def test_final_turns_run_through_the_pipeline_in_order_one_at_a_time() -> None:
+    """With FACTCHECK_CONCURRENCY=1 the slow phase is strictly one turn at a time, in order."""
+
     async def scenario() -> None:
         gate = asyncio.Event()
         checker = StubFactChecker(gate)
-        async with FakeScribe() as scribe, Backend(scribe.provider, StubLanes(factchecker=checker)) as backend:
+        settings = Settings(
+            duckdb_path=":memory:",
+            asr_provider="elevenlabs",
+            elevenlabs_api_key=API_KEY,
+            factcheck_concurrency=1,
+        )
+        async with FakeScribe() as scribe, Backend(
+            scribe.provider, StubLanes(factchecker=checker), settings=settings
+        ) as backend:
             client = await backend.client()
             await client.start_live()
             await wait_for(scribe.connected)

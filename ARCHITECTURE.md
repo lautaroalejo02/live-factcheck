@@ -59,9 +59,18 @@ One WebSocket is one session and one in-memory buffer. The DuckDB file is proces
 | --- | --- |
 | `replay` | Feeds a fixture through the pipeline. `session.stop` cancels it. A second replay while one runs gets `session_busy`. |
 | `scribe-reader` | Reads Scribe events. Sends partial and final `transcript.delta` frames at once, applies `speaker_names` at once, and queues final turns and `speakers_merged` for the worker. |
-| `scribe-worker` | Takes queued turns and merges one at a time and runs them through `Pipeline`, so the buffer and the ledger never see two lane runs at once. A slow fact-check delays later cards, never audio forwarding or transcript deltas. |
+| `scribe-worker` | The serial lane. Takes queued turns and merges one at a time, in arrival order, and runs only the cheap part: rolling buffer, triage, rhetoric cards, and the buffer and ledger half of a merge. It never waits for a fact-check. |
+| `scribe-factcheck` | One task per claim turn for the slow part (rewrite, cache, search, evidence judge, escalation, claim store, contradiction judging), and one per merge for the contradiction recheck. At most `FACTCHECK_CONCURRENCY` (default 3) run at once. |
 
-`session.stop`, a client disconnect, and an upstream failure all close the Scribe socket. Stop and disconnect also cancel the reader and worker (turns still queued are dropped). After an upstream failure the worker is kept so turns already queued still get their cards.
+`session.stop`, a client disconnect, and an upstream failure all close the Scribe socket. Stop and disconnect also cancel the reader, the worker, and every fact-check task (turns still queued are dropped). After an upstream failure the worker is kept so turns already queued still get their cards.
+
+### Live concurrency model
+
+A slow fact-check for one turn does not delay triage, rhetoric cards, or fact-checks for later turns. Cards from different turns can therefore leave in a different order than the turns arrived. A card always follows its own turn's `transcript.delta`. Replay is unchanged: it runs both phases of each turn back to back, in fixture order.
+
+Every ledger call and every buffer read or write is synchronous, so a block with no `await` is atomic on the event loop. The slow awaits sit between those blocks. Two identical claims in flight share one check: the cache lookup and the in-flight registration have no `await` between them. A claim is stored and its neighbors are read in one step, so of two claims that finish together the second sees the first.
+
+Merge ordering: the worker applies a merge in arrival order with the turns (buffer, ledger rows, aliases, the `speakers.merged` frame), and the contradiction recheck runs afterwards as a fact-check task. A fact-check already in flight resolves its speaker when it stores the claim, so a claim that finishes after the merge lands under the canonical id and searches that speaker's claims itself.
 
 ## WebSocket protocol
 

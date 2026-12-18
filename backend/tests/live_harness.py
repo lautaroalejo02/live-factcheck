@@ -281,7 +281,7 @@ async def wait_for(event: asyncio.Event) -> None:
 async def no_live_tasks(*, connected: bool = False) -> None:
     """Fail unless every session task has finished (no leaked reader, worker, replay or sender)."""
 
-    names = {"scribe-reader", "scribe-worker", "replay", "scribe-stream-pump"}
+    names = {"scribe-reader", "scribe-worker", "scribe-factcheck", "replay", "scribe-stream-pump"}
     if not connected:
         names.add("client-sender")  # the sender legitimately lives while the client socket is open
 

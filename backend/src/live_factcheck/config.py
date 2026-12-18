@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     ambiguous_min_confidence: float = 0.85
     contradiction_min_confidence: float = 0.70
     factcheck_min_confidence: float = 0.40
+    # Live mode: how many turns may be in their slow phase (rewrite, search, escalation,
+    # contradiction judging) at once. Values below 1 count as 1. Replay is unaffected.
+    factcheck_concurrency: int = 3
 
     elevenlabs_api_key: str = ""
     typesafe_api_key: str = ""

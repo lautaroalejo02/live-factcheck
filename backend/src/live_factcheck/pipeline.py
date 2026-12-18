@@ -6,8 +6,8 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 
 from live_factcheck.buffer import RollingSpeakerBuffer, Utterance
 from live_factcheck.config import Settings
@@ -70,6 +70,34 @@ class LaneServices:
     judge: ContradictionJudge
 
 
+Sink = Callable[[ServerMessage], None]
+
+
+@dataclass
+class FactJob:
+    """What the slow fact-check phase needs from the serial phase.
+
+    `utterance` is the buffer's own object, so a speaker merge that lands while the
+    job is in flight is visible through it. `window_text` is snapshotted by the serial
+    phase so the rewrite sees the context as of the turn, not as of whenever the job runs.
+    `started` is taken when the turn becomes a job, so `latency_ms` includes queueing.
+    """
+
+    session_id: str
+    utterance: Utterance
+    decision: TriageDecision
+    window_text: str
+    started: float = field(default_factory=time.perf_counter)
+
+
+@dataclass
+class TurnStart:
+    """Result of the serial phase: frames to send now, and the slow work to schedule."""
+
+    messages: list[ServerMessage]
+    fact: FactJob | None = None
+
+
 def services_for_fixture(fixture: Fixture) -> LaneServices:
     gold = gold_index(fixture)
     return LaneServices(
@@ -89,6 +117,14 @@ class Pipeline:
         self.buffer = RollingSpeakerBuffer(window_ms=settings.rolling_window_ms)
         self.emitted_pairs: set[tuple[str, str]] = set()
         self.degraded: set[str] = set()
+        # Live concurrency (see ARCHITECTURE.md, "Live concurrency model"). Every ledger
+        # call and every buffer read or write below is synchronous, so on the event loop
+        # a block with no `await` in it is atomic. The slow awaits sit between those
+        # blocks. These two sets cover what has to stay claimed across an await:
+        #   _inflight: normalized claim -> future of the one check paying for it.
+        #   _pairs_judging: claim pairs a judge call is already deciding.
+        self._inflight: dict[str, asyncio.Future[FactCheckResult | None]] = {}
+        self._pairs_judging: set[tuple[str, str]] = set()
 
     async def iter_fixture(
         self,
@@ -120,6 +156,26 @@ class Pipeline:
         event: FixtureUtterance,
         services: LaneServices,
     ) -> list[ServerMessage]:
+        """Replay path: both phases back to back, one list of frames in the original order."""
+
+        turn = await self.begin_utterance(session_id, event, services)
+        if turn.fact is not None:
+            await self.run_fact_check(turn.fact, services, turn.messages.append)
+        return turn.messages
+
+    async def begin_utterance(
+        self,
+        session_id: str,
+        event: FixtureUtterance,
+        services: LaneServices,
+    ) -> TurnStart:
+        """Serial phase: buffer, transcript delta, triage, rhetoric cards.
+
+        Must run one turn at a time in arrival order (it appends to the rolling buffer
+        and triage reads the question context). Returns the slow work as a `FactJob`
+        instead of running it.
+        """
+
         messages: list[ServerMessage] = []
         utterance = self.buffer.add(
             Utterance(
@@ -146,18 +202,24 @@ class Pipeline:
             )
         )
         if not utterance.is_final:
-            return messages
+            return TurnStart(messages)
 
         prior = self.buffer.last_question(utterance.start_ms)
-        decision = await self._triage(session_id, utterance, prior, services, messages)
+        decision = await self._triage(session_id, utterance, prior, services, messages.append)
         utterance.is_question = decision.is_question
         if decision.noise:
-            return messages
+            return TurnStart(messages)
 
-        self._rhetoric(session_id, utterance, prior, decision, messages)
+        self._rhetoric(session_id, utterance, prior, decision, messages.append)
         if decision.contains_verifiable_claim and not decision.is_question and not utterance.text.rstrip().endswith("?"):
-            await self._fact_and_contradiction(session_id, utterance, decision, services, messages)
-        return messages
+            job = FactJob(
+                session_id=session_id,
+                utterance=utterance,
+                decision=decision,
+                window_text=self.buffer.render_window(utterance.speaker_id, utterance.end_ms, None),
+            )
+            return TurnStart(messages, job)
+        return TurnStart(messages)
 
     async def consume_merge(
         self,
@@ -165,21 +227,51 @@ class Pipeline:
         event: FixtureMerge,
         services: LaneServices,
     ) -> list[ServerMessage]:
+        messages, moved = self.apply_merge(session_id, event)
+        await self.recheck_merged(session_id, event, moved, services, messages.append)
+        return messages
+
+    def apply_merge(self, session_id: str, event: FixtureMerge) -> tuple[list[ServerMessage], list[str]]:
+        """Serial, synchronous half of a merge: rewrite the buffer and the ledger.
+
+        Returns the `speakers.merged` frame and the ids of stored claims that changed
+        speaker. Everything here runs without an await, so no fact-check job can observe
+        the buffer and the ledger half-merged. A job that is still in flight stores its
+        claim later through `Ledger.add_claim`, which resolves aliases, so it lands under
+        the canonical speaker without any help from this method.
+        """
+
         affected = self.buffer.merge(event.from_speaker_id, event.to_speaker_id, event.to_speaker_label)
         moved = self.ledger.merge_speaker(session_id, event.from_speaker_id, event.to_speaker_id)
-        messages: list[ServerMessage] = [
-            SpeakersMerged(
-                session_id=session_id,
-                merges=[
-                    SpeakerMergeEntry(
-                        from_speaker_id=event.from_speaker_id,
-                        to_speaker_id=self.buffer.resolve(event.to_speaker_id),
-                        to_speaker_label=event.to_speaker_label,
-                    )
-                ],
-                affected_utterance_ids=affected,
-            )
-        ]
+        message = SpeakersMerged(
+            session_id=session_id,
+            merges=[
+                SpeakerMergeEntry(
+                    from_speaker_id=event.from_speaker_id,
+                    to_speaker_id=self.buffer.resolve(event.to_speaker_id),
+                    to_speaker_label=event.to_speaker_label,
+                )
+            ],
+            affected_utterance_ids=affected,
+        )
+        return [message], moved
+
+    async def recheck_merged(
+        self,
+        session_id: str,
+        event: FixtureMerge,
+        moved: list[str],
+        services: LaneServices,
+        out: Sink,
+    ) -> None:
+        """Slow half of a merge: look for contradictions among the claims that changed speaker.
+
+        Safe to run later, and concurrently with turns. Claims are re-read and neighbors
+        are searched when this runs, so it sees claims that finished after the merge;
+        a claim that finishes after its own search ran is covered by that claim's own
+        search, which finds the moved claims under the canonical id.
+        """
+
         for claim_id in moved:
             claim = self.ledger.get_claim(claim_id)
             if claim is None:
@@ -188,10 +280,9 @@ class Pipeline:
                 session_id,
                 claim,
                 services,
-                messages,
-                speaker_label=event.to_speaker_label or self._label(claim.speaker_id),
+                out,
+                speaker_label=lambda claim=claim: event.to_speaker_label or self._label(claim.speaker_id),
             )
-        return messages
 
     def apply_names(self, session_id: str, names: dict[str, str]) -> SpeakersRenamed:
         for utterance in self.buffer.utterances:
@@ -208,7 +299,7 @@ class Pipeline:
         utterance: Utterance,
         prior: Utterance | None,
         services: LaneServices,
-        messages: list[ServerMessage],
+        out: Sink,
     ) -> TriageDecision:
         request = TriageRequest(
             utterance_id=utterance.utterance_id,
@@ -221,7 +312,7 @@ class Pipeline:
         try:
             return await services.triage.triage(request)
         except _LANE_ERRORS as exc:
-            self._degrade(session_id, "triage", exc, messages)
+            self._degrade(session_id, "triage", exc, out)
             return TriageDecision.neutral()
 
     def _rhetoric(
@@ -230,7 +321,7 @@ class Pipeline:
         utterance: Utterance,
         prior: Utterance | None,
         decision: TriageDecision,
-        messages: list[ServerMessage],
+        out: Sink,
     ) -> None:
         if (
             prior is not None
@@ -243,7 +334,7 @@ class Pipeline:
                 else self.settings.rhetoric_min_confidence
             )
             if decision.clarity_confidence >= threshold and quote_verbatim(utterance.text, utterance.text):
-                messages.append(
+                out(
                     self._card(
                         session_id=session_id,
                         lane="rhetoric",
@@ -262,7 +353,7 @@ class Pipeline:
             quote = fallacy.quote.strip() or utterance.text
             if not quote_verbatim(quote, utterance.text):
                 continue
-            messages.append(
+            out(
                 self._card(
                     session_id=session_id,
                     lane="rhetoric",
@@ -276,61 +367,41 @@ class Pipeline:
                 )
             )
 
-    async def _fact_and_contradiction(
-        self,
-        session_id: str,
-        utterance: Utterance,
-        decision: TriageDecision,
-        services: LaneServices,
-        messages: list[ServerMessage],
-    ) -> None:
-        started = time.perf_counter()
+    async def run_fact_check(self, job: FactJob, services: LaneServices, out: Sink) -> None:
+        """Slow phase: rewrite, cache, search and escalation, fact card, claim store, contradiction.
+
+        Safe to run for several turns at once. Each frame goes to `out` as soon as it is
+        ready, so the fact card does not wait for the contradiction search. The order of
+        steps is the replay order; what changed is that each `await` is a point where
+        another turn may run, so the steps that need to be atomic are kept free of awaits
+        (cache lookup + in-flight claim, claim store + neighbor retrieval).
+        """
+
+        session_id, utterance, decision = job.session_id, job.utterance, job.decision
         standalone = utterance.text
         try:
             rewritten = await services.rewriter.rewrite(
                 RewriteRequest(
                     utterance_id=utterance.utterance_id,
                     text=utterance.text,
-                    window_text=self.buffer.render_window(utterance.speaker_id, utterance.end_ms, None),
+                    window_text=job.window_text,
                 )
             )
             if rewritten.strip():
                 standalone = rewritten.strip()
         except _LANE_ERRORS as exc:
-            self._degrade(session_id, "rewrite", exc, messages)
+            self._degrade(session_id, "rewrite", exc, out)
 
         normalized = normalize_claim(standalone)
         if not normalized:
             return
-        cached = self.ledger.get_cached(normalized)
-        result: FactCheckResult | None
-        if cached is not None:
-            result = FactCheckResult(
-                verdict=cached.verdict,  # type: ignore[arg-type]
-                confidence=cached.confidence,
-                explanation=cached.explanation,
-                sources=cached.sources,
-                escalated=cached.escalated,
-            )
-        else:
-            result = await self._check(session_id, utterance, standalone, decision, services, messages)
-            if result is not None:
-                self.ledger.put_cache(
-                    CachedVerdict(
-                        normalized_claim=normalized,
-                        verdict=result.verdict,
-                        confidence=result.confidence,
-                        explanation=result.explanation,
-                        sources=result.sources,
-                        escalated=result.escalated,
-                    )
-                )
+        result = await self._verdict(session_id, utterance, normalized, standalone, decision, services, out)
 
         quote = utterance.text
         if decision.claim_span and quote_verbatim(decision.claim_span, utterance.text):
             quote = decision.claim_span
         if result is not None and result.confidence >= self.settings.factcheck_min_confidence:
-            messages.append(
+            out(
                 self._card(
                     session_id=session_id,
                     lane="fact_check",
@@ -344,11 +415,16 @@ class Pipeline:
                     sources=result.sources,
                     escalated=result.escalated,
                     standalone_claim=standalone,
-                    latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                    latency_ms=max(0, int((time.perf_counter() - job.started) * 1000)),
                 )
             )
 
         embedding = await services.embedder.embed(normalized)
+        # No await from here to `nearest`: the claim is stored and its neighbors are read
+        # in one step. Of two claims that finish together, the second to store sees the
+        # first, so the pair is searched at least once. `add_claim` resolves speaker
+        # aliases, so a merge that landed while this job ran puts the claim under the
+        # canonical id; one that lands later moves the stored row.
         claim = StoredClaim(
             claim_id=f"{session_id}:{utterance.utterance_id}",
             session_id=session_id,
@@ -363,7 +439,63 @@ class Pipeline:
         self.ledger.add_claim(claim)
         stored = self.ledger.get_claim(claim.claim_id)
         if stored is not None:
-            await self._contradictions(session_id, stored, services, messages, speaker_label=utterance.speaker_label)
+            await self._contradictions(
+                session_id, stored, services, out, speaker_label=lambda: utterance.speaker_label
+            )
+
+    async def _verdict(
+        self,
+        session_id: str,
+        utterance: Utterance,
+        normalized: str,
+        standalone: str,
+        decision: TriageDecision,
+        services: LaneServices,
+        out: Sink,
+    ) -> FactCheckResult | None:
+        """Cache, then an identical claim already in flight, then a real check.
+
+        The cache lookup and the in-flight registration have no await between them, so
+        two identical claims cannot both miss and both start a search. The check's owner
+        writes the cache and then resolves the future in one step, so a claim arriving
+        at any moment finds either the future or the cached row.
+        """
+
+        cached = self.ledger.get_cached(normalized)
+        if cached is not None:
+            return FactCheckResult(
+                verdict=cached.verdict,  # type: ignore[arg-type]
+                confidence=cached.confidence,
+                explanation=cached.explanation,
+                sources=cached.sources,
+                escalated=cached.escalated,
+            )
+        pending = self._inflight.get(normalized)
+        if pending is not None:
+            # shield: cancelling this waiter must not cancel the owner's future.
+            return await asyncio.shield(pending)
+
+        future: asyncio.Future[FactCheckResult | None] = asyncio.get_running_loop().create_future()
+        self._inflight[normalized] = future
+        result: FactCheckResult | None = None
+        try:
+            result = await self._check(session_id, utterance, standalone, decision, services, out)
+            if result is not None:
+                self.ledger.put_cache(
+                    CachedVerdict(
+                        normalized_claim=normalized,
+                        verdict=result.verdict,
+                        confidence=result.confidence,
+                        explanation=result.explanation,
+                        sources=result.sources,
+                        escalated=result.escalated,
+                    )
+                )
+        finally:
+            # Also on cancel or error: waiters get what there is (None if the check died).
+            del self._inflight[normalized]
+            future.set_result(result)
+        return result
 
     async def _check(
         self,
@@ -372,7 +504,7 @@ class Pipeline:
         standalone: str,
         decision: TriageDecision,
         services: LaneServices,
-        messages: list[ServerMessage],
+        out: Sink,
     ) -> FactCheckResult | None:
         try:
             fast = await services.factchecker.check(
@@ -383,7 +515,7 @@ class Pipeline:
                 )
             )
         except _LANE_ERRORS as exc:
-            self._degrade(session_id, "factcheck", exc, messages)
+            self._degrade(session_id, "factcheck", exc, out)
             return None
         if not should_escalate(
             numerical_or_temporal=decision.numerical_or_temporal,
@@ -401,7 +533,7 @@ class Pipeline:
                 )
             )
         except _LANE_ERRORS as exc:
-            self._degrade(session_id, "escalation", exc, messages)
+            self._degrade(session_id, "escalation", exc, out)
             if fast.verdict == "supported":
                 return None
             return fast
@@ -412,9 +544,9 @@ class Pipeline:
         session_id: str,
         claim: StoredClaim,
         services: LaneServices,
-        messages: list[ServerMessage],
+        out: Sink,
         *,
-        speaker_label: str,
+        speaker_label: Callable[[], str],
     ) -> None:
         try:
             neighbors = self.ledger.nearest(
@@ -426,14 +558,17 @@ class Pipeline:
                 min_cosine=RETRIEVAL_MIN_COSINE,
             )
         except _LANE_ERRORS as exc:
-            self._degrade(session_id, "embedding", exc, messages)
+            self._degrade(session_id, "embedding", exc, out)
             return
         for _score, prior in neighbors:
             if prior.normalized_claim == claim.normalized_claim:
                 continue
             pair = _pair(claim.claim_id, prior.claim_id)
-            if pair in self.emitted_pairs:
+            # Another job may be judging this very pair (a claim that finished while a
+            # merge recheck ran). Skip it rather than pay twice and card twice.
+            if pair in self.emitted_pairs or pair in self._pairs_judging:
                 continue
+            self._pairs_judging.add(pair)
             try:
                 judged = await services.judge.judge(
                     ContradictionRequest(
@@ -446,8 +581,11 @@ class Pipeline:
                     )
                 )
             except _LANE_ERRORS as exc:
-                self._degrade(session_id, "contradiction", exc, messages)
+                self._degrade(session_id, "contradiction", exc, out)
                 return
+            finally:
+                self._pairs_judging.discard(pair)
+            # No await below: the verdict, the pair record and the card are one step.
             if not judged.contradicts or judged.confidence < self.settings.contradiction_min_confidence:
                 continue
             transcript = self.buffer.transcript_text()
@@ -456,14 +594,14 @@ class Pipeline:
             if not quote_verbatim(prior.verbatim_quote, transcript):
                 continue
             self.emitted_pairs.add(pair)
-            messages.append(
+            out(
                 AlertCard(
                     session_id=session_id,
                     alert_id=_alert_id(),
                     lane="contradiction",
                     kind="possible_contradiction",
                     speaker_id=self.ledger.resolve_speaker(session_id, claim.speaker_id),
-                    speaker_label=speaker_label,
+                    speaker_label=speaker_label(),
                     utterance_id=claim.utterance_id,
                     quote=claim.verbatim_quote,
                     start_ms=claim.start_ms,
@@ -481,13 +619,13 @@ class Pipeline:
             )
             return
 
-    def _degrade(self, session_id: str, lane: str, exc: BaseException, messages: list[ServerMessage]) -> None:
+    def _degrade(self, session_id: str, lane: str, exc: BaseException, out: Sink) -> None:
         if not isinstance(exc, _KNOWN_LANE_ERRORS):
             logger.error("%s lane raised an unexpected error", lane, exc_info=exc)
         if lane in self.degraded:
             return
         self.degraded.add(lane)
-        messages.append(
+        out(
             ErrorMessage(
                 session_id=session_id,
                 code=_error_code(exc),
