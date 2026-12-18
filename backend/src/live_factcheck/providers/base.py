@@ -16,6 +16,19 @@ class ProviderNotConfigured(RuntimeError):
         self.env_var = env_var
 
 
+class ProviderUnavailable(RuntimeError):
+    """A configured provider failed at call time: timeout, HTTP error, bad payload.
+
+    Live adapters raise this instead of leaking transport exceptions. The
+    pipeline degrades that lane for the turn and keeps the socket open.
+    """
+
+    def __init__(self, provider: str, detail: str) -> None:
+        super().__init__(f"{provider} unavailable: {detail}")
+        self.provider = provider
+        self.detail = detail
+
+
 class TriageRequest(BaseModel):
     utterance_id: str
     speaker_id: str

@@ -107,7 +107,7 @@ Invalid JSON objects get `{"type":"error","code":"invalid_message","message":"..
 
 `session.status` — `state` is `idle`, `listening`, `replaying`, `stopped`, or `error`.
 
-`error` — `code` plus `message`. Codes used today: `invalid_message`, `invalid_audio`, `not_listening`, `provider_not_configured`, `provider_not_implemented`, `unknown_fixture`, `session_busy`.
+`error` — `code` plus `message`. Codes used today: `invalid_message`, `invalid_audio`, `not_listening`, `provider_not_configured`, `provider_not_implemented`, `provider_unavailable`, `unknown_fixture`, `session_busy`.
 
 `audio.ack` — sent only when ASR is configured and the bytes are even-length PCM. The scaffold still does not transcribe them; the first such chunk also emits `provider_not_implemented`.
 
@@ -223,7 +223,7 @@ All in `backend/src/live_factcheck/providers/base.py`.
 | `EmbeddingProvider` | `embed(text) -> list[float]` | `HashingEmbedder` (works), `RemoteEmbedder` (skeleton) |
 | `ContradictionJudge` | `judge(ContradictionRequest) -> ContradictionResult` | Replay mock. Live factory returns a judge that never alerts until Track D. |
 
-`ProviderNotConfigured` and `NotImplementedError` are caught per lane. The first one becomes an `error` frame. The transcript delta for that turn is already sent. A missing contradiction judge does not drop the socket.
+`ProviderNotConfigured`, `ProviderUnavailable`, and `NotImplementedError` are caught per lane. Live adapters raise `ProviderUnavailable` for timeouts, HTTP errors, and unparseable payloads, never a raw transport exception. The first failure in a lane becomes an `error` frame (`provider_not_configured`, `provider_unavailable`, or `provider_not_implemented`). The transcript delta for that turn is already sent. A missing contradiction judge does not drop the socket.
 
 Replay builds `LaneServices` from the fixture's `gold` block via `services_for_fixture`. Live sessions use `build_live_lanes`. Gold is not a field on the wire.
 

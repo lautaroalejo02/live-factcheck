@@ -34,6 +34,7 @@ from live_factcheck.providers.base import (
     FactCheckResult,
     FactChecker,
     ProviderNotConfigured,
+    ProviderUnavailable,
     RewriteRequest,
     TriageDecision,
     TriageProvider,
@@ -49,7 +50,7 @@ from live_factcheck.providers.mock import (
 )
 from live_factcheck.taxonomy import RETRIEVAL_MIN_COSINE, RETRIEVAL_TOP_K
 
-_LANE_ERRORS = (ProviderNotConfigured, NotImplementedError)
+_LANE_ERRORS = (ProviderNotConfigured, ProviderUnavailable, NotImplementedError)
 
 
 @dataclass
@@ -480,7 +481,7 @@ class Pipeline:
         messages.append(
             ErrorMessage(
                 session_id=session_id,
-                code="provider_not_configured" if isinstance(exc, ProviderNotConfigured) else "provider_not_implemented",
+                code=_error_code(exc),
                 message=str(exc),
             )
         )
@@ -529,6 +530,14 @@ class Pipeline:
             standalone_claim=standalone_claim,
             latency_ms=latency_ms,
         )
+
+
+def _error_code(exc: BaseException) -> str:
+    if isinstance(exc, ProviderNotConfigured):
+        return "provider_not_configured"
+    if isinstance(exc, ProviderUnavailable):
+        return "provider_unavailable"
+    return "provider_not_implemented"
 
 
 def _alert_id() -> str:
