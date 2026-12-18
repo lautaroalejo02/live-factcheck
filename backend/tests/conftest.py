@@ -20,9 +20,15 @@ _SETTING_ENV_NAMES = tuple(name.upper() for name in Settings.model_fields)
 for _name in _SETTING_ENV_NAMES:
     os.environ.pop(_name, None)
 
+# Importing `live_factcheck.main` builds the module-level app, which opens the
+# ledger. Point it at memory so pytest never touches (or waits on a lock for)
+# the operator's `data/ledger.duckdb`, which a running backend holds open.
+os.environ["DUCKDB_PATH"] = ":memory:"
+
 
 @pytest.fixture(autouse=True)
 def _isolated_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     for name in _SETTING_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DUCKDB_PATH", ":memory:")

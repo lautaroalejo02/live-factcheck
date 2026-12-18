@@ -36,6 +36,11 @@ ESCALATION_TIMEOUT_S = 45.0
 
 _ERROR_TEXT_LIMIT = 200
 
+# One retry on HTTP 429, after the vendor's Retry-After (seconds) capped at this many seconds.
+RATE_LIMIT_RETRIES = 1
+RATE_LIMIT_MAX_WAIT_S = 2.0
+RATE_LIMIT_DEFAULT_WAIT_S = 0.5
+
 _clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
 _transport_override: httpx.AsyncBaseTransport | None = None
 
@@ -64,6 +69,15 @@ def override_transport(transport: httpx.AsyncBaseTransport) -> Iterator[None]:
     finally:
         _transport_override = previous
         _clients.clear()
+
+
+def _retry_delay_s(response: httpx.Response) -> float:
+    raw = response.headers.get("retry-after", "")
+    try:
+        wait = float(raw)
+    except ValueError:
+        wait = RATE_LIMIT_DEFAULT_WAIT_S
+    return max(0.0, min(RATE_LIMIT_MAX_WAIT_S, wait))
 
 
 def _redact(text: str, secret: str | None) -> str:
@@ -102,12 +116,19 @@ async def post_json(
     """POST `body` as JSON and return the decoded object, or raise ProviderUnavailable."""
 
     http = client or shared_client()
-    try:
-        response = await http.post(url, json=body, headers=headers, timeout=httpx.Timeout(timeout_s))
-    except httpx.TimeoutException as exc:
-        raise ProviderUnavailable(provider, f"timed out after {timeout_s:g}s ({type(exc).__name__})") from None
-    except httpx.HTTPError as exc:
-        raise ProviderUnavailable(provider, f"transport error ({type(exc).__name__})") from None
+    attempt = 0
+    while True:
+        try:
+            response = await http.post(url, json=body, headers=headers, timeout=httpx.Timeout(timeout_s))
+        except httpx.TimeoutException as exc:
+            raise ProviderUnavailable(provider, f"timed out after {timeout_s:g}s ({type(exc).__name__})") from None
+        except httpx.HTTPError as exc:
+            raise ProviderUnavailable(provider, f"transport error ({type(exc).__name__})") from None
+        if response.status_code != 429 or attempt >= RATE_LIMIT_RETRIES:
+            break
+        # A rate-limited request is not billed and usually clears within a second.
+        attempt += 1
+        await asyncio.sleep(_retry_delay_s(response))
 
     if response.status_code < 200 or response.status_code >= 300:
         detail = f"HTTP {response.status_code}"

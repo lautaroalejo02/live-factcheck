@@ -85,12 +85,38 @@ def parse_chat_completion_text(provider: str, payload: dict[str, object]) -> str
     raise ProviderUnavailable(provider, "message content is not text")
 
 
+async def post_chat(
+    provider: str,
+    url: str,
+    api_key: str,
+    body: dict[str, object],
+    *,
+    timeout_s: float,
+    client: httpx.AsyncClient | None,
+) -> dict[str, object]:
+    """POST a chat body. If the model rejects `reasoning_effort` (HTTP 400), send it once more without it."""
+
+    try:
+        return await post_json(
+            provider, url, headers=bearer(api_key), body=body, timeout_s=timeout_s, client=client, secret=api_key
+        )
+    except ProviderUnavailable as exc:
+        if "reasoning_effort" not in body or not exc.detail.startswith("HTTP 400"):
+            raise
+    plain = {key: value for key, value in body.items() if key != "reasoning_effort"}
+    return await post_json(
+        provider, url, headers=bearer(api_key), body=plain, timeout_s=timeout_s, client=client, secret=api_key
+    )
+
+
 class ChatCompletionsRewriter(ClaimRewriter):
     """Rewrite over any OpenAI-compatible chat-completions endpoint."""
 
     provider = "openai-rewrite"
     key_env = "OPENAI_API_KEY"
     max_tokens: int | None = None
+    # Sent as `reasoning_effort` when set. Reasoning tokens are slow and count against max_tokens.
+    reasoning_effort: str | None = None
 
     def __init__(
         self,
@@ -111,6 +137,8 @@ class ChatCompletionsRewriter(ClaimRewriter):
         body = build_openai_rewrite_body(request, self.model.strip())
         if self.max_tokens:
             body["max_tokens"] = self.max_tokens
+        if self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
         return body
 
     async def rewrite(self, request: RewriteRequest) -> str:
@@ -118,14 +146,13 @@ class ChatCompletionsRewriter(ClaimRewriter):
             raise ProviderNotConfigured(self.provider, self.key_env)
         if not self.model.strip():
             raise ProviderNotConfigured(self.provider, "REWRITE_MODEL")
-        payload = await post_json(
+        payload = await post_chat(
             self.provider,
             self.url,
-            headers=bearer(self.api_key),
-            body=self.build_body(request),
+            self.api_key,
+            self.build_body(request),
             timeout_s=self.timeout_s,
             client=self.client,
-            secret=self.api_key,
         )
         return clean_rewrite(parse_chat_completion_text(self.provider, payload))
 
@@ -136,6 +163,8 @@ class ChatCompletionsEscalator(Escalator):
     provider = "openai-escalation"
     key_env = "OPENAI_API_KEY"
     max_tokens: int | None = None
+    # Sent as `reasoning_effort` when set. Reasoning tokens are slow and count against max_tokens.
+    reasoning_effort: str | None = None
 
     def __init__(
         self,
@@ -156,6 +185,8 @@ class ChatCompletionsEscalator(Escalator):
         body = build_openai_escalation_body(request, self.model.strip())
         if self.max_tokens:
             body["max_tokens"] = self.max_tokens
+        if self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
         return body
 
     async def escalate(self, request: EscalationRequest) -> FactCheckResult:
@@ -163,14 +194,13 @@ class ChatCompletionsEscalator(Escalator):
             raise ProviderNotConfigured(self.provider, self.key_env)
         if not self.model.strip():
             raise ProviderNotConfigured(self.provider, "ESCALATION_MODEL")
-        payload = await post_json(
+        payload = await post_chat(
             self.provider,
             self.url,
-            headers=bearer(self.api_key),
-            body=self.build_body(request),
+            self.api_key,
+            self.build_body(request),
             timeout_s=self.timeout_s,
             client=self.client,
-            secret=self.api_key,
         )
         return parse_escalation_text(parse_chat_completion_text(self.provider, payload), request.fast)
 

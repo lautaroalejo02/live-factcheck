@@ -40,6 +40,8 @@ class PerplexityRewriter(ChatCompletionsRewriter):
     provider = "perplexity-rewrite"
     key_env = "PERPLEXITY_API_KEY"
     max_tokens = 1024
+    # A rewrite is a copy-edit. No reasoning keeps it well under a second.
+    reasoning_effort = "none"
 
     def __init__(
         self,
@@ -57,6 +59,9 @@ class PerplexityEscalator(ChatCompletionsEscalator):
     provider = "perplexity-escalation"
     key_env = "PERPLEXITY_API_KEY"
     max_tokens = 4096
+    # Measured on real claims: default effort took 5 to 15 s and sometimes spent the
+    # whole token budget on reasoning, leaving no answer. Low effort reads the snippets.
+    reasoning_effort = "low"
 
     def __init__(
         self,
