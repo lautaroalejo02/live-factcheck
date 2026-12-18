@@ -188,6 +188,9 @@ def _label(speaker_id: str) -> str:
     return speaker_id
 
 
+SEND_TIMEOUT_S = 5.0
+
+
 class ScribeConnection:
     """One open Scribe socket. Send audio with `send_audio`, read `events()`."""
 
@@ -204,7 +207,10 @@ class ScribeConnection:
             "sample_rate": sample_rate,
         }
         try:
-            await self._socket.send(json.dumps(frame))
+            # A stalled upstream write must not hold the client receive loop.
+            await asyncio.wait_for(self._socket.send(json.dumps(frame)), timeout=SEND_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            raise ProviderUnavailable(PROVIDER_NAME, f"audio send timed out after {SEND_TIMEOUT_S:g}s") from None
         except (ConnectionClosed, OSError) as exc:
             raise ProviderUnavailable(PROVIDER_NAME, _describe(exc, self._secret)) from exc
 

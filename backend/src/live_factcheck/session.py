@@ -108,6 +108,9 @@ class SessionEngine:
         self._work: asyncio.Queue[AsrEvent] = asyncio.Queue()
         self._services: LaneServices | None = None
         self._names: dict[str, str] = {}
+        # Merges seen by the reader but not yet applied by the worker. The reader
+        # resolves through these so a turn after a merge never goes out under the old id.
+        self._pending_aliases: dict[str, str] = {}
         self._connections_opened = 0
         self._segment_prefix = ""
         self._live_ended = False
@@ -261,6 +264,7 @@ class SessionEngine:
         await _cancel(reader)
         await _cancel(worker)
         self._work = asyncio.Queue()
+        self._pending_aliases.clear()
 
     # -- live: audio --------------------------------------------------------
 
@@ -342,10 +346,11 @@ class SessionEngine:
             self._names.update(event.names)
             self.emit(self.pipeline.apply_names(session_id, dict(event.names)))
         elif isinstance(event, AsrSpeakerMerge):
+            self._pending_aliases[event.from_speaker_id] = event.to_speaker_id
             self._work.put_nowait(event)
 
     def _delta(self, session_id: str, event: AsrUtterance) -> TranscriptDelta:
-        speaker_id = self.pipeline.buffer.resolve(event.speaker_id)
+        speaker_id = self._resolve_speaker(event.speaker_id)
         return TranscriptDelta(
             session_id=session_id,
             utterance_id=event.utterance_id,
@@ -357,6 +362,17 @@ class SessionEngine:
             is_final=event.is_final,
             revision=1,
         )
+
+    def _resolve_speaker(self, speaker_id: str) -> str:
+        """Canonical id, counting merges the worker has not applied to the buffer yet."""
+
+        seen: set[str] = set()
+        while True:
+            speaker_id = self.pipeline.buffer.resolve(speaker_id)
+            if speaker_id in seen or speaker_id not in self._pending_aliases:
+                return speaker_id
+            seen.add(speaker_id)
+            speaker_id = self._pending_aliases[speaker_id]
 
     def _label(self, canonical: str, original: str, fallback: str) -> str:
         return self._names.get(canonical) or self._names.get(original) or fallback
@@ -432,7 +448,10 @@ class SessionEngine:
                 to_speaker_id=item.to_speaker_id,
                 to_speaker_label=item.to_speaker_label or self._names.get(item.to_speaker_id),
             )
-            return await self.pipeline.consume_merge(session_id, merge, services)
+            batch = await self.pipeline.consume_merge(session_id, merge, services)
+            if self._pending_aliases.get(item.from_speaker_id) == item.to_speaker_id:
+                del self._pending_aliases[item.from_speaker_id]
+            return batch
         return []
 
     # -- plumbing -----------------------------------------------------------

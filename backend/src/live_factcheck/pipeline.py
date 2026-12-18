@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -50,7 +51,13 @@ from live_factcheck.providers.mock import (
 )
 from live_factcheck.taxonomy import RETRIEVAL_MIN_COSINE, RETRIEVAL_TOP_K
 
-_LANE_ERRORS = (ProviderNotConfigured, ProviderUnavailable, NotImplementedError)
+logger = logging.getLogger(__name__)
+
+# Lanes degrade on any provider failure. The three known types carry a message
+# written for the viewer. Anything else is a bug in an adapter: it is logged and
+# reported by type only, and the turn keeps its transcript.
+_LANE_ERRORS = (Exception,)
+_KNOWN_LANE_ERRORS = (ProviderNotConfigured, ProviderUnavailable, NotImplementedError)
 
 
 @dataclass
@@ -475,6 +482,8 @@ class Pipeline:
             return
 
     def _degrade(self, session_id: str, lane: str, exc: BaseException, messages: list[ServerMessage]) -> None:
+        if not isinstance(exc, _KNOWN_LANE_ERRORS):
+            logger.error("%s lane raised an unexpected error", lane, exc_info=exc)
         if lane in self.degraded:
             return
         self.degraded.add(lane)
@@ -482,7 +491,11 @@ class Pipeline:
             ErrorMessage(
                 session_id=session_id,
                 code=_error_code(exc),
-                message=str(exc),
+                message=(
+                    str(exc)
+                    if isinstance(exc, _KNOWN_LANE_ERRORS)
+                    else f"{lane} lane failed with an unexpected {type(exc).__name__}. See the backend log."
+                ),
             )
         )
 
@@ -535,9 +548,9 @@ class Pipeline:
 def _error_code(exc: BaseException) -> str:
     if isinstance(exc, ProviderNotConfigured):
         return "provider_not_configured"
-    if isinstance(exc, ProviderUnavailable):
-        return "provider_unavailable"
-    return "provider_not_implemented"
+    if isinstance(exc, NotImplementedError):
+        return "provider_not_implemented"
+    return "provider_unavailable"
 
 
 def _alert_id() -> str:

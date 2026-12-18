@@ -59,9 +59,14 @@ def parse_anthropic_text(provider: str, payload: dict[str, object]) -> str:
 
 
 def clean_rewrite(text: str) -> str:
-    """Strip whitespace and one layer of wrapping quotes from a rewritten claim."""
+    """Strip whitespace, a markdown fence, and one layer of wrapping quotes from a rewritten claim."""
 
     cleaned = text.strip()
+    if cleaned.startswith("```"):
+        # A model sometimes wraps the sentence in a fence, with or without a language tag.
+        lines = cleaned.splitlines()
+        body = lines[1:-1] if len(lines) >= 2 and lines[-1].strip() == "```" else lines[1:]
+        cleaned = "\n".join(body).strip() if body else cleaned.strip("`").strip()
     for left, right in (('"', '"'), ("“", "”"), ("«", "»"), ("'", "'")):
         if len(cleaned) >= 2 and cleaned.startswith(left) and cleaned.endswith(right):
             cleaned = cleaned[1:-1].strip()
