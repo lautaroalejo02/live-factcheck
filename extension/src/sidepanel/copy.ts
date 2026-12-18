@@ -17,6 +17,8 @@ export const COPY = {
   earlier: "Antes",
   reviewed: "revisado",
   captureFailed: "No se pudo capturar la pestaña.",
+  captureNotInvoked:
+    "Chrome solo deja capturar la pestaña donde hiciste clic en el ícono de la extensión. Andá a la pestaña del video, hacé clic en el ícono ahí y volvé a capturar. Las páginas chrome:// no se pueden capturar.",
   idleDetail: "Conectá el backend local y reproducí el ejemplo, o capturá la pestaña.",
   lanes: [
     { id: "fact_check" as const, title: "Fact-check", hint: "en vivo" },

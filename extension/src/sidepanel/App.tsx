@@ -8,6 +8,15 @@ import { COPY, sessionLabel } from "./copy";
 import { INITIAL_PANEL, applyEvent } from "./state";
 import { Transcript } from "./Transcript";
 
+function captureErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : "";
+  // Chrome only lets tabCapture run on the tab where the extension icon was clicked.
+  if (/activeTab|not been invoked|cannot be captured/i.test(raw)) {
+    return COPY.captureNotInvoked;
+  }
+  return raw || COPY.captureFailed;
+}
+
 export function App() {
   const [url, setUrl] = useState(DEFAULT_BACKEND_URL);
   const [draft, setDraft] = useState(DEFAULT_BACKEND_URL);
@@ -36,14 +45,15 @@ export function App() {
   async function armCapture() {
     setPanel((current) => ({ ...current, error: null }));
     try {
-      clientRef.current?.startLive();
+      // Capture first. A live session without audio leaves an idle Scribe socket open.
       const handle = await startTabCapture((pcm, timestampMs) => {
         clientRef.current?.sendPcm(pcm, timestampMs);
       });
       captureRef.current = handle;
+      clientRef.current?.startLive();
       setCapturing(true);
     } catch (error) {
-      const message = error instanceof Error ? error.message : COPY.captureFailed;
+      const message = captureErrorMessage(error);
       setPanel((current) => ({ ...current, error: message }));
       setCapturing(false);
     }
