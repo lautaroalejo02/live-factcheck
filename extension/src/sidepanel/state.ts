@@ -45,7 +45,7 @@ export function applyEvent(state: PanelState, event: ServerEvent): PanelState {
     case "error":
       return { ...state, error: `${event.code}: ${event.message}` };
     case "transcript.delta":
-      return { ...state, lines: upsertLine(state.lines, event) };
+      return { ...state, lines: upsertLine(dropFinishedPartial(state.lines, event), event) };
     case "speakers.merged":
       return {
         ...state,
@@ -74,6 +74,19 @@ export function applyEvent(state: PanelState, event: ServerEvent): PanelState {
     default:
       return state;
   }
+}
+
+// Scribe partials share one stable id and the final turn arrives under its own
+// segment id, so a final delta ends the partial line it grew out of.
+const PARTIAL_ID = "partial-current";
+
+function dropFinishedPartial(lines: TranscriptLine[], event: TranscriptDelta): TranscriptLine[] {
+  if (!event.is_final || event.utterance_id === PARTIAL_ID) {
+    return lines;
+  }
+  return lines.some((line) => line.utteranceId === PARTIAL_ID)
+    ? lines.filter((line) => line.utteranceId !== PARTIAL_ID)
+    : lines;
 }
 
 function upsertLine(lines: TranscriptLine[], event: TranscriptDelta): TranscriptLine[] {

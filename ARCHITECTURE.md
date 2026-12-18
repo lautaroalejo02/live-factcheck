@@ -51,7 +51,17 @@ Speaker merges are applied in the buffer and in DuckDB, then a `speakers.merged`
 
 One WebSocket is one session and one in-memory buffer. The DuckDB file is process-wide, so the claim cache survives reconnects. Replay refuses to start if the buffer already has turns (`session_busy`).
 
-Scaffold limit: the server finishes the current client command before reading the next one. `pace: "realtime"` sleeps inside that command. `session.stop` cannot interrupt a replay already in progress. Track H removes that head-of-line block for live audio.
+### Concurrency
+
+`SessionEngine.handle` only dispatches a command; it never runs lanes. Every server frame goes through one FIFO outbox that `main.py` drains with a single sender task, so frame order is the order of `emit` calls. Background tasks per socket:
+
+| Task | Does |
+| --- | --- |
+| `replay` | Feeds a fixture through the pipeline. `session.stop` cancels it. A second replay while one runs gets `session_busy`. |
+| `scribe-reader` | Reads Scribe events. Sends partial and final `transcript.delta` frames at once, applies `speaker_names` at once, and queues final turns and `speakers_merged` for the worker. |
+| `scribe-worker` | Takes queued turns and merges one at a time and runs them through `Pipeline`, so the buffer and the ledger never see two lane runs at once. A slow fact-check delays later cards, never audio forwarding or transcript deltas. |
+
+`session.stop`, a client disconnect, and an upstream failure all close the Scribe socket. Stop and disconnect also cancel the reader and worker (turns still queued are dropped). After an upstream failure the worker is kept so turns already queued still get their cards.
 
 ## WebSocket protocol
 
@@ -107,9 +117,11 @@ Invalid JSON objects get `{"type":"error","code":"invalid_message","message":"..
 
 `session.status` — `state` is `idle`, `listening`, `replaying`, `stopped`, or `error`.
 
-`error` — `code` plus `message`. Codes used today: `invalid_message`, `invalid_audio`, `not_listening`, `provider_not_configured`, `provider_not_implemented`, `provider_unavailable`, `unknown_fixture`, `session_busy`.
+`error` — `code` plus `message`. Codes used today: `invalid_message`, `invalid_audio`, `not_listening`, `provider_not_configured`, `provider_not_implemented`, `provider_unavailable`, `unknown_fixture`, `session_busy`, `internal_error`.
 
-`audio.ack` — sent only when ASR is configured and the bytes are even-length PCM. The scaffold still does not transcribe them; the first such chunk also emits `provider_not_implemented`.
+Live ASR failures (Scribe refuses the connection, sends an error event, or drops mid-stream) send one `error` with `provider_unavailable` followed by `session.status` `error`. The socket stays open; audio chunks that arrive after a failure or a `session.stop` are ignored without a reply. Messages never contain an API key. `internal_error` means a background task died; it is sent once per socket and the cause is in the backend log.
+
+`audio.ack` — sent after a valid, even-length PCM chunk was forwarded to Scribe. Without `ASR_PROVIDER=elevenlabs` and `ELEVENLABS_API_KEY` there is no ack; the first chunk gets one `provider_not_configured` instead.
 
 `transcript.delta`
 
@@ -128,7 +140,7 @@ Invalid JSON objects get `{"type":"error","code":"invalid_message","message":"..
 }
 ```
 
-The panel upserts on `utterance_id` and ignores a lower `revision`. Partials use a stable id (`partial-current` from the Scribe parser) so they replace in place.
+The panel upserts on `utterance_id` and ignores a lower `revision`. Partials use a stable id (`partial-current` from the Scribe parser) so they replace in place; a final delta removes the `partial-current` line. In live mode a final delta is sent as soon as Scribe delivers the turn, before its lanes run. A second live connection on the same socket prefixes final ids (`c2-segment-0`) so they do not collide with the first.
 
 `speakers.merged`
 
@@ -149,7 +161,7 @@ The panel upserts on `utterance_id` and ignores a lower `revision`. Partials use
 
 Field names match ElevenLabs (`from_speaker_id`, `to_speaker_id`). Apply entries in order. A chain `speaker_2 -> speaker_1` then `speaker_1 -> speaker_0` must end on `speaker_0`. The panel rewrites both transcript lines and alerts, including `related_speaker_id`.
 
-`speakers.renamed` — `names` is a map of speaker id to label, from Scribe `speaker_names` once Track A forwards it. The replay fixture does not emit this.
+`speakers.renamed` — `names` is a map of speaker id to label, from Scribe `speaker_names` (sent in full each time the names change). The replay fixture does not emit this.
 
 `alert.card`
 
@@ -231,9 +243,11 @@ Replay builds `LaneServices` from the fixture's `gold` block via `services_for_f
 
 `ElevenLabsScribeProvider.websocket_url` is:
 
-`wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v3_live&audio_format=pcm_16000&diarize=true&infer_speaker_names=true`
+`wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v3_live&audio_format=pcm_16000&diarize=true&infer_speaker_names=true&commit_strategy=vad&language_code=es`
 
-Header `xi-api-key`. Client audio frames use `message_type: input_audio_chunk`, `audio_base_64`, `commit`, `sample_rate: 16000`.
+`commit_strategy=vad` is there because the default (`manual`) only commits after about 36 s of audio, and every `diarized_transcript` follows a commit. `language_code` is omitted when `ELEVENLABS_LANGUAGE` is empty. The provider takes the host as `base_url` (tests point it at a local fake server).
+
+Header `xi-api-key`. Client audio frames use `message_type: input_audio_chunk`, `audio_base_64`, `commit`, `sample_rate: 16000`. Error events (`error`, `auth_error`, `quota_exceeded`, `rate_limited`, `invalid_request`, `transcriber_error`, and the others listed in the `elevenlabs.py` docstring) become `ProviderUnavailable`. The module docstring lists the doc URLs and what is still unverified.
 
 `parse_elevenlabs_event` maps:
 
