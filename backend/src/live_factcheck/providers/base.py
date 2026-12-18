@@ -1,0 +1,155 @@
+"""Provider interfaces. Live adapters implement these; replay uses the mocks."""
+
+from abc import ABC, abstractmethod
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from live_factcheck.protocol import SourceLink
+from live_factcheck.taxonomy import ClarityLabel, FallacyLabel, NoiseReason, VerdictLabel
+
+
+class ProviderNotConfigured(RuntimeError):
+    def __init__(self, provider: str, env_var: str) -> None:
+        super().__init__(f"{provider} requires {env_var}")
+        self.provider = provider
+        self.env_var = env_var
+
+
+class TriageRequest(BaseModel):
+    utterance_id: str
+    speaker_id: str
+    speaker_label: str
+    text: str
+    window_text: str
+    prior_question: str | None = None
+
+
+class FallacyHit(BaseModel):
+    label: FallacyLabel
+    confidence: float = Field(ge=0, le=1)
+    quote: str
+
+
+class TriageDecision(BaseModel):
+    contains_verifiable_claim: bool = False
+    numerical_or_temporal: bool = False
+    noise: bool = False
+    noise_reason: NoiseReason = "none"
+    is_question: bool = False
+    clarity: ClarityLabel | None = None
+    clarity_confidence: float = 0
+    fallacies: list[FallacyHit] = Field(default_factory=list)
+    claim_span: str | None = None
+    claim_span_start: int | None = None
+    claim_span_end: int | None = None
+
+    @classmethod
+    def neutral(cls) -> "TriageDecision":
+        return cls()
+
+
+class RewriteRequest(BaseModel):
+    utterance_id: str
+    text: str
+    window_text: str
+
+
+class FactCheckRequest(BaseModel):
+    utterance_id: str
+    claim: str
+    numerical_or_temporal: bool
+
+
+class FactCheckResult(BaseModel):
+    verdict: VerdictLabel
+    confidence: float = Field(ge=0, le=1)
+    explanation: str
+    sources: list[SourceLink] = Field(default_factory=list)
+    escalated: bool = False
+
+
+class EscalationRequest(BaseModel):
+    utterance_id: str
+    claim: str
+    fast: FactCheckResult
+    numerical_or_temporal: bool
+
+
+class ContradictionRequest(BaseModel):
+    new_utterance_id: str
+    new_claim: str
+    new_quote: str
+    prior_claim_id: str
+    prior_normalized_claim: str
+    prior_quote: str
+
+
+class ContradictionResult(BaseModel):
+    contradicts: bool
+    confidence: float = Field(ge=0, le=1)
+    explanation: str
+
+
+class AsrUtterance(BaseModel):
+    kind: Literal["utterance"] = "utterance"
+    utterance_id: str
+    speaker_id: str
+    speaker_label: str
+    start_ms: int
+    end_ms: int
+    text: str
+    is_final: bool = True
+
+
+class AsrSpeakerMerge(BaseModel):
+    kind: Literal["speakers_merged"] = "speakers_merged"
+    from_speaker_id: str
+    to_speaker_id: str
+    to_speaker_label: str | None = None
+
+
+class AsrSpeakerNames(BaseModel):
+    kind: Literal["speaker_names"] = "speaker_names"
+    names: dict[str, str]
+
+
+AsrEvent = AsrUtterance | AsrSpeakerMerge | AsrSpeakerNames
+
+
+class TriageProvider(ABC):
+    @abstractmethod
+    async def triage(self, request: TriageRequest) -> TriageDecision:
+        """One decision call covering claim, noise, clarity, and fallacy."""
+
+
+class ClaimRewriter(ABC):
+    @abstractmethod
+    async def rewrite(self, request: RewriteRequest) -> str:
+        """Return a standalone claim. Pronouns are resolved from the window."""
+
+
+class FactChecker(ABC):
+    @abstractmethod
+    async def check(self, request: FactCheckRequest) -> FactCheckResult:
+        """Search and a fast verdict. Does not run the reasoning escalation."""
+
+
+class Escalator(ABC):
+    @abstractmethod
+    async def escalate(self, request: EscalationRequest) -> FactCheckResult:
+        """Reasoning-model review. The returned result is what the UI may show."""
+
+
+class EmbeddingProvider(ABC):
+    dim: int
+
+    @abstractmethod
+    async def embed(self, text: str) -> list[float]:
+        """Unit vector. Callers rank with a dot product."""
+
+
+class ContradictionJudge(ABC):
+    @abstractmethod
+    async def judge(self, request: ContradictionRequest) -> ContradictionResult:
+        """Decide whether two claims from the same speaker conflict."""

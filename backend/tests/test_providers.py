@@ -1,0 +1,164 @@
+import pytest
+
+from live_factcheck.providers.base import FactCheckRequest, FactCheckResult, ProviderNotConfigured, TriageRequest
+from live_factcheck.providers.anthropic_text import parse_escalation_text
+from live_factcheck.providers.decider import DeciderTriageProvider
+from live_factcheck.providers.elevenlabs import ElevenLabsScribeProvider, parse_elevenlabs_event
+from live_factcheck.providers.exa import build_exa_decisions_request, parse_exa_decision
+from live_factcheck.providers.jev import JevEvidenceJudge, JevTriageProvider
+from live_factcheck.providers.perplexity_search import build_fast_search_request, parse_search_results
+from live_factcheck.taxonomy import FALLACY_LABELS, Q_CLARITY, Q_FALLACY, Q_VERIFIABLE
+
+
+def _request() -> TriageRequest:
+    return TriageRequest(
+        utterance_id="u",
+        speaker_id="speaker_1",
+        speaker_label="Senator A",
+        text="The unemployment rate is two percent.",
+        window_text="[Senator A] The unemployment rate is two percent.",
+        prior_question="Is unemployment under three percent?",
+    )
+
+
+def test_jev_request_covers_the_closed_taxonomy() -> None:
+    provider = JevTriageProvider(api_key="")
+    payload = provider.build_request(_request())
+    questions = payload["questions"]
+    assert isinstance(questions, dict)
+    assert Q_VERIFIABLE in questions
+    assert Q_CLARITY in questions
+    fallacy = questions[Q_FALLACY]
+    assert isinstance(fallacy, dict)
+    criteria = fallacy["criteria"]
+    assert isinstance(criteria, dict)
+    for label in FALLACY_LABELS:
+        assert label in criteria
+    assert "none" in criteria
+    with pytest.raises(ProviderNotConfigured):
+        import asyncio
+
+        asyncio.run(provider.triage(_request()))
+
+
+def test_jev_parser_reads_noul_and_choice() -> None:
+    provider = JevTriageProvider(api_key="test")
+    decision = provider.parse_response(
+        {
+            "model": "jev-1.16.0",
+            "answers": {
+                "verifiable_claim": {"type": "noul", "noul": 0.91},
+                "numerical_or_temporal": {"type": "noul", "noul": 0.2},
+                "noise": {"type": "choice", "choice": "none", "confidence": 0.8},
+                "clarity": {"type": "choice", "choice": "non_reply", "confidence": 0.93},
+                "fallacy": {"type": "choice", "choice": "whataboutism", "confidence": 0.88},
+            },
+        }
+    )
+    assert decision.contains_verifiable_claim is True
+    assert decision.numerical_or_temporal is False
+    assert decision.noise is False
+    assert decision.clarity == "non_reply"
+    assert decision.fallacies[0].label == "whataboutism"
+
+
+def test_decider_locate_span_becomes_the_fallacy_quote() -> None:
+    provider = DeciderTriageProvider(api_key="")
+    payload = provider.build_request(_request())
+    assert payload["questions"]["claim_span"]["type"] == "locate"  # type: ignore[index]
+    decision = provider.parse_response(
+        {
+            "answers": {
+                "fallacy": {"type": "choice", "choice": "strawman", "confidence": 0.8},
+                "claim_span": {"type": "locate", "spans": [{"start": 0, "end": 11, "text": "raise taxes", "score": 0.7}]},
+            }
+        }
+    )
+    assert decision.claim_span == "raise taxes"
+    assert decision.fallacies[0].quote == "raise taxes"
+    with pytest.raises(ProviderNotConfigured):
+        import asyncio
+
+        asyncio.run(provider.triage(_request()))
+
+
+def test_elevenlabs_events_map_onto_internal_asr() -> None:
+    partial = parse_elevenlabs_event(
+        {
+            "message_type": "partial_transcript",
+            "text": "The unemployment",
+            "words": [{"text": "The", "start": 0.1, "end": 0.3, "speaker_id": "speaker_1"}],
+        }
+    )
+    assert partial is not None
+    assert partial.is_final is False  # type: ignore[attr-defined]
+    assert partial.speaker_id == "speaker_1"  # type: ignore[attr-defined]
+    assert partial.start_ms == 100  # type: ignore[attr-defined]
+
+    committed = parse_elevenlabs_event({"message_type": "committed_transcript", "text": "ignored", "segment_index": 0})
+    assert committed is None
+
+    diarized = parse_elevenlabs_event(
+        {
+            "message_type": "diarized_transcript",
+            "segment_index": 3,
+            "text": "Hello there.",
+            "words": [
+                {"text": "Hello", "start": 1.0, "end": 1.4, "speaker_id": "speaker_0"},
+                {"text": "there.", "start": 1.4, "end": 1.8, "speaker_id": "speaker_0"},
+            ],
+        }
+    )
+    assert diarized is not None
+    assert diarized.utterance_id == "segment-3"  # type: ignore[attr-defined]
+    assert diarized.end_ms == 1800  # type: ignore[attr-defined]
+    assert diarized.speaker_label == "Speaker 1"  # type: ignore[attr-defined]
+
+    merge = parse_elevenlabs_event(
+        {"message_type": "speakers_merged", "from_speaker_id": "speaker_3", "to_speaker_id": "speaker_1"}
+    )
+    assert merge is not None
+    assert merge.from_speaker_id == "speaker_3"  # type: ignore[attr-defined]
+    names = parse_elevenlabs_event({"message_type": "speaker_names", "speaker_names": {"speaker_1": "Senator A"}})
+    assert names is not None
+    assert names.names["speaker_1"] == "Senator A"  # type: ignore[attr-defined]
+
+    provider = ElevenLabsScribeProvider("")
+    assert "scribe_v3_live" in provider.websocket_url()
+    assert provider.input_audio_message("AAA=")["message_type"] == "input_audio_chunk"
+
+    async def _iterate() -> None:
+        async for _event in provider.stream(None):
+            pass
+
+    with pytest.raises(ProviderNotConfigured):
+        import asyncio
+
+        asyncio.run(_iterate())
+
+
+def test_search_payloads_and_escalation_parser() -> None:
+    request = build_fast_search_request("unemployment rate")
+    assert request["search_type"] == "fast"
+    sources = parse_search_results(
+        {"results": [{"title": "BLS", "url": "https://www.bls.gov/cps/", "snippet": "series"}]}
+    )
+    assert sources[0].title == "BLS"
+    fact = FactCheckRequest(utterance_id="u", claim="The rate is two percent.", numerical_or_temporal=True)
+    exa = build_exa_decisions_request(fact)
+    assert exa["decisions"]["verdict"]["type"] == "choice"  # type: ignore[index]
+    parsed = parse_exa_decision(
+        {"decisions": {"verdict": {"choice": "refuted", "confidence": 0.8}}, "results": []},
+        sources,
+    )
+    assert parsed.verdict == "refuted"
+    judge = JevEvidenceJudge("")
+    reviewed = judge.parse_response({"answers": {"verdict": {"choice": "uncertain", "confidence": 0.4}}})
+    assert reviewed.verdict == "uncertain"
+    fallback = FactCheckResult(verdict="supported", confidence=0.6, explanation="fast", escalated=False)
+    escalated = parse_escalation_text('{"verdict":"refuted","confidence":0.91,"explanation":"series disagrees"}', fallback)
+    assert escalated.verdict == "refuted"
+    assert escalated.escalated is True
+    kept = parse_escalation_text("not json", fallback)
+    assert kept.verdict == "supported"
+    assert kept.escalated is True
