@@ -136,6 +136,123 @@ def parse_elevenlabs_event(event: dict[str, object]) -> AsrEvent | None:
     return None
 
 
+def parse_elevenlabs_events(event: dict[str, object]) -> list[AsrEvent]:
+    """Like `parse_elevenlabs_event`, but one utterance per speaker inside a transcript.
+
+    A Scribe segment ends on silence, not on a change of speaker, so in a fast
+    exchange one segment carries two or more voices. The word list says who spoke
+    each word. This splits the segment where the speaker changes, so the second
+    voice is not shown, triaged, or stored under the first speaker's id.
+
+    Ids: a segment with one speaker keeps `segment-N` (or `partial-current`).
+    With several, the runs are `segment-N-0`, `segment-N-1`, ... and partial runs
+    are `partial-current`, `partial-current-1`, ...
+    """
+
+    message_type = event.get("message_type")
+    if message_type not in ("partial_transcript", "diarized_transcript"):
+        single = parse_elevenlabs_event(event)
+        return [single] if single is not None else []
+    whole = parse_elevenlabs_event(event)
+    if whole is None or not isinstance(whole, AsrUtterance):
+        return []
+    runs = _speaker_runs(event.get("words"))
+    if len(runs) < 2:
+        return [whole]
+    is_final = message_type == "diarized_transcript"
+    utterances: list[AsrEvent] = []
+    for index, run in enumerate(runs):
+        if is_final:
+            utterance_id = f"{whole.utterance_id}-{index}"
+        else:
+            utterance_id = whole.utterance_id if index == 0 else f"{whole.utterance_id}-{index}"
+        utterances.append(
+            AsrUtterance(
+                utterance_id=utterance_id,
+                speaker_id=run.speaker_id,
+                speaker_label=_label(run.speaker_id),
+                start_ms=run.start_ms,
+                end_ms=max(run.start_ms, run.end_ms),
+                text=run.text,
+                is_final=is_final,
+            )
+        )
+    return utterances
+
+
+class _Run:
+    """Consecutive words from one speaker."""
+
+    def __init__(self, speaker_id: str) -> None:
+        self.speaker_id = speaker_id
+        self.tokens: list[str] = []
+        self.spoken = 0
+        self.start_ms = 0
+        self.end_ms = 0
+        self.saw_start = False
+
+    def add(self, token: str, start: object, end: object, *, spoken: bool) -> None:
+        self.tokens.append(token)
+        if spoken:
+            self.spoken += 1
+        if isinstance(start, (int, float)) and not self.saw_start:
+            self.start_ms = _seconds_to_ms(start)
+            self.saw_start = True
+        if isinstance(end, (int, float)):
+            self.end_ms = _seconds_to_ms(end)
+
+    def absorb(self, other: "_Run") -> None:
+        self.tokens.extend(other.tokens)
+        self.spoken += other.spoken
+        if other.end_ms:
+            self.end_ms = other.end_ms
+        if not self.saw_start and other.saw_start:
+            self.start_ms, self.saw_start = other.start_ms, True
+
+    @property
+    def text(self) -> str:
+        # Scribe may send spaces as their own tokens. If it does, the tokens already
+        # carry their spacing; if it does not, words are joined with one space.
+        if any(not token.strip() for token in self.tokens):
+            return "".join(self.tokens).strip()
+        return " ".join(token.strip() for token in self.tokens).strip()
+
+
+# A run this short is more often a diarization flicker than a real turn, and too
+# short to triage. It stays with the speaker before it.
+_MIN_RUN_WORDS = 2
+
+
+def _speaker_runs(words: object) -> list[_Run]:
+    if not isinstance(words, list):
+        return []
+    runs: list[_Run] = []
+    for word in words:
+        if not isinstance(word, dict):
+            continue
+        token = word.get("text")
+        if not isinstance(token, str) or not token:
+            continue
+        spoken = bool(token.strip())
+        speaker = word.get("speaker_id")
+        if not spoken or not isinstance(speaker, str):
+            # Spacing and unlabeled tokens stay with the current speaker.
+            if runs:
+                runs[-1].add(token, None, word.get("end"), spoken=spoken)
+                continue
+            speaker = speaker if isinstance(speaker, str) else "unknown"
+        if not runs or runs[-1].speaker_id != speaker:
+            runs.append(_Run(speaker))
+        runs[-1].add(token, word.get("start"), word.get("end"), spoken=spoken)
+    merged: list[_Run] = []
+    for run in runs:
+        if merged and (run.spoken < _MIN_RUN_WORDS or merged[-1].speaker_id == run.speaker_id):
+            merged[-1].absorb(run)
+        else:
+            merged.append(run)
+    return [run for run in merged if run.text]
+
+
 def _utterance_from_words(event: dict[str, object], *, utterance_id: str, is_final: bool) -> AsrUtterance | None:
     text = event.get("text")
     if not isinstance(text, str) or not text.strip():
@@ -243,8 +360,7 @@ class ScribeConnection:
                 if message_type == "warning":
                     logger.warning("scribe warning: %s", _scrub(str(payload.get("warning")), self._secret))
                     continue
-                event = parse_elevenlabs_event(payload)
-                if event is not None:
+                for event in parse_elevenlabs_events(payload):
                     yield event
         except ConnectionClosed as exc:
             if self._closing:

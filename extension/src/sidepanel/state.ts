@@ -76,17 +76,25 @@ export function applyEvent(state: PanelState, event: ServerEvent): PanelState {
   }
 }
 
-// Scribe partials share one stable id and the final turn arrives under its own
-// segment id, so a final delta ends the partial line it grew out of.
+// Scribe partials use stable ids: `partial-current` for the first speaker in the
+// open segment and `partial-current-N` for each later speaker. Final turns arrive
+// under their own segment ids. So a final delta ends every partial line, and a new
+// first partial ends the later partial lines of the snapshot before it.
 const PARTIAL_ID = "partial-current";
 
+function isPartialLine(line: TranscriptLine): boolean {
+  return line.utteranceId === PARTIAL_ID || line.utteranceId.startsWith(`${PARTIAL_ID}-`);
+}
+
 function dropFinishedPartial(lines: TranscriptLine[], event: TranscriptDelta): TranscriptLine[] {
-  if (!event.is_final || event.utterance_id === PARTIAL_ID) {
-    return lines;
+  if (event.is_final) {
+    return lines.some(isPartialLine) ? lines.filter((line) => !isPartialLine(line)) : lines;
   }
-  return lines.some((line) => line.utteranceId === PARTIAL_ID)
-    ? lines.filter((line) => line.utteranceId !== PARTIAL_ID)
-    : lines;
+  if (event.utterance_id === PARTIAL_ID) {
+    const stale = (line: TranscriptLine) => isPartialLine(line) && line.utteranceId !== PARTIAL_ID;
+    return lines.some(stale) ? lines.filter((line) => !stale(line)) : lines;
+  }
+  return lines;
 }
 
 function upsertLine(lines: TranscriptLine[], event: TranscriptDelta): TranscriptLine[] {
