@@ -1,5 +1,14 @@
-chrome.runtime.onInstalled.addListener(() => {
-  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+// The panel is opened from `action.onClicked`, not by `openPanelOnActionClick`.
+// Chrome grants `activeTab` for a tab only when the click reaches the extension
+// as an event, and `tabCapture.getMediaStreamId` refuses a tab without that grant.
+void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
+
+chrome.action.onClicked.addListener((tab) => {
+  if (tab.windowId === undefined) {
+    return;
+  }
+  // Must run inside the click handler: `sidePanel.open` needs the user gesture.
+  void chrome.sidePanel.open({ windowId: tab.windowId });
 });
 
 interface CaptureRequest {
@@ -17,7 +26,8 @@ chrome.runtime.onMessage.addListener((message: CaptureRequest, _sender, sendResp
   if (message?.type !== "capture.getStreamId") {
     return false;
   }
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+  // A service worker has no window of its own, so ask for the window the user is in.
+  chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
     const tabId = tabs[0]?.id;
     if (tabId === undefined) {
       sendResponse({ ok: false, error: "No hay una pestaña activa." } satisfies CaptureResponse);

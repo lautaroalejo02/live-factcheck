@@ -45,7 +45,7 @@ Speaker merges are applied in the buffer and in DuckDB, then a `speakers.merged`
 
 | Process | Role |
 | --- | --- |
-| Extension service worker | `chrome.sidePanel.setPanelBehavior`, and `tabCapture.getMediaStreamId` for the active tab |
+| Extension service worker | Opens the side panel from `action.onClicked` (that click is what grants `activeTab` on the video tab), and `tabCapture.getMediaStreamId` for the active tab |
 | Side panel | WebSocket, transcript, alert lanes, `getUserMedia` + worklet |
 | `uvicorn live_factcheck.main:app` | HTTP `/health`, WebSocket `/ws/session`, DuckDB |
 
