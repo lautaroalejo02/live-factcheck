@@ -1,0 +1,7 @@
+{
+  "model": "pplx-decider-v1.3",
+  "answers": {
+    "verdict": {"type": "choice", "choice": "refuted", "confidence": 0.86, "probabilities": {"supported": 0.03, "refuted": 0.86, "misleading": 0.07, "uncertain": 0.04}}
+  },
+  "usage": {"input_tokens": 431, "output_tokens": 0}
+}

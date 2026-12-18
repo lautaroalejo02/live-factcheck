@@ -1,0 +1,12 @@
+{
+  "model": "pplx-decider-v1.3",
+  "answers": {
+    "verifiable_claim": {"type": "noul", "noul": 0.94},
+    "numerical_or_temporal": {"type": "noul", "noul": 0.97},
+    "noise": {"type": "choice", "choice": "none", "confidence": 0.91, "probabilities": {"none": 0.91, "irony": 0.03, "joke": 0.02, "hypothetical": 0.02, "quotation": 0.02}},
+    "clarity": {"type": "choice", "choice": "not_applicable", "confidence": 0.88, "probabilities": {"not_applicable": 0.88, "clear": 0.08, "ambiguous": 0.03, "non_reply": 0.01}},
+    "fallacy": {"type": "choice", "choice": "none", "confidence": 0.93, "probabilities": {"none": 0.93}},
+    "claim_span": {"type": "locate", "spans": [{"start": 0, "end": 0, "text": "__FILLED_BY_TEST__", "score": 0.81}]}
+  },
+  "usage": {"input_tokens": 812, "output_tokens": 0}
+}

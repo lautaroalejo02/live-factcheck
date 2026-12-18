@@ -1,15 +1,38 @@
-"""Process settings. Secrets come from the environment, never from the repo."""
+"""Process settings. Secrets come from the environment, never from the repo.
+
+Settings are read from, lowest priority first: field defaults, the repo-root
+`.env` (resolved from this file's location, so it works when the server is
+started from `backend/`), a `.env` in the current working directory, and real
+environment variables, which always win. Neither `.env` file is required.
+"""
+
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# backend/src/live_factcheck/config.py -> repo root is three directories up from the package.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def default_env_files() -> tuple[Path, ...]:
+    """Repo-root `.env`, then cwd `.env`. Later files override earlier ones."""
+
+    repo_env = REPO_ROOT / ".env"
+    cwd_env = Path.cwd() / ".env"
+    if cwd_env.resolve() == repo_env.resolve():
+        return (repo_env,)
+    return (repo_env, cwd_env)
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore")
+    model_config = SettingsConfigDict(extra="ignore", env_file=default_env_files(), env_file_encoding="utf-8")
 
     host: str = "127.0.0.1"
     port: int = 8787
     asr_provider: str = "replay"
+    # mock | jev | decider
     triage_provider: str = "mock"
+    # mock | perplexity
     factcheck_provider: str = "mock"
     embedding_provider: str = "hashing"
     duckdb_path: str = "data/ledger.duckdb"
@@ -28,10 +51,19 @@ class Settings(BaseSettings):
 
     triage_model: str = "jev-1.16.0"
     decider_model: str = "pplx-decider-v1.3"
-    # anthropic | openai. Both are first-class. Default is Anthropic.
+    # One base URL for Perplexity Search, Decisions (Decider), and the
+    # Orchestrator chat API used when CHAT_PROVIDER=perplexity.
+    perplexity_base_url: str = "https://api.perplexity.ai"
+    # Path of the OpenAI-compatible Orchestrator chat endpoint under the base URL.
+    perplexity_chat_path: str = "/orchestrator/v1/chat/completions"
+    # Fast Search tuning. Country boosts results (ISO 3166-1 alpha-2); empty omits it.
+    perplexity_search_country: str = "AR"
+    perplexity_search_max_results: int = 5
+    # anthropic | openai | perplexity. All three are first-class. Default is Anthropic.
     chat_provider: str = "anthropic"
     # Operator-set snapshot ids. The scaffold does not guess vendor aliases.
     # Rewrite: a small fast model. Escalation: a reasoning-tier model.
+    # With CHAT_PROVIDER=perplexity these are Orchestrator ids shaped provider/model.
     rewrite_model: str = ""
     escalation_model: str = ""
     elevenlabs_model: str = "scribe_v3_live"

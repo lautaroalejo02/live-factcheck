@@ -54,9 +54,9 @@ Replay is the same loop from step 4, with no PCM.
 | ASR | ElevenLabs Scribe v3 Live, `diarize=true`, `language_code=es` | Streaming diarization. Spanish is the default session language. Other language codes stay available; emptying `ELEVENLABS_LANGUAGE` omits the pin. If Argentine Spanish diarization is weak on a given broadcast, Speechmatics streaming Spanish is an optional fallback behind the same ASR interface. It is not a weekend track. |
 | Triage | Jev 1.16 (`jev-1.16.0`), primary | One non-generative call with Choice and Noul questions. |
 | Triage alternate | Perplexity Decider v1.3 | Same questions, plus `locate` for a verbatim span. |
-| Search | Perplexity Fast | Sub-second documents. Jev then labels them. |
-| Rewrite | Anthropic or OpenAI, small fast model, id set by the operator | Standalone claim from the 60 second window, in the speaker's Spanish. |
-| Escalation | Anthropic or OpenAI, reasoning-tier model, id set by the operator | Reviews the fast verdict before a card is shown in the cases below. `CHAT_PROVIDER` picks the vendor. |
+| Search | Perplexity Fast | Sub-second documents. An evidence judge then labels them: Decider when triage is Decider or no TypeSafe key is set, Jev otherwise. |
+| Rewrite | Anthropic, OpenAI, or Perplexity (Orchestrator API), small fast model, id set by the operator | Standalone claim from the 60 second window, in the speaker's Spanish. |
+| Escalation | Anthropic, OpenAI, or Perplexity (Orchestrator API), reasoning-tier model, id set by the operator | Reviews the fast verdict before a card is shown in the cases below. `CHAT_PROVIDER` picks the vendor. |
 | Default embedder | Hashing trick, 64 dimensions | Offline tests and a working ledger. Not semantic. |
 
 Live model ids that are pinned in code: `scribe_v3_live`, `jev-1.16.0`, `pplx-decider-v1.3`. Anthropic snapshot ids are not guessed.
@@ -87,7 +87,7 @@ Clarity comes from SemEval-2026 Task 6 (CLARITY). Official names are Clear Reply
 
 1. Rewrite the turn into a standalone claim using the window. If rewrite is not configured, the spoken text is the claim.
 2. Normalize (lowercase, strip punctuation, collapse whitespace) and look up the SHA-256 in `claim_cache`.
-3. On a miss, call the fact checker. Perplexity Fast returns documents, then a Jev Choice over the snippets (`supported`, `refuted`, `misleading`, `uncertain`).
+3. On a miss, call the fact checker. Perplexity Fast returns documents, then a Decider or Jev Choice over the snippets (`supported`, `refuted`, `misleading`, `uncertain`).
 4. Escalate before display when any of these hold: the claim is numerical or temporal; the fast verdict is `supported`; the fast verdict is `uncertain`; confidence is below 0.6.
 5. If escalation is unavailable, drop a fast `supported` verdict. Do not show it and do not cache it. A fast `refuted` or `misleading` verdict may still show, and it is cached, with `escalated` left false.
 6. Show a card when confidence is at least `FACTCHECK_MIN_CONFIDENCE` (0.40). The quote is the spoken words, or a span that passes the verbatim guard. `standalone_claim` is the rewritten sentence, shown apart from the quote. `latency_ms` is how long the fact-check lane took (rewrite, search, escalation), not ASR. The side panel badges it. Fact-check is the default lane. Rhetoric and contradictions are secondary tabs.

@@ -1,0 +1,17 @@
+{
+  "id": "chatcmpl_01",
+  "object": "chat.completion",
+  "model": "perplexity/glm-5.3",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "reasoning_content": "El turno afirma un valor de inflación.",
+        "content": "\"La inflación anual en Argentina está en el dos por ciento.\""
+      }
+    }
+  ],
+  "usage": {"prompt_tokens": 210, "completion_tokens": 40, "total_tokens": 250}
+}
