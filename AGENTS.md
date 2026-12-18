@@ -39,7 +39,9 @@ Load `extension/dist` as an unpacked extension. The side panel's **Replay sample
 
 ## Mock replay
 
-Default providers are `ASR_PROVIDER=replay`, `TRIAGE_PROVIDER=mock`, `FACTCHECK_PROVIDER=mock`, `EMBEDDING_PROVIDER=hashing`. No API key is required. The demo language is Spanish (`ELEVENLABS_LANGUAGE=es`). Live vendors are Scribe, Jev, Perplexity, and Anthropic or OpenAI (`CHAT_PROVIDER`). Do not add Exa.
+Default providers are `ASR_PROVIDER=replay`, `TRIAGE_PROVIDER=mock`, `FACTCHECK_PROVIDER=mock`, `EMBEDDING_PROVIDER=hashing`. No API key is required. The demo language is Spanish (`ELEVENLABS_LANGUAGE=es`). Live vendors are Scribe, Jev, Perplexity (Search, Decider, and the Orchestrator chat API), and Anthropic or OpenAI. `CHAT_PROVIDER` is `anthropic`, `openai`, or `perplexity`. A two-key setup (Perplexity + ElevenLabs) runs every lane with `TRIAGE_PROVIDER=decider`, `FACTCHECK_PROVIDER=perplexity`, `CHAT_PROVIDER=perplexity`. Jev is optional. Do not add Exa.
+
+The backend loads the repo-root `.env`, then a cwd `.env`. Real environment variables win. `backend/tests/conftest.py` turns that off for pytest.
 
 Send this on `ws://127.0.0.1:8787/ws/session`:
 

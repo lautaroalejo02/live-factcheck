@@ -80,6 +80,9 @@ class FactCheckResult(BaseModel):
     explanation: str
     sources: list[SourceLink] = Field(default_factory=list)
     escalated: bool = False
+    # Rendered search snippets the fast verdict was judged on. Internal only:
+    # the escalator reads it; it is not cached and not sent on the wire.
+    evidence: str = Field(default="", exclude=True)
 
 
 class EscalationRequest(BaseModel):

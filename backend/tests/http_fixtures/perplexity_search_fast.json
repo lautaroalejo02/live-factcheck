@@ -1,0 +1,26 @@
+{
+  "id": "srch_7f3a9c2e",
+  "results": [
+    {
+      "title": "Índice de precios al consumidor (IPC). Noviembre de 2026",
+      "url": "https://www.indec.gob.ar/indec/web/Nivel4-Tema-3-5-31",
+      "snippet": "El IPC registró en noviembre una variación de 2,1% respecto de octubre y acumuló 31,4% en los últimos doce meses.",
+      "date": "2026-12-12",
+      "last_updated": "2026-12-12"
+    },
+    {
+      "title": "La inflación de noviembre fue 2,1% según el INDEC",
+      "url": "https://www.example-news.com.ar/economia/inflacion-noviembre-2026",
+      "snippet": "La inflación interanual quedó en 31,4%, lejos del dos por ciento mencionado en el debate.",
+      "date": "2026-12-12",
+      "last_updated": null
+    },
+    {
+      "title": "Duplicate URL is dropped from sources",
+      "url": "https://www.indec.gob.ar/indec/web/Nivel4-Tema-3-5-31",
+      "snippet": "Same page twice.",
+      "date": null,
+      "last_updated": null
+    }
+  ]
+}

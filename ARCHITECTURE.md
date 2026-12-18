@@ -228,16 +228,22 @@ All in `backend/src/live_factcheck/providers/base.py`.
 
 | ABC | Method | Live skeleton |
 | --- | --- | --- |
-| `TriageProvider` | `triage(TriageRequest) -> TriageDecision` | `JevTriageProvider`, `DeciderTriageProvider` |
-| `ClaimRewriter` | `rewrite(RewriteRequest) -> str` | `AnthropicRewriter` |
-| `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `PerplexityFactChecker` (Fast search, then Jev) |
-| `Escalator` | `escalate(EscalationRequest) -> FactCheckResult` | `AnthropicEscalator` |
+| `TriageProvider` | `triage(TriageRequest) -> TriageDecision` | `DeciderTriageProvider`, `JevTriageProvider` (both HTTP) |
+| `ClaimRewriter` | `rewrite(RewriteRequest) -> str` | `AnthropicRewriter`, `OpenAIRewriter`, `PerplexityRewriter` (HTTP) |
+| `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `PerplexityFactChecker`: Fast search, then `DeciderEvidenceJudge` or `JevEvidenceJudge` (HTTP) |
+| `Escalator` | `escalate(EscalationRequest) -> FactCheckResult` | `AnthropicEscalator`, `OpenAIEscalator`, `PerplexityEscalator` (HTTP) |
 | `EmbeddingProvider` | `embed(text) -> list[float]` | `HashingEmbedder` (works), `RemoteEmbedder` (skeleton) |
 | `ContradictionJudge` | `judge(ContradictionRequest) -> ContradictionResult` | Replay mock. Live factory returns a judge that never alerts until Track D. |
 
 `ProviderNotConfigured`, `ProviderUnavailable`, and `NotImplementedError` are caught per lane. Live adapters raise `ProviderUnavailable` for timeouts, HTTP errors, and unparseable payloads, never a raw transport exception. The first failure in a lane becomes an `error` frame (`provider_not_configured`, `provider_unavailable`, or `provider_not_implemented`). The transcript delta for that turn is already sent. A missing contradiction judge does not drop the socket.
 
 Replay builds `LaneServices` from the fixture's `gold` block via `services_for_fixture`. Live sessions use `build_live_lanes`. Gold is not a field on the wire.
+
+All live HTTP goes through `providers/http.py` (`post_json`). It sets a per-lane timeout (search 5 s, triage 6 s, evidence 8 s, rewrite 12 s, escalation 45 s), and turns timeouts, connection errors, non-2xx statuses, and non-object JSON into `ProviderUnavailable`. Error text carries the status and the vendor's short error, never a header value. Providers accept an optional `httpx.AsyncClient`. Without one they share a pooled client per event loop. Tests swap its transport with `override_transport`.
+
+Two-key setup (Perplexity + ElevenLabs): `TRIAGE_PROVIDER=decider`, `FACTCHECK_PROVIDER=perplexity`, `CHAT_PROVIDER=perplexity`. Every lane except ASR then uses `PERPLEXITY_API_KEY` against `PERPLEXITY_BASE_URL`. Jev stays available and is never required. The evidence judge is Decider when triage is Decider or `TYPESAFE_API_KEY` is empty, and Jev otherwise.
+
+Settings load from the repo-root `.env` (found from the module path), then a cwd `.env`, then real environment variables, which win. `backend/tests/conftest.py` turns `.env` loading off and clears those variables, so pytest sees only defaults.
 
 ### Scribe v3 Live
 
@@ -271,13 +277,21 @@ Word `start` and `end` are seconds. `diarize` cannot be combined with `filter_ba
 
 POST `https://api.typesafe.ai/v1/systemone` with `Authorization: Bearer`. Pin `jev-1.16.0`.
 
-Decider adds `"claim_span": {"type": "locate", "instructions": "…"}`. Confirm the current hosted URL before Track B sends traffic; the body matches the published v1.3 schema. `parse_triage_answers` reads `noul`, `choice`, `confidence`, and locate `spans[].text/start/end`.
+Decider is `POST {PERPLEXITY_BASE_URL}/v1/decisions` (default `https://api.perplexity.ai/v1/decisions`) with `Authorization: Bearer $PERPLEXITY_API_KEY` (docs: https://docs.perplexity.ai/api-reference/decisions-post). The body is exactly `model`, `state`, `questions`; unknown top-level fields are a 400. Decider adds `"claim_span": {"type": "locate", "instructions": "…"}` (v1.3 models only). `parse_triage_answers` reads `noul`, `choice`, `confidence`, and locate `spans[].text/start/end`. A span whose offsets fail `state[start:end] == text` keeps its text, loses its offsets, and still has to pass `quote_verbatim`. A response with no `answers` object is `ProviderUnavailable`, not a neutral decision.
 
-Evidence verdicts use a Choice named `verdict` with `supported`, `refuted`, `misleading`, `uncertain`. Perplexity Fast is `POST https://api.perplexity.ai/search` with `search_type: "fast"`. Rewrite and escalation go to Anthropic or OpenAI (`CHAT_PROVIDER`). Prompts in `providers/prompts.py` keep Argentine voseo and ask for Spanish explanations. The default Scribe URL includes `language_code=es`.
+Evidence verdicts use a Choice named `verdict` with `supported`, `refuted`, `misleading`, `uncertain`, over `Claim:` plus the rendered Fast Search snippets. `DeciderEvidenceJudge` and `JevEvidenceJudge` send the same question to their own endpoints.
 
-### Anthropic skeletons
+Perplexity Fast is `POST {PERPLEXITY_BASE_URL}/search` with `{"query", "search_type": "fast", "max_results", "country", "max_tokens_per_page": 512}` (docs: https://docs.perplexity.ai/api-reference/search-post). Results carry `title`, `url`, `snippet`, `date`, `last_updated`. `PerplexityFactChecker` returns the judge's verdict with the search `sources`, and also the rendered snippets in `FactCheckResult.evidence`. That field is internal: it is not on the wire and not cached. The escalator sees those snippets.
 
-`build_rewrite_body` and `build_escalation_body` target `POST https://api.anthropic.com/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`. `parse_escalation_text` accepts a JSON object in the model text and keeps the fast verdict, marked escalated, when the text is not JSON.
+Rewrite and escalation go to Anthropic, OpenAI, or Perplexity (`CHAT_PROVIDER`). Prompts in `providers/prompts.py` keep Argentine voseo and ask for Spanish explanations. The default Scribe URL includes `language_code=es`.
+
+### Chat providers
+
+- Anthropic: `POST https://api.anthropic.com/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`. Reply text is the concatenated `type: "text"` content blocks.
+- OpenAI: `POST https://api.openai.com/v1/chat/completions` with `Authorization: Bearer`. Reply text is `choices[0].message.content`. No token cap is sent, because `max_tokens` is deprecated.
+- Perplexity: Sonar `/chat/completions` stopped being supported on 2026-09-27, so this uses the OpenAI-compatible Orchestrator API at `POST {PERPLEXITY_BASE_URL}{PERPLEXITY_CHAT_PATH}` (default `https://api.perplexity.ai/orchestrator/v1/chat/completions`), with Bearer auth on the same key. Model ids look like `provider/model`, for example `perplexity/glm-5.3` or `anthropic/claude-sonnet-5-5`. Requests send `max_tokens` (1024 for rewrite, 4096 for escalation), so reasoning models have room for their reasoning.
+
+A missing key or model id raises `ProviderNotConfigured` and names the variable. The factory falls back to a passthrough rewriter when the rewrite key or model is missing. `parse_escalation_text` accepts a JSON object in the model text and keeps the fast verdict, marked escalated, when the text is not JSON. The escalated result always keeps the fast result's `sources`.
 
 ## Extension capture
 

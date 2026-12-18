@@ -1,0 +1,16 @@
+{
+  "id": "chatcmpl_02",
+  "object": "chat.completion",
+  "model": "anthropic/claude-sonnet-5-5",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "{\"verdict\":\"refuted\",\"confidence\":0.92,\"explanation\":\"El INDEC informó 31,4% interanual en noviembre, no dos por ciento.\"}"
+      }
+    }
+  ],
+  "usage": {"prompt_tokens": 640, "completion_tokens": 60, "total_tokens": 700}
+}
