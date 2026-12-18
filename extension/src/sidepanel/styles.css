@@ -203,7 +203,7 @@ blockquote {
 
 .tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: 1.5fr 1fr 1fr;
   gap: 6px;
 }
 
@@ -218,6 +218,15 @@ blockquote {
   font-size: 12px;
 }
 
+.tab.hero {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--fact) 55%, var(--line));
+}
+
+.tab.secondary {
+  font-size: 11px;
+}
+
 .tab span {
   display: block;
   margin-top: 2px;
@@ -227,6 +236,10 @@ blockquote {
 .tab.selected {
   color: var(--ink);
   border-color: transparent;
+}
+
+.tab.hero.selected {
+  background: color-mix(in srgb, var(--fact) 28%, var(--panel));
 }
 
 .tab.selected:nth-child(1) {
@@ -257,8 +270,73 @@ blockquote {
   border-top: 3px solid var(--line);
 }
 
+.hero-copy h2 {
+  margin: 10px 0 0;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+
+.hero-copy p,
+.sources-label {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 12px;
+}
+
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.badge {
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: #1b1814;
+  color: var(--muted);
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.badge.verdict {
+  color: #241c14;
+  background: var(--ink);
+}
+
+.badge.verdict-refuted,
+.badge.verdict-misleading {
+  background: var(--contradiction);
+  color: #2a120e;
+}
+
+.badge.verdict-supported {
+  background: var(--rhetoric);
+  color: #10211b;
+}
+
+.badge.verdict-uncertain {
+  background: var(--fact);
+  color: #2a2110;
+}
+
+.badge.latency {
+  border: 1px solid color-mix(in srgb, var(--fact) 60%, var(--line));
+  color: var(--fact);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 .card.lane-fact_check {
   border-top-color: var(--fact);
+  padding: 14px;
+}
+
+.card.lane-fact_check blockquote {
+  font-size: 18px;
 }
 
 .card.lane-rhetoric {

@@ -20,7 +20,7 @@ chrome.runtime.onMessage.addListener((message: CaptureRequest, _sender, sendResp
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tabId = tabs[0]?.id;
     if (tabId === undefined) {
-      sendResponse({ ok: false, error: "No active tab." } satisfies CaptureResponse);
+      sendResponse({ ok: false, error: "No hay una pestaña activa." } satisfies CaptureResponse);
       return;
     }
     chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }, (streamId) => {
@@ -28,7 +28,7 @@ chrome.runtime.onMessage.addListener((message: CaptureRequest, _sender, sendResp
       if (runtimeError || !streamId) {
         sendResponse({
           ok: false,
-          error: runtimeError?.message ?? "tabCapture returned no stream.",
+          error: runtimeError?.message ?? "tabCapture no devolvió un stream.",
         } satisfies CaptureResponse);
         return;
       }

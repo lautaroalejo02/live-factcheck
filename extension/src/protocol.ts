@@ -59,6 +59,7 @@ export interface AlertCard {
   sources?: SourceLink[];
   escalated?: boolean;
   standalone_claim?: string;
+  latency_ms?: number;
   related_quote?: string;
   related_start_ms?: number;
   related_end_ms?: number;

@@ -1,15 +1,18 @@
 {
   "id": "sample_debate",
-  "title": "Sample debate excerpt",
+  "title": "Entrevista de ejemplo (ficción, español rioplatense)",
+  "language": "es",
+  "fictional": true,
+  "note": "Diálogo inventado para el demo. No es una entrevista real ni una cifra oficial.",
   "events": [
     {
       "kind": "utterance",
       "utterance_id": "u1",
       "speaker_id": "speaker_0",
-      "speaker_label": "Moderator",
+      "speaker_label": "Periodista",
       "start_ms": 0,
-      "end_ms": 2800,
-      "text": "Senator, is the unemployment rate under three percent right now?",
+      "end_ms": 3200,
+      "text": "Ministro, ¿la inflación interanual está debajo del tres por ciento ahora?",
       "gold": {
         "is_question": true,
         "numerical_or_temporal": true
@@ -19,27 +22,27 @@
       "kind": "utterance",
       "utterance_id": "u2",
       "speaker_id": "speaker_1",
-      "speaker_label": "Senator A",
-      "start_ms": 3000,
-      "end_ms": 7000,
-      "text": "The unemployment rate is two percent, the lowest in history.",
+      "speaker_label": "Ministro",
+      "start_ms": 3400,
+      "end_ms": 7800,
+      "text": "La inflación interanual está en el dos por ciento, la más baja de la historia.",
       "gold": {
         "contains_verifiable_claim": true,
         "numerical_or_temporal": true,
         "clarity": "clear",
         "clarity_confidence": 0.84,
         "factcheck": {
-          "standalone_claim": "The unemployment rate is two percent and the lowest in history.",
+          "standalone_claim": "La inflación interanual está en el dos por ciento y es la más baja de la historia.",
           "fast_verdict": "supported",
           "fast_confidence": 0.61,
-          "fast_explanation": "A fast label treated a matching snippet as support.",
+          "fast_explanation": "Una etiqueta rápida tomó un recorte parecido como respaldo.",
           "escalated_verdict": "refuted",
           "escalated_confidence": 0.9,
-          "escalated_explanation": "The spoken rate does not match the official unemployment series.",
+          "escalated_explanation": "La cifra dicha no coincide con la serie oficial de inflación.",
           "sources": [
             {
-              "title": "Bureau of Labor Statistics, unemployment rate",
-              "url": "https://www.bls.gov/cps/"
+              "title": "INDEC, índice de precios al consumidor",
+              "url": "https://www.indec.gob.ar/"
             }
           ]
         }
@@ -49,16 +52,16 @@
       "kind": "utterance",
       "utterance_id": "u3",
       "speaker_id": "speaker_1",
-      "speaker_label": "Senator A",
-      "start_ms": 7200,
-      "end_ms": 10000,
-      "text": "And my opponent just wants to raise taxes on everyone.",
+      "speaker_label": "Ministro",
+      "start_ms": 8000,
+      "end_ms": 11200,
+      "text": "Y la oposición solo quiere volver a emitir a lo loco.",
       "gold": {
         "fallacies": [
           {
             "label": "strawman",
             "confidence": 0.91,
-            "quote": "And my opponent just wants to raise taxes on everyone."
+            "quote": "Y la oposición solo quiere volver a emitir a lo loco."
           }
         ]
       }
@@ -67,10 +70,10 @@
       "kind": "utterance",
       "utterance_id": "u4",
       "speaker_id": "speaker_0",
-      "speaker_label": "Moderator",
-      "start_ms": 10400,
-      "end_ms": 13000,
-      "text": "Will you release the full jobs report this week?",
+      "speaker_label": "Periodista",
+      "start_ms": 11600,
+      "end_ms": 14200,
+      "text": "¿Vas a publicar el informe de precios completo esta semana?",
       "gold": {
         "is_question": true
       }
@@ -79,10 +82,10 @@
       "kind": "utterance",
       "utterance_id": "u5",
       "speaker_id": "speaker_1",
-      "speaker_label": "Senator A",
-      "start_ms": 13400,
-      "end_ms": 17000,
-      "text": "What about the deficits your party created in 2012?",
+      "speaker_label": "Ministro",
+      "start_ms": 14600,
+      "end_ms": 18400,
+      "text": "¿Y el déficit que dejaron ustedes en 2015?",
       "gold": {
         "clarity": "non_reply",
         "clarity_confidence": 0.93,
@@ -90,7 +93,7 @@
           {
             "label": "whataboutism",
             "confidence": 0.9,
-            "quote": "What about the deficits your party created in 2012?"
+            "quote": "¿Y el déficit que dejaron ustedes en 2015?"
           }
         ]
       }
@@ -99,10 +102,10 @@
       "kind": "utterance",
       "utterance_id": "u6",
       "speaker_id": "speaker_1",
-      "speaker_label": "Senator A",
-      "start_ms": 17400,
-      "end_ms": 20500,
-      "text": "I am not saying the economy is a unicorn. That was a joke.",
+      "speaker_label": "Ministro",
+      "start_ms": 18800,
+      "end_ms": 22000,
+      "text": "No estoy diciendo que la economía es un unicornio. Era un chiste.",
       "gold": {
         "noise": true,
         "noise_reason": "joke",
@@ -111,7 +114,7 @@
           {
             "label": "hasty_generalization",
             "confidence": 0.99,
-            "quote": "I am not saying the economy is a unicorn. That was a joke."
+            "quote": "No estoy diciendo que la economía es un unicornio. Era un chiste."
           }
         ]
       }
@@ -120,29 +123,29 @@
       "kind": "utterance",
       "utterance_id": "u7",
       "speaker_id": "speaker_3",
-      "speaker_label": "Speaker 3",
-      "start_ms": 22000,
-      "end_ms": 26000,
-      "text": "The unemployment rate is fifteen percent and rising.",
+      "speaker_label": "Hablante 3",
+      "start_ms": 23600,
+      "end_ms": 27800,
+      "text": "La inflación interanual está en el quince por ciento y sigue subiendo.",
       "gold": {
         "contains_verifiable_claim": true,
         "numerical_or_temporal": true,
         "factcheck": {
-          "standalone_claim": "The unemployment rate is fifteen percent and rising.",
+          "standalone_claim": "La inflación interanual está en el quince por ciento y sigue subiendo.",
           "fast_verdict": "supported",
           "fast_confidence": 0.55,
-          "fast_explanation": "A fast label treated a thin snippet as support.",
+          "fast_explanation": "Una etiqueta rápida tomó un recorte fino como respaldo.",
           "escalated_verdict": "refuted",
           "escalated_confidence": 0.88,
-          "escalated_explanation": "The spoken rate does not match the official unemployment series.",
+          "escalated_explanation": "La cifra dicha no coincide con la serie oficial de inflación.",
           "sources": [
             {
-              "title": "Bureau of Labor Statistics, unemployment rate",
-              "url": "https://www.bls.gov/cps/"
+              "title": "INDEC, índice de precios al consumidor",
+              "url": "https://www.indec.gob.ar/"
             }
           ],
           "contradicts": [
-            "The unemployment rate is two percent and the lowest in history."
+            "La inflación interanual está en el dos por ciento y es la más baja de la historia."
           ]
         }
       }
@@ -151,7 +154,7 @@
       "kind": "speakers_merged",
       "from_speaker_id": "speaker_3",
       "to_speaker_id": "speaker_1",
-      "to_speaker_label": "Senator A"
+      "to_speaker_label": "Ministro"
     }
   ]
 }

@@ -69,8 +69,8 @@ def build_evidence_questions() -> dict[str, object]:
 class JevEvidenceJudge:
     """Choice question over search snippets. Not a FactChecker by itself.
 
-    Perplexity Fast returns documents; this judge labels them. Exa Decisions
-    does both in one HTTP call, so that adapter does not use this class.
+    Perplexity Fast returns documents; this judge labels them. The demo does
+    not use a second search vendor.
     """
 
     def __init__(self, api_key: str, model: str = "jev-1.16.0") -> None:

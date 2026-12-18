@@ -2,8 +2,14 @@
 
 Socket:
   wss://api.elevenlabs.io/v1/speech-to-text/realtime
-    ?model_id=scribe_v3_live&audio_format=pcm_16000&diarize=true&infer_speaker_names=true
+    ?model_id=scribe_v3_live&audio_format=pcm_16000&diarize=true
+    &infer_speaker_names=true&language_code=es
 Header: xi-api-key: $ELEVENLABS_API_KEY
+
+`language_code` defaults to `es` (Argentine / Rioplatense demo). Scribe still
+covers other languages: set `ELEVENLABS_LANGUAGE` to another code, or leave it
+empty to omit the parameter. Empty does not disable multilingual models; it
+stops pinning the session to Spanish.
 
 Client audio message (sent by Track A, not by this scaffold):
   {"message_type": "input_audio_chunk", "audio_base_64": "...", "commit": false, "sample_rate": 16000}
@@ -89,26 +95,32 @@ def _seconds_to_ms(value: float) -> int:
 
 def _label(speaker_id: str) -> str:
     if speaker_id == "unknown":
-        return "Unknown"
+        return "Desconocido"
     if speaker_id.startswith("speaker_"):
         suffix = speaker_id.removeprefix("speaker_")
         if suffix.isdigit():
-            return f"Speaker {int(suffix) + 1}"
+            return f"Hablante {int(suffix) + 1}"
     return speaker_id
 
 
 class ElevenLabsScribeProvider:
     """Live socket owner. Track A implements `stream` without changing the parser."""
 
-    def __init__(self, api_key: str, model: str = "scribe_v3_live") -> None:
+    def __init__(self, api_key: str, model: str = "scribe_v3_live", language_code: str = "es") -> None:
         self.api_key = api_key
         self.model = model
+        self.language_code = language_code
 
     def websocket_url(self) -> str:
-        return (
-            "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
-            f"?model_id={self.model}&audio_format=pcm_16000&diarize=true&infer_speaker_names=true"
-        )
+        params = [
+            f"model_id={self.model}",
+            "audio_format=pcm_16000",
+            "diarize=true",
+            "infer_speaker_names=true",
+        ]
+        if self.language_code.strip():
+            params.append(f"language_code={self.language_code.strip()}")
+        return "wss://api.elevenlabs.io/v1/speech-to-text/realtime?" + "&".join(params)
 
     def input_audio_message(self, pcm_base64: str, *, commit: bool = False) -> dict[str, object]:
         return {

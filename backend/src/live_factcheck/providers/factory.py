@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from live_factcheck.config import Settings
 from live_factcheck.providers.anthropic_text import AnthropicEscalator, AnthropicRewriter
+from live_factcheck.providers.openai_text import OpenAIEscalator, OpenAIRewriter
 from live_factcheck.providers.base import (
     ClaimRewriter,
     ContradictionJudge,
@@ -24,7 +25,6 @@ from live_factcheck.providers.base import (
 )
 from live_factcheck.providers.decider import DeciderTriageProvider
 from live_factcheck.providers.embeddings import HashingEmbedder, RemoteEmbedder
-from live_factcheck.providers.exa import ExaDecisionsChecker
 from live_factcheck.providers.jev import JevTriageProvider
 
 
@@ -72,15 +72,8 @@ def build_live_lanes(settings: Settings) -> LiveLanes:
     else:
         triage = JevTriageProvider(settings.typesafe_api_key, settings.triage_model)
 
-    if settings.factcheck_provider == "exa":
-        factchecker: FactChecker = ExaDecisionsChecker(settings.exa_api_key)
-    else:
-        factchecker = PerplexityFactChecker(settings)
-
-    if settings.anthropic_api_key.strip() and settings.rewrite_model.strip():
-        rewriter: ClaimRewriter = AnthropicRewriter(settings.anthropic_api_key, settings.rewrite_model)
-    else:
-        rewriter = PassthroughRewriter()
+    factchecker = PerplexityFactChecker(settings)
+    rewriter, escalator = _chat_lanes(settings)
 
     if settings.embedding_provider == "remote":
         embedder: EmbeddingProvider = RemoteEmbedder(settings.embedding_api_key, settings.embedding_model)
@@ -91,7 +84,21 @@ def build_live_lanes(settings: Settings) -> LiveLanes:
         triage=triage,
         rewriter=rewriter,
         factchecker=factchecker,
-        escalator=AnthropicEscalator(settings.anthropic_api_key, settings.escalation_model),
+        escalator=escalator,
         embedder=embedder,
         judge=UnconfiguredContradictionJudge(),
     )
+
+
+def _chat_lanes(settings: Settings) -> tuple[ClaimRewriter, Escalator]:
+    """Anthropic or OpenAI. A missing key falls back to a passthrough rewriter."""
+
+    if settings.chat_provider == "openai":
+        escalator: Escalator = OpenAIEscalator(settings.openai_api_key, settings.escalation_model)
+        if settings.openai_api_key.strip() and settings.rewrite_model.strip():
+            return OpenAIRewriter(settings.openai_api_key, settings.rewrite_model), escalator
+        return PassthroughRewriter(), escalator
+    escalator = AnthropicEscalator(settings.anthropic_api_key, settings.escalation_model)
+    if settings.anthropic_api_key.strip() and settings.rewrite_model.strip():
+        return AnthropicRewriter(settings.anthropic_api_key, settings.rewrite_model), escalator
+    return PassthroughRewriter(), escalator

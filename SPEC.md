@@ -51,11 +51,12 @@ Replay is the same loop from step 4, with no PCM.
 | Capture | `chrome.tabCapture.getMediaStreamId` + `AudioWorklet` | The service worker mints the stream id. The panel calls `getUserMedia` and downsamples to 16 kHz PCM. |
 | Backend | Python 3.11+, FastAPI, WebSockets, Pydantic v2 | One process, typed JSON, pytest with `TestClient`. |
 | Store | DuckDB, one local file | Claim cache and per-speaker ledger without a server. Embeddings are JSON so the VSS extension is not required. |
-| ASR | ElevenLabs Scribe v3 Live, `diarize=true` | Streaming diarization with `diarized_transcript` and `speakers_merged`. |
-| Triage | Jev 1.16 (`jev-1.16.0`) or Perplexity Decider v1.3 | One non-generative call with Choice and Noul questions. Decider adds `locate` spans. |
-| Search | Perplexity Fast, or Exa Decisions | Fast returns documents. Exa can attach a Jev verdict to the same search. |
-| Rewrite | Haiku-class chat model, id set by the operator | Standalone claim from the 60 second window. |
-| Escalation | Reasoning-tier chat model, id set by the operator | Reviews the fast verdict before a card is shown in the cases below. |
+| ASR | ElevenLabs Scribe v3 Live, `diarize=true`, `language_code=es` | Streaming diarization. Spanish is the default session language. Other language codes stay available; emptying `ELEVENLABS_LANGUAGE` omits the pin. If Argentine Spanish diarization is weak on a given broadcast, Speechmatics streaming Spanish is an optional fallback behind the same ASR interface. It is not a weekend track. |
+| Triage | Jev 1.16 (`jev-1.16.0`), primary | One non-generative call with Choice and Noul questions. |
+| Triage alternate | Perplexity Decider v1.3 | Same questions, plus `locate` for a verbatim span. |
+| Search | Perplexity Fast | Sub-second documents. Jev then labels them. |
+| Rewrite | Anthropic or OpenAI, small fast model, id set by the operator | Standalone claim from the 60 second window, in the speaker's Spanish. |
+| Escalation | Anthropic or OpenAI, reasoning-tier model, id set by the operator | Reviews the fast verdict before a card is shown in the cases below. `CHAT_PROVIDER` picks the vendor. |
 | Default embedder | Hashing trick, 64 dimensions | Offline tests and a working ledger. Not semantic. |
 
 Live model ids that are pinned in code: `scribe_v3_live`, `jev-1.16.0`, `pplx-decider-v1.3`. Anthropic snapshot ids are not guessed.
@@ -74,7 +75,9 @@ One request, five questions, on the current turn plus the rolling window and the
 
 Decider may add `claim_span` (`locate`). A span is used as the displayed quote only if `quote_verbatim` accepts it. Locate mixed with decision questions costs a second forward pass on Decider v1.3; that latency is accepted for the quote.
 
-Questions are not fact-checked, even if they mention a number. The moderator's "is unemployment under three percent?" is a question. The senator's answer is the claim.
+Questions are not fact-checked, even if they mention a number. In the sample, the journalist's "¿la inflación interanual está debajo del tres por ciento ahora?" is a question. The minister's answer is the claim.
+
+Triage, rewrite, and escalation prompts tell the model the speech is Spanish, Argentine Rioplatense by default. Voseo and local words (plata, laburo, emisión, cepo) are ordinary speech. Rewrite keeps voseo. Explanations for the viewer are in that Spanish. Verdict enums on the wire stay English (`supported`, `refuted`, and the rest). The side panel translates the badges.
 
 Fallacy labels: `strawman`, `ad_hominem`, `false_dilemma`, `whataboutism`, `goalpost_moving`, `cherry_picking`, `appeal_to_authority`, `appeal_to_popularity`, `slippery_slope`, `hasty_generalization`, `equivocation`.
 
@@ -84,10 +87,10 @@ Clarity comes from SemEval-2026 Task 6 (CLARITY). Official names are Clear Reply
 
 1. Rewrite the turn into a standalone claim using the window. If rewrite is not configured, the spoken text is the claim.
 2. Normalize (lowercase, strip punctuation, collapse whitespace) and look up the SHA-256 in `claim_cache`.
-3. On a miss, call the fact checker. Perplexity Fast is search, then a Jev Choice over the snippets (`supported`, `refuted`, `misleading`, `uncertain`). Exa Decisions does search and that Choice in one request.
+3. On a miss, call the fact checker. Perplexity Fast returns documents, then a Jev Choice over the snippets (`supported`, `refuted`, `misleading`, `uncertain`).
 4. Escalate before display when any of these hold: the claim is numerical or temporal; the fast verdict is `supported`; the fast verdict is `uncertain`; confidence is below 0.6.
 5. If escalation is unavailable, drop a fast `supported` verdict. Do not show it and do not cache it. A fast `refuted` or `misleading` verdict may still show, and it is cached, with `escalated` left false.
-6. Show a card when confidence is at least `FACTCHECK_MIN_CONFIDENCE` (0.40). The quote is the spoken words, or a span that passes the verbatim guard. `standalone_claim` is the rewritten sentence, shown apart from the quote.
+6. Show a card when confidence is at least `FACTCHECK_MIN_CONFIDENCE` (0.40). The quote is the spoken words, or a span that passes the verbatim guard. `standalone_claim` is the rewritten sentence, shown apart from the quote. `latency_ms` is how long the fact-check lane took (rewrite, search, escalation), not ASR. The side panel badges it. Fact-check is the default lane. Rhetoric and contradictions are secondary tabs.
 7. Store the normalized claim, the verbatim quote, and an embedding on the speaker ledger.
 
 A repeated normalized claim does not call search again. A card is still emitted for the new timestamp, using the cached verdict.
@@ -112,8 +115,7 @@ These are planning numbers, not measurements of this scaffold. The replay path i
 | Scribe v3 Live, end of speech to final transcript | 81 ms, 2.86% WER, $0.22 per audio hour | Artificial Analysis streaming index, as compiled in the Krisp real-time tracker (December 2026). ElevenLabs' own page quotes about 150 ms for a different measurement. Coval, 19 Nov 2026, measured 2.1% WER and 94 ms. Do not mix those clocks. |
 | Jev 1.16 triage | about 110 ms median | Sulat's 17 Dec 2026 note: 107 ms median on a small test. OpenRouter lists about 120 ms p50 for the TypeSafe host. |
 | Perplexity Fast | 165 ms p50, 263 ms p95, $1 per 1,000 requests | NEEDLE web-search benchmark, 18 Dec 2026, and Perplexity's Fast Search pricing page. |
-| Exa search + Decisions | slower than Perplexity Fast (Exa Fast has been measured near half a second) | Decisions add no extra fee beyond the search type. Use this when one round trip should return the verdict. |
-| Rewrite | a short Haiku-class call, only after triage says the turn is a claim | Not on the path for chit-chat. |
+| Rewrite | a short fast-model call, only after triage says the turn is a claim | Anthropic or OpenAI. Not on the path for chit-chat. |
 | Escalation | seconds, off to the side of transcript forwarding | Do not block later transcript deltas on it once Track H lands. The scaffold still runs a replay command to completion before reading the next client message. |
 
 Target for a non-escalated fact card: under about 1.5 seconds after the committed transcript. Escalated cards wait for the reasoning model on purpose. Transcript deltas must not wait for them once the live socket is concurrent.
@@ -141,7 +143,7 @@ Order of magnitude, not a quote.
 | Alert spam. | One fallacy, confidence floors, questions are not claims. |
 | The ASR mishears a number. | The card quotes the transcript the model saw, so the viewer can reject the card. |
 | A wrong verdict is cached. | Cache the post-escalation verdict. Do not cache an unreviewed `supported`. Delete the DuckDB file to reset. Include the model id in the cache key when more than one judge is live (not in the scaffold schema yet). |
-| Hashing "similarity" is lexical overlap. | Documented. Track D swaps the embedder. The two unemployment sentences in the fixture overlap on purpose so the offline test exercises retrieval. |
+| Hashing "similarity" is lexical overlap. | Documented. Track D swaps the embedder. The two inflation sentences in the Spanish fixture overlap on purpose so the offline test exercises retrieval. |
 | `tabCapture` silence. | Passthrough to `AudioContext.destination`. |
 | A slow lane stalls the socket. | Known scaffold limit. Track H splits transcript forwarding from escalation. |
 | Cross-speaker contradictions and ordinary disagreement. | Out of scope. The ledger is per canonical speaker. |
@@ -165,8 +167,12 @@ Audio, transcripts, and the DuckDB file stay on the machine that runs the backen
 
 - `python3 -m pytest` in `backend/` passes with no API keys.
 - `npx tsc --noEmit` and `npm run build` in `extension/` pass.
-- Replay produces at least one card in each lane, the joke produces none, the two-percent card is `refuted` and `escalated`, and the contradiction card is ordered after `speakers.merged`.
+- Replay produces at least one card in each lane, the joke produces none, the "dos por ciento" card is `refuted` and `escalated` with an INDEC link and `latency_ms`, and the contradiction card is ordered after `speakers.merged`.
 - A live PCM chunk without an ElevenLabs key returns `provider_not_configured` and leaves the socket open.
+
+## Alternatives
+
+Exa Decisions can attach a typed verdict to a search, but it is not a provider or a track in this demo.
 
 ## Sources
 
@@ -177,6 +183,5 @@ Audio, transcripts, and the DuckDB file stay on the machine that runs the backen
 - Numerical evidence versus source role: arXiv:2610.08675
 - Perplexity Fast Search: https://docs.perplexity.ai/docs/search/fast-search
 - NEEDLE latency and price table, 18 Dec 2026: https://keenableai.github.io/needle/results/
-- Exa Decisions: https://exa.ai/docs/search/decisions
 - Decider v1.3 and locate: https://www.perplexity.ai/hub/blog/perplexity-decider and https://huggingface.co/perplexity-ai/pplx-decider-v1.3
 - SemEval-2026 Task 6 CLARITY: the task overview paper on ACL Anthology, 2026.semeval-1.449

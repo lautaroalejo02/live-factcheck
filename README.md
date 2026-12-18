@@ -43,7 +43,9 @@ In Chrome, open `chrome://extensions`, enable Developer mode, and load `extensio
 
 ## What the sample replay produces
 
-The fixture is a short debate. The moderator asks about unemployment. Senator A states a rate, misrepresents an opponent, dodges a second question with a whataboutism, tells a joke, and is later diarized as a new speaker who states a different rate. A `speakers_merged` event joins those ids. The pipeline emits fact-check cards (the fast "supported" label is escalated to "refuted" before display), rhetoric cards, and one possible-contradiction card that appears only after the merge. The joke stays in the transcript and does not become an alert.
+The fixture is a fictional Rioplatense interview about inflation, marked as example data. The journalist asks if yearly inflation is under three percent. The minister states a rate, misrepresents the opposition, dodges a second question, tells a joke, and is later diarized as a new speaker who states a different rate. A `speakers_merged` event joins those ids. The side panel opens on **Fact-check**, with a Spanish verdict badge, the rewritten claim, the spoken quote, the timestamp, the source link, and a latency badge. Rhetoric and contradictions stay on their own tabs. The joke stays in the transcript and does not become an alert.
+
+Live providers for the demo are Scribe v3 Live (`language_code=es`), Jev 1.16, Perplexity Decider v1.3 plus Perplexity Fast, and Anthropic or OpenAI for rewrite and escalation.
 
 ## Next step in T3 Code
 

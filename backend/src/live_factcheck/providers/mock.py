@@ -131,6 +131,6 @@ class MockContradictionJudge(ContradictionJudge):
             return ContradictionResult(
                 contradicts=True,
                 confidence=0.86,
-                explanation="These claims assign incompatible values to the same quantity.",
+                explanation="Estas afirmaciones le asignan valores incompatibles a la misma magnitud.",
             )
         return ContradictionResult(contradicts=False, confidence=0.15, explanation="No contradiction in the fixture.")

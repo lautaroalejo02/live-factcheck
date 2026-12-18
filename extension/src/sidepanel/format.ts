@@ -5,8 +5,11 @@ export function formatTimestamp(ms: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
-export function formatLabel(label: string): string {
-  return label.replaceAll("_", " ");
+export function formatLatency(ms: number): string {
+  if (ms < 1) {
+    return "<1 ms";
+  }
+  return `${ms} ms`;
 }
 
 export function formatConfidence(confidence: number): string {

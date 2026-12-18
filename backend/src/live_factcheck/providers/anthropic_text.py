@@ -18,6 +18,7 @@ from live_factcheck.providers.base import (
     ProviderNotConfigured,
     RewriteRequest,
 )
+from live_factcheck.providers.prompts import ESCALATION_SYSTEM, REWRITE_SYSTEM
 from live_factcheck.taxonomy import VERDICT_LABELS
 
 
@@ -25,12 +26,7 @@ def build_rewrite_body(request: RewriteRequest, model: str) -> dict[str, object]
     return {
         "model": model,
         "max_tokens": 256,
-        "system": (
-            "Rewrite the current turn as one standalone factual claim. "
-            "Resolve pronouns and ellipsis using the window. "
-            "Return only the claim, with no preamble. "
-            "If the turn has no factual claim, return an empty string."
-        ),
+        "system": REWRITE_SYSTEM,
         "messages": [
             {
                 "role": "user",
@@ -45,10 +41,7 @@ def build_escalation_body(request: EscalationRequest, model: str) -> dict[str, o
     return {
         "model": model,
         "max_tokens": 512,
-        "system": (
-            "You are reviewing a fast fact-check. Answer with one JSON object and no markdown: "
-            '{"verdict":"supported|refuted|uncertain|misleading","confidence":0.0,"explanation":"..."}'
-        ),
+        "system": ESCALATION_SYSTEM,
         "messages": [
             {
                 "role": "user",

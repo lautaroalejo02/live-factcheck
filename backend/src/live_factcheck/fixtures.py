@@ -33,6 +33,9 @@ FixtureEvent = Annotated[Union[FixtureUtterance, FixtureMerge], Field(discrimina
 class Fixture(BaseModel):
     id: str
     title: str
+    language: str = "es"
+    fictional: bool = True
+    note: str = ""
     events: list[FixtureEvent]
 
 

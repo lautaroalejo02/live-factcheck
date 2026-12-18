@@ -7,6 +7,7 @@ the same request only when the caller opts in.
 """
 
 from live_factcheck.providers.base import FallacyHit, TriageDecision, TriageRequest
+from live_factcheck.providers.prompts import TRIAGE_LANGUAGE_LINE
 from live_factcheck.taxonomy import (
     CLARITY_LABELS,
     FALLACY_LABELS,
@@ -22,8 +23,9 @@ from live_factcheck.taxonomy import (
 
 
 def triage_state(request: TriageRequest) -> str:
-    prior = request.prior_question or "(no prior question in the window)"
+    prior = request.prior_question or "(no hay una pregunta previa en la ventana)"
     return (
+        f"{TRIAGE_LANGUAGE_LINE}\n\n"
         f"Prior question:\n{prior}\n\n"
         f"Speaker: {request.speaker_label}\n"
         f"Current turn:\n{request.text}\n\n"
@@ -50,8 +52,9 @@ def _noul(instructions: str, yes: str, no: str) -> dict[str, object]:
 def build_triage_questions(*, include_locate: bool) -> dict[str, object]:
     questions: dict[str, object] = {
         Q_VERIFIABLE: _noul(
-            "Does the current turn assert a verifiable factual claim about the world?",
-            "A checkable claim about the world, including numbers, dates, and causal facts.",
+            "Does the current turn assert a verifiable factual claim about the world? "
+            "Spanish, including Argentine voseo and local idiom, counts as ordinary speech.",
+            "A checkable claim about the world, including numbers, dates, prices, inflation, and causal facts.",
             "A question, greeting, opinion with no checkable proposition, or empty turn.",
         ),
         Q_NUMERICAL: _noul(
@@ -60,7 +63,8 @@ def build_triage_questions(*, include_locate: bool) -> dict[str, object]:
             "No number, date, or duration is material to the turn.",
         ),
         Q_NOISE: _choice(
-            "Is the current turn irony, a joke, a hypothetical, or the speaker quoting someone else?",
+            "Is the current turn irony, a joke, a hypothetical, or the speaker quoting someone else? "
+            "Voseo and Argentine idioms (plata, laburo, emisión, cepo) are not noise by themselves.",
             NOISE_REASONS,
         ),
         Q_CLARITY: _choice(

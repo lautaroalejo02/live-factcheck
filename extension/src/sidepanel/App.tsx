@@ -4,6 +4,7 @@ import { startTabCapture, type CaptureHandle } from "../capture/tabCapture";
 import { DEFAULT_BACKEND_URL, type AlertLane } from "../protocol";
 import { SessionClient, type ConnectionState } from "../session";
 import { AlertList } from "./AlertList";
+import { COPY, sessionLabel } from "./copy";
 import { INITIAL_PANEL, applyEvent } from "./state";
 import { Transcript } from "./Transcript";
 
@@ -42,7 +43,7 @@ export function App() {
       captureRef.current = handle;
       setCapturing(true);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Tab capture failed.";
+      const message = error instanceof Error ? error.message : COPY.captureFailed;
       setPanel((current) => ({ ...current, error: message }));
       setCapturing(false);
     }
@@ -59,13 +60,13 @@ export function App() {
     <div className="app">
       <header className="top">
         <div>
-          <p className="kicker">Local monitor</p>
-          <h1>Live Factcheck</h1>
+          <p className="kicker">{COPY.kicker}</p>
+          <h1>{COPY.title}</h1>
         </div>
-        <span className={`pill ${connection}`}>{connection}</span>
+        <span className={`pill ${connection}`}>{COPY.connection[connection]}</span>
       </header>
       <label className="url">
-        Backend
+        {COPY.backend}
         <input
           value={draft}
           spellCheck={false}
@@ -84,23 +85,23 @@ export function App() {
       </label>
       <div className="controls">
         <button type="button" onClick={() => clientRef.current?.replay()} disabled={connection !== "open"}>
-          Replay sample
+          {COPY.replay}
         </button>
         <button type="button" onClick={() => void armCapture()} disabled={connection !== "open" || capturing}>
-          Arm capture
+          {COPY.capture}
         </button>
         <button type="button" className="quiet" onClick={stopAll}>
-          Stop
+          {COPY.stop}
         </button>
       </div>
       <p className="status">
-        {panel.sessionState}
+        {sessionLabel(panel.sessionState)}
         {panel.detail ? ` — ${panel.detail}` : ""}
       </p>
       {panel.error ? <p className="banner">{panel.error}</p> : null}
       <Transcript lines={panel.lines} />
       <AlertList alerts={panel.alerts} lane={lane} onLane={setLane} />
-      <footer>Audio and keys stay on this machine. Replay needs no API credits.</footer>
+      <footer>{COPY.footer}</footer>
     </div>
   );
 }

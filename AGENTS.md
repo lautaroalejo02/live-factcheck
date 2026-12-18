@@ -39,7 +39,7 @@ Load `extension/dist` as an unpacked extension. The side panel's **Replay sample
 
 ## Mock replay
 
-Default providers are `ASR_PROVIDER=replay`, `TRIAGE_PROVIDER=mock`, `FACTCHECK_PROVIDER=mock`, `EMBEDDING_PROVIDER=hashing`. No API key is required.
+Default providers are `ASR_PROVIDER=replay`, `TRIAGE_PROVIDER=mock`, `FACTCHECK_PROVIDER=mock`, `EMBEDDING_PROVIDER=hashing`. No API key is required. The demo language is Spanish (`ELEVENLABS_LANGUAGE=es`). Live vendors are Scribe, Jev, Perplexity, and Anthropic or OpenAI (`CHAT_PROVIDER`). Do not add Exa.
 
 Send this on `ws://127.0.0.1:8787/ws/session`:
 

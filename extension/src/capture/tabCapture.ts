@@ -16,7 +16,7 @@ interface StreamIdResponse {
  */
 export async function startTabCapture(onPcm: (pcm: ArrayBuffer, timestampMs: number) => void): Promise<CaptureHandle> {
   if (typeof chrome === "undefined" || !chrome.runtime?.id) {
-    throw new Error("Tab capture runs in the extension side panel, not in a normal browser tab.");
+    throw new Error("La captura corre en el panel lateral de la extensión, no en una pestaña común.");
   }
   const streamId = await requestStreamId();
   const stream = await navigator.mediaDevices.getUserMedia(tabConstraints(streamId));

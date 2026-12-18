@@ -119,10 +119,10 @@ Invalid JSON objects get `{"type":"error","code":"invalid_message","message":"..
   "session_id": "…",
   "utterance_id": "u2",
   "speaker_id": "speaker_1",
-  "speaker_label": "Senator A",
-  "start_ms": 3000,
-  "end_ms": 7000,
-  "text": "The unemployment rate is two percent, the lowest in history.",
+  "speaker_label": "Ministro",
+  "start_ms": 3400,
+  "end_ms": 7800,
+  "text": "La inflación interanual está en el dos por ciento, la más baja de la historia.",
   "is_final": true,
   "revision": 1
 }
@@ -140,7 +140,7 @@ The panel upserts on `utterance_id` and ignores a lower `revision`. Partials use
     {
       "from_speaker_id": "speaker_3",
       "to_speaker_id": "speaker_1",
-      "to_speaker_label": "Senator A"
+      "to_speaker_label": "Ministro"
     }
   ],
   "affected_utterance_ids": ["u7"]
@@ -163,7 +163,8 @@ Field names match ElevenLabs (`from_speaker_id`, `to_speaker_id`). Apply entries
 | `explanation` | Short |
 | `sources` | `{title, url}` list, possibly empty |
 | `escalated` | True when a reasoning model reviewed the fact verdict |
-| `standalone_claim` | Rewritten claim, fact lane only |
+| `standalone_claim` | Rewritten claim, fact lane only. Spanish, voseo preserved |
+| `latency_ms` | Fact-check lane elapsed time in milliseconds, excluding ASR. Omitted on other lanes |
 | `related_quote`, `related_start_ms`, `related_end_ms`, `related_speaker_id`, `related_utterance_id` | The earlier side of a contradiction |
 
 Null fields are omitted (`exclude_none`). There is no `alert.updated` message yet. A future contract can replace a card by `alert_id`; do not invent it in a lane track.
@@ -217,7 +218,7 @@ All in `backend/src/live_factcheck/providers/base.py`.
 | --- | --- | --- |
 | `TriageProvider` | `triage(TriageRequest) -> TriageDecision` | `JevTriageProvider`, `DeciderTriageProvider` |
 | `ClaimRewriter` | `rewrite(RewriteRequest) -> str` | `AnthropicRewriter` |
-| `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `ExaDecisionsChecker`, `PerplexityFactChecker` |
+| `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `PerplexityFactChecker` (Fast search, then Jev) |
 | `Escalator` | `escalate(EscalationRequest) -> FactCheckResult` | `AnthropicEscalator` |
 | `EmbeddingProvider` | `embed(text) -> list[float]` | `HashingEmbedder` (works), `RemoteEmbedder` (skeleton) |
 | `ContradictionJudge` | `judge(ContradictionRequest) -> ContradictionResult` | Replay mock. Live factory returns a judge that never alerts until Track D. |
@@ -258,7 +259,7 @@ POST `https://api.typesafe.ai/v1/systemone` with `Authorization: Bearer`. Pin `j
 
 Decider adds `"claim_span": {"type": "locate", "instructions": "…"}`. Confirm the current hosted URL before Track B sends traffic; the body matches the published v1.3 schema. `parse_triage_answers` reads `noul`, `choice`, `confidence`, and locate `spans[].text/start/end`.
 
-Evidence verdicts use a Choice named `verdict` with `supported`, `refuted`, `misleading`, `uncertain`. Exa's `build_exa_decisions_request` puts that Choice under `decisions` on `POST https://api.exa.ai/search` (`x-api-key`). Perplexity Fast is `POST https://api.perplexity.ai/search` with `search_type: "fast"`.
+Evidence verdicts use a Choice named `verdict` with `supported`, `refuted`, `misleading`, `uncertain`. Perplexity Fast is `POST https://api.perplexity.ai/search` with `search_type: "fast"`. Rewrite and escalation go to Anthropic or OpenAI (`CHAT_PROVIDER`). Prompts in `providers/prompts.py` keep Argentine voseo and ask for Spanish explanations. The default Scribe URL includes `language_code=es`.
 
 ### Anthropic skeletons
 
@@ -281,12 +282,12 @@ The worklet is built as a single IIFE with no imports. `registerProcessor` and `
 
 | Id | Speaker | What the pipeline should do |
 | --- | --- | --- |
-| u1 | Moderator | Question. Transcript only. |
-| u2 | Senator A | Numerical claim. Fast verdict `supported`, escalated to `refuted`. |
-| u3 | Senator A | `strawman` card. |
-| u4 | Moderator | Question. |
-| u5 | Senator A | `non_reply` and `whataboutism`. |
-| u6 | Senator A | Joke. Transcript only, even though gold contains a fallacy label. |
+| u1 | Periodista | Question. Transcript only. |
+| u2 | Ministro | Numerical inflation claim, fictional. Fast verdict `supported`, escalated to `refuted`, source INDEC, `latency_ms` set. |
+| u3 | Ministro | `strawman` card. |
+| u4 | Periodista | Question, voseo: "¿Vas a publicar…?" |
+| u5 | Ministro | `non_reply` and `whataboutism`. |
+| u6 | Ministro | Joke ("unicornio"). Transcript only, even though gold contains a fallacy label. |
 | u7 | speaker_3 | Numerical claim, stored under speaker_3. No contradiction yet. |
 | merge | speaker_3 into speaker_1 | Then one `possible_contradiction` against u2. |
 

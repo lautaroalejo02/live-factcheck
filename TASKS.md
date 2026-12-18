@@ -22,6 +22,8 @@ Do not redo these unless a track below says you may touch the file:
 
 ## Track A — Scribe socket
 
+The session URL already pins `language_code=es` for the Argentine Spanish demo. Keep that default. Another `ELEVENLABS_LANGUAGE` must still build a valid URL, and an empty code must omit the parameter. Do not drop diarization to force a language.
+
 Owned:
 
 - `backend/src/live_factcheck/providers/elevenlabs.py` (keep `parse_elevenlabs_event` behavior; `test_providers.py` covers it)
@@ -56,22 +58,27 @@ Acceptance:
 
 Verify: `cd backend && python3 -m pytest tests/test_providers.py`
 
-## Track C — Search, rewrite, escalation
+## P0 — Live fact-checking with sources
+
+This is the hero track. The side panel already opens on Fact-check and shows the verdict badge, rewritten claim, verbatim quote, timestamp, source links, and `latency_ms`. Your job is the live HTTP behind that card. Do not add another search vendor.
 
 Owned:
 
 - `backend/src/live_factcheck/providers/perplexity_search.py`
-- `backend/src/live_factcheck/providers/exa.py`
+- `backend/src/live_factcheck/providers/jev.py` (`JevEvidenceJudge` only; triage HTTP is Track B)
 - `backend/src/live_factcheck/providers/anthropic_text.py`
-- `backend/src/live_factcheck/providers/factory.py` (only the fact checker, rewriter, and escalator wiring)
+- `backend/src/live_factcheck/providers/openai_text.py`
+- `backend/src/live_factcheck/providers/prompts.py` (keep the Rioplatense instructions)
+- `backend/src/live_factcheck/providers/factory.py` (fact checker, rewriter, and escalator wiring only)
 
 Acceptance:
 
-- `FACTCHECK_PROVIDER=perplexity` runs Fast Search and then `JevEvidenceJudge` over the snippets.
-- `FACTCHECK_PROVIDER=exa` runs one Decisions request.
-- Rewrite and escalation call Anthropic with `REWRITE_MODEL` and `ESCALATION_MODEL`. Empty model id or empty key raises `ProviderNotConfigured` naming the missing variable.
+- `FACTCHECK_PROVIDER=perplexity` runs Perplexity Fast and then `JevEvidenceJudge` over the snippets.
+- `CHAT_PROVIDER=anthropic` and `CHAT_PROVIDER=openai` both rewrite and escalate. Empty key or empty model id raises `ProviderNotConfigured` and names the missing variable.
+- Rewrite keeps voseo. Escalation explanations stay in the speaker's Spanish. Verdict enums stay English.
 - `parse_escalation_text` behavior stays: bad JSON keeps the fast verdict and sets `escalated`.
-- Recorded HTTP fixtures only.
+- A fact card still carries `latency_ms`, `standalone_claim`, and `sources`.
+- Recorded HTTP fixtures only. No Exa.
 
 Verify: `cd backend && python3 -m pytest tests/test_providers.py tests/test_replay.py tests/test_guards.py`
 
@@ -87,7 +94,9 @@ Do not change `Ledger.nearest`.
 
 Acceptance:
 
-- Default tests still use the hashing embedder and still find the unemployment pair.
+- Default tests still use the hashing embedder and still find the inflation pair in `sample_debate.json`.
+
+This track is P1. Do not block the fact-check demo on it.
 - The new judge is a Noul: "does the new claim contradict the earlier claim?" with both verbatim quotes in `state`.
 - Below-threshold and non-contradictions emit nothing.
 - Speaker merge recheck still works (`test_sample_replay_over_websocket`).
@@ -113,7 +122,13 @@ Acceptance:
 
 Verify: `cd extension && npx tsc --noEmit && npm run build`
 
+## P1 — Rhetoric and contradictions
+
+Tracks D (embeddings and the contradiction judge) and the rhetoric thresholds already in the pipeline are secondary. The first demo has to shine on fact-checking. Do not add rhetoric or contradiction cards to the Fact-check tab.
+
 ## Track F — Side panel polish
+
+The copy is Spanish (Rioplatense labels, verdict badges, Fact-check as the large default tab). Do not switch it back to English and do not make the three tabs equal weight.
 
 Owned:
 
@@ -166,4 +181,4 @@ Verify: `cd backend && python3 -m pytest`
 
 ## Suggested order
 
-A, B, C, D, E, F, and G can start together. H waits until A's stream function exists. Nobody owns `pipeline.py` in this list; card rules change only with a spec edit.
+P0 (live fact-checking with sources) is the first demo. Tracks A and B unblock live Spanish audio and Jev triage. Rhetoric, contradictions, and Track D are P1. E, F, and G can run beside P0. H waits until A's stream function exists. Nobody owns `pipeline.py` in this list; card rules change only with a spec edit. If P0 and Track B both touch `jev.py`, P0 stays inside `JevEvidenceJudge` and Track B stays inside `JevTriageProvider`.

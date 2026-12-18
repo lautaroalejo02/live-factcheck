@@ -1,9 +1,10 @@
+import { COPY } from "./copy";
 import { formatTimestamp } from "./format";
 import type { TranscriptLine } from "./state";
 
 export function Transcript({ lines }: { lines: TranscriptLine[] }) {
   if (lines.length === 0) {
-    return <p className="empty">Transcript lines show up here, including speaker merges applied after the fact.</p>;
+    return <p className="empty">{COPY.transcriptEmpty}</p>;
   }
   return (
     <ol className="transcript">

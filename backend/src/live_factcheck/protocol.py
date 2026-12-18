@@ -122,6 +122,7 @@ class AlertCard(_Strict):
     sources: list[SourceLink] = Field(default_factory=list)
     escalated: bool = False
     standalone_claim: str | None = None
+    latency_ms: int | None = Field(default=None, ge=0)
     related_quote: str | None = None
     related_start_ms: int | None = None
     related_end_ms: int | None = None

@@ -1,11 +1,12 @@
 import pytest
 
-from live_factcheck.providers.base import FactCheckRequest, FactCheckResult, ProviderNotConfigured, TriageRequest
-from live_factcheck.providers.anthropic_text import parse_escalation_text
+from live_factcheck.providers.anthropic_text import build_rewrite_body, parse_escalation_text
 from live_factcheck.providers.decider import DeciderTriageProvider
 from live_factcheck.providers.elevenlabs import ElevenLabsScribeProvider, parse_elevenlabs_event
-from live_factcheck.providers.exa import build_exa_decisions_request, parse_exa_decision
+from live_factcheck.providers.base import FactCheckResult, ProviderNotConfigured, RewriteRequest, TriageRequest
+from live_factcheck.providers.decision import triage_state
 from live_factcheck.providers.jev import JevEvidenceJudge, JevTriageProvider
+from live_factcheck.providers.openai_text import build_openai_rewrite_body
 from live_factcheck.providers.perplexity_search import build_fast_search_request, parse_search_results
 from live_factcheck.taxonomy import FALLACY_LABELS, Q_CLARITY, Q_FALLACY, Q_VERIFIABLE
 
@@ -112,7 +113,7 @@ def test_elevenlabs_events_map_onto_internal_asr() -> None:
     assert diarized is not None
     assert diarized.utterance_id == "segment-3"  # type: ignore[attr-defined]
     assert diarized.end_ms == 1800  # type: ignore[attr-defined]
-    assert diarized.speaker_label == "Speaker 1"  # type: ignore[attr-defined]
+    assert diarized.speaker_label == "Hablante 1"  # type: ignore[attr-defined]
 
     merge = parse_elevenlabs_event(
         {"message_type": "speakers_merged", "from_speaker_id": "speaker_3", "to_speaker_id": "speaker_1"}
@@ -125,6 +126,8 @@ def test_elevenlabs_events_map_onto_internal_asr() -> None:
 
     provider = ElevenLabsScribeProvider("")
     assert "scribe_v3_live" in provider.websocket_url()
+    assert "language_code=es" in provider.websocket_url()
+    assert "language_code" not in ElevenLabsScribeProvider("", language_code="").websocket_url()
     assert provider.input_audio_message("AAA=")["message_type"] == "input_audio_chunk"
 
     async def _iterate() -> None:
@@ -144,14 +147,6 @@ def test_search_payloads_and_escalation_parser() -> None:
         {"results": [{"title": "BLS", "url": "https://www.bls.gov/cps/", "snippet": "series"}]}
     )
     assert sources[0].title == "BLS"
-    fact = FactCheckRequest(utterance_id="u", claim="The rate is two percent.", numerical_or_temporal=True)
-    exa = build_exa_decisions_request(fact)
-    assert exa["decisions"]["verdict"]["type"] == "choice"  # type: ignore[index]
-    parsed = parse_exa_decision(
-        {"decisions": {"verdict": {"choice": "refuted", "confidence": 0.8}}, "results": []},
-        sources,
-    )
-    assert parsed.verdict == "refuted"
     judge = JevEvidenceJudge("")
     reviewed = judge.parse_response({"answers": {"verdict": {"choice": "uncertain", "confidence": 0.4}}})
     assert reviewed.verdict == "uncertain"
@@ -162,3 +157,10 @@ def test_search_payloads_and_escalation_parser() -> None:
     kept = parse_escalation_text("not json", fallback)
     assert kept.verdict == "supported"
     assert kept.escalated is True
+    rewrite = RewriteRequest(utterance_id="u", text="La inflación está en el dos por ciento.", window_text="[Ministro] La inflación está en el dos por ciento.")
+    anthropic = build_rewrite_body(rewrite, "rewrite-model")
+    openai = build_openai_rewrite_body(rewrite, "rewrite-model")
+    assert "voseo" in str(anthropic["system"])
+    assert "rioplatense" in str(anthropic["system"]).lower() or "Rioplatense" in str(anthropic["system"])
+    assert anthropic["system"] == openai["messages"][0]["content"]  # type: ignore[index]
+    assert "voseo" in triage_state(_request())

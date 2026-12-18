@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -244,7 +245,7 @@ class Pipeline:
                         label=decision.clarity or "non_reply",
                         verdict=decision.clarity or "non_reply",
                         confidence=decision.clarity_confidence,
-                        explanation=f"Does not answer the question: {prior.text}",
+                        explanation=f"No responde la pregunta: {prior.text}",
                     )
                 )
         for fallacy in decision.fallacies:
@@ -263,7 +264,7 @@ class Pipeline:
                     label=fallacy.label,
                     verdict=fallacy.label,
                     confidence=fallacy.confidence,
-                    explanation=f"Matched the closed fallacy label {fallacy.label.replace('_', ' ')}.",
+                    explanation=f"Falacia marcada: {fallacy.label.replace('_', ' ')}.",
                 )
             )
 
@@ -275,6 +276,7 @@ class Pipeline:
         services: LaneServices,
         messages: list[ServerMessage],
     ) -> None:
+        started = time.perf_counter()
         standalone = utterance.text
         try:
             rewritten = await services.rewriter.rewrite(
@@ -334,6 +336,7 @@ class Pipeline:
                     sources=result.sources,
                     escalated=result.escalated,
                     standalone_claim=standalone,
+                    latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
                 )
             )
 
@@ -504,6 +507,7 @@ class Pipeline:
         sources: list | None = None,
         escalated: bool = False,
         standalone_claim: str | None = None,
+        latency_ms: int | None = None,
     ) -> AlertCard:
         return AlertCard(
             session_id=session_id,
@@ -523,6 +527,7 @@ class Pipeline:
             sources=sources or [],
             escalated=escalated,
             standalone_claim=standalone_claim,
+            latency_ms=latency_ms,
         )
 
 

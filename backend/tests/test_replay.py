@@ -48,17 +48,20 @@ def test_sample_replay_over_websocket() -> None:
     assert {"fact_check", "fallacy", "dodged_question", "possible_contradiction"} <= kinds
 
     transcript = "\n".join(event["text"] for event in events if event["type"] == "transcript.delta")
-    assert "unicorn" in transcript
+    assert "unicornio" in transcript
     for alert in alerts:
         assert quote_verbatim(alert["quote"], transcript)
         if alert.get("related_quote"):
             assert quote_verbatim(alert["related_quote"], transcript)
-        assert "unicorn" not in alert["quote"]
+        assert "unicornio" not in alert["quote"]
 
-    two_percent = next(alert for alert in alerts if "two percent" in alert["quote"] and alert["lane"] == "fact_check")
-    assert two_percent["escalated"] is True
-    assert two_percent["verdict"] == "refuted"
-    assert two_percent["sources"][0]["url"] == "https://www.bls.gov/cps/"
+    inflation = next(alert for alert in alerts if "dos por ciento" in alert["quote"] and alert["lane"] == "fact_check")
+    assert inflation["escalated"] is True
+    assert inflation["verdict"] == "refuted"
+    assert inflation["sources"][0]["url"] == "https://www.indec.gob.ar/"
+    assert inflation["standalone_claim"].startswith("La inflación interanual")
+    assert isinstance(inflation["latency_ms"], int)
+    assert inflation["latency_ms"] >= 0
 
     merge_at = next(index for index, event in enumerate(events) if event["type"] == "speakers.merged")
     contradiction_at = next(
@@ -70,14 +73,14 @@ def test_sample_replay_over_websocket() -> None:
     assert merge["merges"][0]["to_speaker_id"] == "speaker_1"
     contradiction = events[contradiction_at]
     assert contradiction["speaker_id"] == "speaker_1"
-    assert "fifteen percent" in contradiction["quote"]
-    assert "two percent" in contradiction["related_quote"]
+    assert "quince por ciento" in contradiction["quote"]
+    assert "dos por ciento" in contradiction["related_quote"]
 
     strawman = next(alert for alert in alerts if alert["label"] == "strawman")
     assert strawman["lane"] == "rhetoric"
     dodge = next(alert for alert in alerts if alert["kind"] == "dodged_question")
     assert dodge["label"] == "non_reply"
-    assert "jobs report" in dodge["explanation"]
+    assert "informe de precios" in dodge["explanation"]
 
 
 def test_live_audio_without_a_key_does_not_crash() -> None:
@@ -231,5 +234,7 @@ def test_non_verbatim_fallacy_is_dropped_and_cache_skips_the_second_check() -> N
 def test_shipped_fixture_loads() -> None:
     fixture = load_fixture("sample_debate")
     assert fixture.id == "sample_debate"
+    assert fixture.language == "es"
+    assert fixture.fictional is True
     services = services_for_fixture(fixture)
     assert isinstance(services.factchecker, MockFactChecker)

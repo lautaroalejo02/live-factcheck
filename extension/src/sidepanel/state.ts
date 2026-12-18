@@ -1,4 +1,5 @@
 import type { AlertCard, ServerEvent, SpeakerMergeEntry, TranscriptDelta } from "../protocol";
+import { COPY } from "./copy";
 
 export interface TranscriptLine {
   utteranceId: string;
@@ -21,7 +22,7 @@ export interface PanelState {
 
 export const INITIAL_PANEL: PanelState = {
   sessionState: "idle",
-  detail: "Connect the local backend, then replay the sample or arm tab capture.",
+  detail: COPY.idleDetail,
   error: null,
   lines: [],
   alerts: [],
