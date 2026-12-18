@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Live Factcheck",
+  "version": "0.1.0",
+  "description": "Live fact-check, rhetoric, and contradiction alerts for a video tab.",
+  "permissions": ["tabCapture", "sidePanel", "activeTab"],
+  "host_permissions": ["http://127.0.0.1:8787/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Live Factcheck"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["pcm-worklet.js"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

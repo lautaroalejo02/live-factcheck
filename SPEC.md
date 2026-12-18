@@ -1,0 +1,187 @@
+# Live Factcheck specification
+
+A local tool for a person watching a debate, interview, or hearing. It transcribes the video's audio, separates speakers, and raises a small number of cards in three lanes: fact-check, rhetoric (a dodged question or one fallacy), and possible self-contradiction. The prototype runs on the viewer's machine. It is not a hosted site, a publishing product, or a claim that a card is a legal finding.
+
+## Goals
+
+- Show a live diarized transcript with timestamps. When the diarizer decides two speaker ids are one person, every earlier line and card from the old id updates.
+- Fact-check turns that assert something checkable, and show the spoken words, not a paraphrase, next to the verdict.
+- Flag a high-confidence dodge or one fallacy from a closed list, with the quote copied from the transcript.
+- When a speaker's new claim conflicts with an earlier claim from that same speaker, show both quotes and both timestamps as a possible contradiction.
+- Let engineers run the whole path with no API keys, by replaying a fixture through the same code as live audio.
+
+## Non-goals
+
+- A user account, a cloud deployment, or a public website.
+- Settling what is true. Cards are leads, with a confidence and a source link when the fact lane has one.
+- Open-ended fallacy detection. The list is fixed at eleven labels.
+- The nine SemEval evasion strategies (dodging, deflection, partial answer, and the rest). Those are a different taxonomy. This product uses only the three clarity labels, and maps them to `clear`, `ambiguous`, and `non_reply`.
+- Multi-label fallacies on one turn. The triage choice returns one primary label.
+- A semantic embedder in the scaffold. Retrieval is real, and the default vectors are a hashing baseline. See the failure modes.
+- Perfect diarization, sarcasm detection, or cross-speaker contradiction ("you said the opposite of them").
+
+## Weekend prototype
+
+In scope for the first running demo:
+
+- Side panel with transcript, three lanes, replay, and tab-audio capture that the viewer can still hear.
+- Backend WebSocket, rolling buffer, DuckDB cache and ledger, quote guard, escalation policy, and mock providers.
+- Typed live adapters whose request builders and response parsers exist and are tested. The HTTP and the Scribe socket are the follow-on tracks in `TASKS.md`.
+
+Out of scope until those tracks land: real audio in, real search, real embeddings, and a calibration score on a labeled debate set.
+
+## Primary loop
+
+1. The viewer opens the side panel on a tab that is playing video.
+2. Arming capture takes a `tabCapture` stream. Chrome mutes that tab, so the extension connects the stream to `AudioContext.destination` and also to an `AudioWorklet` that emits 16 kHz mono PCM.
+3. PCM goes to `ws://127.0.0.1:8787/ws/session` as `audio.chunk` messages.
+4. The ASR provider emits turns and, later, speaker merges. The scaffold's replay provider emits the same internal events from `sample_debate.json`.
+5. Each final turn is appended to a 60 second per-speaker window (configurable, 30–60 seconds is the intended range).
+6. One triage call labels the turn. Noise returns to the transcript only.
+7. Rhetoric cards and, when the turn is a claim, the fact lane and the contradiction ledger run.
+8. The side panel renders transcript deltas immediately and files cards into the matching lane.
+
+Replay is the same loop from step 4, with no PCM.
+
+## Stack
+
+| Piece | Choice | Why this skeleton uses it |
+| --- | --- | --- |
+| Extension | Manifest V3, TypeScript, React, Vite | Side panel plus a module service worker. Vite builds a stable `background.js` and copies the manifest. |
+| Capture | `chrome.tabCapture.getMediaStreamId` + `AudioWorklet` | The service worker mints the stream id. The panel calls `getUserMedia` and downsamples to 16 kHz PCM. |
+| Backend | Python 3.11+, FastAPI, WebSockets, Pydantic v2 | One process, typed JSON, pytest with `TestClient`. |
+| Store | DuckDB, one local file | Claim cache and per-speaker ledger without a server. Embeddings are JSON so the VSS extension is not required. |
+| ASR | ElevenLabs Scribe v3 Live, `diarize=true`, `language_code=es` | Streaming diarization. Spanish is the default session language. Other language codes stay available; emptying `ELEVENLABS_LANGUAGE` omits the pin. If Argentine Spanish diarization is weak on a given broadcast, Speechmatics streaming Spanish is an optional fallback behind the same ASR interface. It is not a weekend track. |
+| Triage | Jev 1.16 (`jev-1.16.0`), primary | One non-generative call with Choice and Noul questions. |
+| Triage alternate | Perplexity Decider v1.3 | Same questions, plus `locate` for a verbatim span. |
+| Search | Perplexity Fast | Sub-second documents. Jev then labels them. |
+| Rewrite | Anthropic or OpenAI, small fast model, id set by the operator | Standalone claim from the 60 second window, in the speaker's Spanish. |
+| Escalation | Anthropic or OpenAI, reasoning-tier model, id set by the operator | Reviews the fast verdict before a card is shown in the cases below. `CHAT_PROVIDER` picks the vendor. |
+| Default embedder | Hashing trick, 64 dimensions | Offline tests and a working ledger. Not semantic. |
+
+Live model ids that are pinned in code: `scribe_v3_live`, `jev-1.16.0`, `pplx-decider-v1.3`. Anthropic snapshot ids are not guessed.
+
+## Lane A — triage
+
+One request, five questions, on the current turn plus the rolling window and the previous question:
+
+| Question id | Type | Meaning |
+| --- | --- | --- |
+| `verifiable_claim` | Noul | The turn asserts a checkable fact. A Noul at or above 0.7 is yes. |
+| `numerical_or_temporal` | Noul | A number, quantity, date, or duration matters. |
+| `noise` | Choice | `none`, `irony`, `joke`, `hypothetical`, `quotation`. Anything but `none` stops the lanes. |
+| `clarity` | Choice | `not_applicable`, `clear`, `ambiguous`, `non_reply`. Used only when a prior question is in the buffer. |
+| `fallacy` | Choice | `none` or one of the eleven labels below. |
+
+Decider may add `claim_span` (`locate`). A span is used as the displayed quote only if `quote_verbatim` accepts it. Locate mixed with decision questions costs a second forward pass on Decider v1.3; that latency is accepted for the quote.
+
+Questions are not fact-checked, even if they mention a number. In the sample, the journalist's "¿la inflación interanual está debajo del tres por ciento ahora?" is a question. The minister's answer is the claim.
+
+Triage, rewrite, and escalation prompts tell the model the speech is Spanish, Argentine Rioplatense by default. Voseo and local words (plata, laburo, emisión, cepo) are ordinary speech. Rewrite keeps voseo. Explanations for the viewer are in that Spanish. Verdict enums on the wire stay English (`supported`, `refuted`, and the rest). The side panel translates the badges.
+
+Fallacy labels: `strawman`, `ad_hominem`, `false_dilemma`, `whataboutism`, `goalpost_moving`, `cherry_picking`, `appeal_to_authority`, `appeal_to_popularity`, `slippery_slope`, `hasty_generalization`, `equivocation`.
+
+Clarity comes from SemEval-2026 Task 6 (CLARITY). Official names are Clear Reply, Ambivalent, and Clear Non-Reply. Human agreement is near-perfect between Clear Reply and Clear Non-Reply, and weaker for Ambivalent (about 0.65–0.71 pairwise kappa in the task overview). So `non_reply` alerts at 0.75 confidence and `ambiguous` alerts only at 0.85. `clear` never alerts. A whataboutism can also be a `non_reply`; both cards may show. Calibration can later suppress one.
+
+## Lane B — fact-check
+
+1. Rewrite the turn into a standalone claim using the window. If rewrite is not configured, the spoken text is the claim.
+2. Normalize (lowercase, strip punctuation, collapse whitespace) and look up the SHA-256 in `claim_cache`.
+3. On a miss, call the fact checker. Perplexity Fast returns documents, then a Jev Choice over the snippets (`supported`, `refuted`, `misleading`, `uncertain`).
+4. Escalate before display when any of these hold: the claim is numerical or temporal; the fast verdict is `supported`; the fast verdict is `uncertain`; confidence is below 0.6.
+5. If escalation is unavailable, drop a fast `supported` verdict. Do not show it and do not cache it. A fast `refuted` or `misleading` verdict may still show, and it is cached, with `escalated` left false.
+6. Show a card when confidence is at least `FACTCHECK_MIN_CONFIDENCE` (0.40). The quote is the spoken words, or a span that passes the verbatim guard. `standalone_claim` is the rewritten sentence, shown apart from the quote. `latency_ms` is how long the fact-check lane took (rewrite, search, escalation), not ASR. The side panel badges it. Fact-check is the default lane. Rhetoric and contradictions are secondary tabs.
+7. Store the normalized claim, the verbatim quote, and an embedding on the speaker ledger.
+
+A repeated normalized claim does not call search again. A card is still emitted for the new timestamp, using the cached verdict.
+
+## Lane C — rhetoric and contradictions
+
+Rhetoric runs only after the noise gate. The dodge quote is the answer turn. The fallacy quote is the model's span when it is verbatim, otherwise the whole turn. Both must pass `quote_verbatim` against that turn. The guard is case-sensitive, collapses whitespace, and rejects quotes under 12 characters.
+
+Contradictions:
+
+- After a claim is stored, embed it and take the top 5 earlier claims from the same canonical speaker with cosine at least 0.20, skipping the same normalized text.
+- A judge (mock hints in replay; a Noul over the two quotes in the live track) must clear `CONTRADICTION_MIN_CONFIDENCE` (0.70).
+- The card kind is `possible_contradiction`. It carries both verbatim quotes and both time ranges.
+- On `speakers_merged`, rewrite ledger rows to the canonical id and judge the moved claims against that speaker's other claims. A split speaker does not contradict themselves until the merge says they are one person. The sample fixture is this case: "two percent" and "fifteen percent" alert only after `speaker_3` merges into `speaker_1`.
+
+## Latency budget
+
+These are planning numbers, not measurements of this scaffold. The replay path is instant and does not call vendors.
+
+| Stage | Figure to plan around | Source |
+| --- | --- | --- |
+| Scribe v3 Live, end of speech to final transcript | 81 ms, 2.86% WER, $0.22 per audio hour | Artificial Analysis streaming index, as compiled in the Krisp real-time tracker (December 2026). ElevenLabs' own page quotes about 150 ms for a different measurement. Coval, 19 Nov 2026, measured 2.1% WER and 94 ms. Do not mix those clocks. |
+| Jev 1.16 triage | about 110 ms median | Sulat's 17 Dec 2026 note: 107 ms median on a small test. OpenRouter lists about 120 ms p50 for the TypeSafe host. |
+| Perplexity Fast | 165 ms p50, 263 ms p95, $1 per 1,000 requests | NEEDLE web-search benchmark, 18 Dec 2026, and Perplexity's Fast Search pricing page. |
+| Rewrite | a short fast-model call, only after triage says the turn is a claim | Anthropic or OpenAI. Not on the path for chit-chat. |
+| Escalation | seconds, off to the side of transcript forwarding | Do not block later transcript deltas on it once Track H lands. The scaffold still runs a replay command to completion before reading the next client message. |
+
+Target for a non-escalated fact card: under about 1.5 seconds after the committed transcript. Escalated cards wait for the reasoning model on purpose. Transcript deltas must not wait for them once the live socket is concurrent.
+
+## Cost budget for one hour of debate
+
+Order of magnitude, not a quote.
+
+- ASR: $0.22. Diarization is part of `diarize=true` on Scribe v3 Live; confirm whether the account adds a separate diarization fee before a long recording. The Krisp tracker says its hourly price excludes add-ons.
+- Triage: on the order of a cent. 450 committed turns times roughly a thousand tokens, at Jev's published input price of $0.042 per million tokens ($0.021 through 31 Dec 2026 00:00 UTC). Output tokens are free.
+- Search: if about 70 turns pass the claim gate, Perplexity Fast is about $0.07.
+- Rewrite and escalation dominate and depend on the snapshot the operator sets. Log tokens. Cap concurrent escalations when Track H adds a queue.
+
+## Failure modes and mitigations
+
+| Failure | What we do |
+| --- | --- |
+| A fast model calls an unsupported claim "supported". On a 495-claim RAG study, jev-1.13.0's false-verification rate was 23.23% of 198 unsupported claims (arXiv:2610.20634, Table 1). That study is evidence-entailment, not open-web fact checking, and it is not a Jev 1.16 measurement. | Never show `supported` until a reasoning model reviews it. Re-measure on `jev-1.16.0` and on this product's own clips before relaxing the rule. |
+| Numbers and multi-step comparisons. Decision models are the wrong tool for arithmetic. A financial-evidence study (arXiv:2610.08675) treats numerical correctness and source-role support as different questions, and shows Jev missing some same-number, wrong-role citations. Published Jev scores on other suites (workflow dashboard around 68%, DecisionBench Ledger 88.3% for 1.16) are not this task. The brief's "74% multi-step accuracy" does not match a single published Jev cell; the closest public 74% figures are other models on other sets. | Always escalate numerical and temporal claims. Do not let triage do the arithmetic. |
+| Speaker split, then a late merge. | Alias chain, retroactive UI rewrite, contradiction recheck on merge. Ids are never reused. Apply merges in order. |
+| A model invents a quote. | `quote_verbatim`. Decider spans must also satisfy `state[start:end] == text` before we trust the offsets. |
+| Joke, irony, hypothetical, or quoted speech. | Noise gate. The sample joke includes a high-confidence fallacy label and still produces no card. |
+| Ambivalent clarity is a low-agreement class. | Higher threshold. Prefer `non_reply` for the demo. |
+| Repeated claims burn search credits. | Normalized cache. |
+| Alert spam. | One fallacy, confidence floors, questions are not claims. |
+| The ASR mishears a number. | The card quotes the transcript the model saw, so the viewer can reject the card. |
+| A wrong verdict is cached. | Cache the post-escalation verdict. Do not cache an unreviewed `supported`. Delete the DuckDB file to reset. Include the model id in the cache key when more than one judge is live (not in the scaffold schema yet). |
+| Hashing "similarity" is lexical overlap. | Documented. Track D swaps the embedder. The two inflation sentences in the Spanish fixture overlap on purpose so the offline test exercises retrieval. |
+| `tabCapture` silence. | Passthrough to `AudioContext.destination`. |
+| A slow lane stalls the socket. | Known scaffold limit. Track H splits transcript forwarding from escalation. |
+| Cross-speaker contradictions and ordinary disagreement. | Out of scope. The ledger is per canonical speaker. |
+
+## Calibration plan
+
+Do this on real debates and interviews before trusting thresholds. Do not tune on `sample_debate.json`; that file is a demo and a regression test.
+
+1. Pick 3–5 hours of already-public hearings or interviews with a transcript you can align. Keep the audio local.
+2. Label a slice twice: checkable claim or not, numerical or not, clarity (`clear` / `ambiguous` / `non_reply`), primary fallacy or none, and pairs that the same speaker contradicted. Report agreement, especially on `ambiguous` and on fallacies.
+3. Run replay-style fixtures exported from those labels through the pipeline with the live providers, keys in the environment, network allowed only for that harness (`eval/`, Track G).
+4. Report, per lane: precision of shown cards, how often a `supported` card survived escalation and was actually unsupported, and how often a numerical card was wrong. The escalation rule stays until `supported` false-shows are acceptable on this set.
+5. Sweep the three confidence floors on a dev slice and freeze them on a held-out slice. Record the Jev model id (`jev-1.16.0`, not an alias) next to the floors.
+6. Separately count diarization damage: cards whose speaker changed after a merge, and contradictions that appeared only after a merge. A merge that arrives late should still be correct, not a duplicate card (`emitted_pairs` in the pipeline).
+
+## Privacy
+
+Audio, transcripts, and the DuckDB file stay on the machine that runs the backend. API keys stay in the environment. The extension's host permission is `http://127.0.0.1:8787/*` only. Do not add a public host. The side panel footer states the same boundary.
+
+## Success criteria for the skeleton
+
+- `python3 -m pytest` in `backend/` passes with no API keys.
+- `npx tsc --noEmit` and `npm run build` in `extension/` pass.
+- Replay produces at least one card in each lane, the joke produces none, the "dos por ciento" card is `refuted` and `escalated` with an INDEC link and `latency_ms`, and the contradiction card is ordered after `speakers.merged`.
+- A live PCM chunk without an ElevenLabs key returns `provider_not_configured` and leaves the socket open.
+
+## Alternatives
+
+Exa Decisions can attach a typed verdict to a search, but it is not a provider or a track in this demo.
+
+## Sources
+
+- ElevenLabs realtime diarization: https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/diarization and the realtime event reference.
+- Scribe v3 Live price and Artificial Analysis latency/WER, via the Krisp real-time tracker (updated 13 Dec 2026): https://voice-ai-newsletter.krisp.ai/p/real-time-speech-to-text-tracker
+- TypeSafe model page for `jev-1.16.0`, prices, and question types: https://docs.typesafe.ai/models and https://docs.typesafe.ai/api/system-one
+- Jev false-verification rate: arXiv:2610.20634
+- Numerical evidence versus source role: arXiv:2610.08675
+- Perplexity Fast Search: https://docs.perplexity.ai/docs/search/fast-search
+- NEEDLE latency and price table, 18 Dec 2026: https://keenableai.github.io/needle/results/
+- Decider v1.3 and locate: https://www.perplexity.ai/hub/blog/perplexity-decider and https://huggingface.co/perplexity-ai/pplx-decider-v1.3
+- SemEval-2026 Task 6 CLARITY: the task overview paper on ACL Anthology, 2026.semeval-1.449

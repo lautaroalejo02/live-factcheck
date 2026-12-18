@@ -1,0 +1,294 @@
+# Architecture
+
+The extension and the backend share one JSON protocol. Python models are in `backend/src/live_factcheck/protocol.py`. TypeScript types are in `extension/src/protocol.ts`. Neither side converts camel case.
+
+## Pipeline
+
+```mermaid
+flowchart LR
+  subgraph extension [Chrome extension]
+    Tab[Video tab]
+    Worklet[AudioWorklet 16 kHz PCM]
+    Dest[AudioContext.destination]
+    Panel[Side panel]
+  end
+  subgraph backend [Local FastAPI]
+    WS["/ws/session"]
+    ASR[ASR provider]
+    Buf[Rolling speaker buffer]
+    Triage[Lane A triage]
+    Fact[Lane B rewrite, cache, search, escalation]
+    Rhet[Lane C rhetoric]
+    Led[(DuckDB ledger and cache)]
+  end
+  Tab --> Worklet
+  Tab --> Dest
+  Worklet --> WS
+  Panel --> WS
+  WS --> ASR
+  ASR --> Buf
+  Buf --> Panel
+  Buf --> Triage
+  Triage --> Rhet
+  Triage --> Fact
+  Fact --> Led
+  Led --> Fact
+  Rhet --> Panel
+  Fact --> Panel
+```
+
+Replay skips the worklet. `replay.start` loads a fixture and feeds the same buffer, triage, fact, and ledger code.
+
+Speaker merges are applied in the buffer and in DuckDB, then a `speakers.merged` message tells the panel to rewrite ids it already rendered. The server does not resend old transcript deltas.
+
+## Processes
+
+| Process | Role |
+| --- | --- |
+| Extension service worker | `chrome.sidePanel.setPanelBehavior`, and `tabCapture.getMediaStreamId` for the active tab |
+| Side panel | WebSocket, transcript, alert lanes, `getUserMedia` + worklet |
+| `uvicorn live_factcheck.main:app` | HTTP `/health`, WebSocket `/ws/session`, DuckDB |
+
+One WebSocket is one session and one in-memory buffer. The DuckDB file is process-wide, so the claim cache survives reconnects. Replay refuses to start if the buffer already has turns (`session_busy`).
+
+Scaffold limit: the server finishes the current client command before reading the next one. `pace: "realtime"` sleeps inside that command. `session.stop` cannot interrupt a replay already in progress. Track H removes that head-of-line block for live audio.
+
+## WebSocket protocol
+
+URL: `ws://127.0.0.1:8787/ws/session`
+
+On accept the server sends:
+
+```json
+{"type": "session.status", "state": "idle", "detail": "connected"}
+```
+
+Invalid JSON objects get `{"type":"error","code":"invalid_message","message":"..."}` and the socket stays open. Unknown fields are rejected (`extra: forbid`).
+
+### Client to server
+
+`session.start` — arm a live session. PCM is 16 kHz, mono, `pcm_s16le`, base64.
+
+```json
+{
+  "type": "session.start",
+  "mode": "live",
+  "sample_rate_hz": 16000,
+  "channels": 1,
+  "encoding": "pcm_s16le"
+}
+```
+
+`mode: "replay"` on this message is an alias for replaying `sample_debate` at `instant` pace. The panel uses `replay.start` instead.
+
+`audio.chunk`
+
+```json
+{
+  "type": "audio.chunk",
+  "session_id": "optional",
+  "seq": 1,
+  "timestamp_ms": 40,
+  "pcm_base64": "AAAA"
+}
+```
+
+`session.stop` — `{"type":"session.stop"}`.
+
+`replay.start`
+
+```json
+{"type": "replay.start", "fixture": "sample_debate", "pace": "instant"}
+```
+
+`pace` is `instant` or `realtime`.
+
+### Server to client
+
+`session.status` — `state` is `idle`, `listening`, `replaying`, `stopped`, or `error`.
+
+`error` — `code` plus `message`. Codes used today: `invalid_message`, `invalid_audio`, `not_listening`, `provider_not_configured`, `provider_not_implemented`, `unknown_fixture`, `session_busy`.
+
+`audio.ack` — sent only when ASR is configured and the bytes are even-length PCM. The scaffold still does not transcribe them; the first such chunk also emits `provider_not_implemented`.
+
+`transcript.delta`
+
+```json
+{
+  "type": "transcript.delta",
+  "session_id": "…",
+  "utterance_id": "u2",
+  "speaker_id": "speaker_1",
+  "speaker_label": "Ministro",
+  "start_ms": 3400,
+  "end_ms": 7800,
+  "text": "La inflación interanual está en el dos por ciento, la más baja de la historia.",
+  "is_final": true,
+  "revision": 1
+}
+```
+
+The panel upserts on `utterance_id` and ignores a lower `revision`. Partials use a stable id (`partial-current` from the Scribe parser) so they replace in place.
+
+`speakers.merged`
+
+```json
+{
+  "type": "speakers.merged",
+  "session_id": "…",
+  "merges": [
+    {
+      "from_speaker_id": "speaker_3",
+      "to_speaker_id": "speaker_1",
+      "to_speaker_label": "Ministro"
+    }
+  ],
+  "affected_utterance_ids": ["u7"]
+}
+```
+
+Field names match ElevenLabs (`from_speaker_id`, `to_speaker_id`). Apply entries in order. A chain `speaker_2 -> speaker_1` then `speaker_1 -> speaker_0` must end on `speaker_0`. The panel rewrites both transcript lines and alerts, including `related_speaker_id`.
+
+`speakers.renamed` — `names` is a map of speaker id to label, from Scribe `speaker_names` once Track A forwards it. The replay fixture does not emit this.
+
+`alert.card`
+
+| Field | Notes |
+| --- | --- |
+| `lane` | `fact_check`, `rhetoric`, `contradiction` |
+| `kind` | `fact_check`, `fallacy`, `dodged_question`, `possible_contradiction` |
+| `quote` | Verbatim in the transcript |
+| `label`, `verdict` | Fact lane: `supported`, `refuted`, `uncertain`, `misleading`. Rhetoric: the clarity or fallacy label. Contradiction: `possible_contradiction` |
+| `confidence` | 0 to 1 |
+| `explanation` | Short |
+| `sources` | `{title, url}` list, possibly empty |
+| `escalated` | True when a reasoning model reviewed the fact verdict |
+| `standalone_claim` | Rewritten claim, fact lane only. Spanish, voseo preserved |
+| `latency_ms` | Fact-check lane elapsed time in milliseconds, excluding ASR. Omitted on other lanes |
+| `related_quote`, `related_start_ms`, `related_end_ms`, `related_speaker_id`, `related_utterance_id` | The earlier side of a contradiction |
+
+Null fields are omitted (`exclude_none`). There is no `alert.updated` message yet. A future contract can replace a card by `alert_id`; do not invent it in a lane track.
+
+## DuckDB schema
+
+Created by `Ledger` in `backend/src/live_factcheck/ledger.py`.
+
+```sql
+CREATE TABLE claim_cache (
+  claim_hash VARCHAR PRIMARY KEY,
+  normalized_claim VARCHAR NOT NULL,
+  verdict VARCHAR NOT NULL,
+  confidence DOUBLE NOT NULL,
+  explanation VARCHAR NOT NULL,
+  sources_json VARCHAR NOT NULL,
+  escalated BOOLEAN NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+
+CREATE TABLE speaker_claims (
+  claim_id VARCHAR PRIMARY KEY,
+  session_id VARCHAR NOT NULL,
+  speaker_id VARCHAR NOT NULL,
+  normalized_claim VARCHAR NOT NULL,
+  verbatim_quote VARCHAR NOT NULL,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL,
+  utterance_id VARCHAR NOT NULL,
+  embedding_json VARCHAR NOT NULL,
+  created_at TIMESTAMP NOT NULL
+);
+
+CREATE TABLE speaker_aliases (
+  session_id VARCHAR NOT NULL,
+  from_speaker_id VARCHAR NOT NULL,
+  into_speaker_id VARCHAR NOT NULL,
+  PRIMARY KEY (session_id, from_speaker_id)
+);
+```
+
+`claim_hash` is SHA-256 of `normalize_claim`. Embeddings are unit vectors stored as JSON arrays. Cosine is a dot product in Python, top 5, minimum 0.20. A VSS index can replace that function later without changing callers, as long as `Ledger.nearest` keeps its signature.
+
+`merge_speaker` rewrites `speaker_claims.speaker_id` and inserts aliases. `resolve_speaker` walks aliases with a cycle guard.
+
+## Provider interfaces
+
+All in `backend/src/live_factcheck/providers/base.py`.
+
+| ABC | Method | Live skeleton |
+| --- | --- | --- |
+| `TriageProvider` | `triage(TriageRequest) -> TriageDecision` | `JevTriageProvider`, `DeciderTriageProvider` |
+| `ClaimRewriter` | `rewrite(RewriteRequest) -> str` | `AnthropicRewriter` |
+| `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `PerplexityFactChecker` (Fast search, then Jev) |
+| `Escalator` | `escalate(EscalationRequest) -> FactCheckResult` | `AnthropicEscalator` |
+| `EmbeddingProvider` | `embed(text) -> list[float]` | `HashingEmbedder` (works), `RemoteEmbedder` (skeleton) |
+| `ContradictionJudge` | `judge(ContradictionRequest) -> ContradictionResult` | Replay mock. Live factory returns a judge that never alerts until Track D. |
+
+`ProviderNotConfigured` and `NotImplementedError` are caught per lane. The first one becomes an `error` frame. The transcript delta for that turn is already sent. A missing contradiction judge does not drop the socket.
+
+Replay builds `LaneServices` from the fixture's `gold` block via `services_for_fixture`. Live sessions use `build_live_lanes`. Gold is not a field on the wire.
+
+### Scribe v3 Live
+
+`ElevenLabsScribeProvider.websocket_url` is:
+
+`wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v3_live&audio_format=pcm_16000&diarize=true&infer_speaker_names=true`
+
+Header `xi-api-key`. Client audio frames use `message_type: input_audio_chunk`, `audio_base_64`, `commit`, `sample_rate: 16000`.
+
+`parse_elevenlabs_event` maps:
+
+| Scribe event | Internal result |
+| --- | --- |
+| `partial_transcript` | non-final utterance, id `partial-current` |
+| `committed_transcript` | ignored, so diarized text is not duplicated |
+| `diarized_transcript` | final utterance, id `segment-{segment_index}` |
+| `speakers_merged` | `AsrSpeakerMerge` |
+| `speaker_names` | `AsrSpeakerNames` |
+
+Word `start` and `end` are seconds. `diarize` cannot be combined with `filter_background_audio`. `infer_speaker_names` requires diarize.
+
+### Jev and Decider
+
+`build_triage_questions` in `providers/decision.py` is the shared question set. Jev request body:
+
+```json
+{"model": "jev-1.16.0", "state": "…", "questions": {"verifiable_claim": {"type": "noul"}, "fallacy": {"type": "choice"}}}
+```
+
+POST `https://api.typesafe.ai/v1/systemone` with `Authorization: Bearer`. Pin `jev-1.16.0`.
+
+Decider adds `"claim_span": {"type": "locate", "instructions": "…"}`. Confirm the current hosted URL before Track B sends traffic; the body matches the published v1.3 schema. `parse_triage_answers` reads `noul`, `choice`, `confidence`, and locate `spans[].text/start/end`.
+
+Evidence verdicts use a Choice named `verdict` with `supported`, `refuted`, `misleading`, `uncertain`. Perplexity Fast is `POST https://api.perplexity.ai/search` with `search_type: "fast"`. Rewrite and escalation go to Anthropic or OpenAI (`CHAT_PROVIDER`). Prompts in `providers/prompts.py` keep Argentine voseo and ask for Spanish explanations. The default Scribe URL includes `language_code=es`.
+
+### Anthropic skeletons
+
+`build_rewrite_body` and `build_escalation_body` target `POST https://api.anthropic.com/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`. `parse_escalation_text` accepts a JSON object in the model text and keeps the fast verdict, marked escalated, when the text is not JSON.
+
+## Extension capture
+
+1. Panel sends `{type: "capture.getStreamId"}` to the service worker.
+2. The worker calls `chrome.tabCapture.getMediaStreamId({targetTabId})`.
+3. The panel calls `getUserMedia` with `chromeMediaSource: "tab"` and that id.
+4. `MediaStreamSource` connects to `AudioContext.destination` and to `AudioWorkletNode` `pcm-capture`.
+5. The worklet (`dist/pcm-worklet.js`) downsamples to 16 kHz mono int16 and transfers the buffer.
+6. The panel base64-encodes it and sends `audio.chunk` after `session.status` says `listening`. Earlier chunks are queued (max 20).
+
+The worklet is built as a single IIFE with no imports. `registerProcessor` and `sampleRate` are worklet globals.
+
+## Sample fixture
+
+`backend/src/live_factcheck/fixtures/sample_debate.json`
+
+| Id | Speaker | What the pipeline should do |
+| --- | --- | --- |
+| u1 | Periodista | Question. Transcript only. |
+| u2 | Ministro | Numerical inflation claim, fictional. Fast verdict `supported`, escalated to `refuted`, source INDEC, `latency_ms` set. |
+| u3 | Ministro | `strawman` card. |
+| u4 | Periodista | Question, voseo: "¿Vas a publicar…?" |
+| u5 | Ministro | `non_reply` and `whataboutism`. |
+| u6 | Ministro | Joke ("unicornio"). Transcript only, even though gold contains a fallacy label. |
+| u7 | speaker_3 | Numerical claim, stored under speaker_3. No contradiction yet. |
+| merge | speaker_3 into speaker_1 | Then one `possible_contradiction` against u2. |
+
+Gold on a fixture utterance is for the mock providers only.

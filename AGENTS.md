@@ -1,0 +1,79 @@
+# Guide for coding agents
+
+This repo is a weekend prototype skeleton. The contracts and the offline path already run. Your job is one track in `TASKS.md`, on a branch, without editing files another track owns.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `SPEC.md` | Product behavior, budgets, failure modes, calibration |
+| `ARCHITECTURE.md` | Wire protocol, schema, provider interfaces |
+| `TASKS.md` | Parallel tracks, owned files, acceptance commands |
+| `backend/` | FastAPI + WebSocket + DuckDB. Package `live_factcheck` |
+| `extension/` | Manifest V3 side panel. Load the unpacked build from `extension/dist` |
+| `.env.example` | Every setting the backend reads. Secrets stay empty in git |
+
+`backend/src/live_factcheck/protocol.py` and `extension/src/protocol.ts` are the same JSON contract. Change them in the same commit, and update `ARCHITECTURE.md` in that commit. Do not sneak a field in on one side.
+
+## Commands
+
+From a clean checkout:
+
+```bash
+cd backend
+python3 -m pip install -e ".[dev]"
+python3 -m pytest
+python3 -m uvicorn live_factcheck.main:app --host 127.0.0.1 --port 8787
+```
+
+```bash
+cd extension
+npm install
+npx tsc --noEmit
+npm run build
+```
+
+Load `extension/dist` as an unpacked extension. The side panel's **Replay sample** button drives the offline demo. Backend health: `curl -s http://127.0.0.1:8787/health`.
+
+`make test` and `make build` from the repo root run those checks.
+
+## Mock replay
+
+Default providers are `ASR_PROVIDER=replay`, `TRIAGE_PROVIDER=mock`, `FACTCHECK_PROVIDER=mock`, `EMBEDDING_PROVIDER=hashing`. No API key is required. The demo language is Spanish (`ELEVENLABS_LANGUAGE=es`). Live vendors are Scribe, Jev, Perplexity, and Anthropic or OpenAI (`CHAT_PROVIDER`). Do not add Exa.
+
+Send this on `ws://127.0.0.1:8787/ws/session`:
+
+```json
+{"type": "replay.start", "fixture": "sample_debate", "pace": "instant"}
+```
+
+The server streams the fixture in `backend/src/live_factcheck/fixtures/sample_debate.json` through the real buffer, ledger, quote guard, cache, and contradiction retrieval. `pace` `realtime` sleeps on the fixture timestamps. Tests use `instant`.
+
+A second replay on the same socket returns `session_busy`. Open a new socket.
+
+Live audio is accepted only after `session.start` with `mode: "live"`. Without `ASR_PROVIDER=elevenlabs` and `ELEVENLABS_API_KEY`, the server replies once with `provider_not_configured` and stays up. That is intentional. Do not point the extension at a hosted URL.
+
+## Rules that keep lanes from lying
+
+- A fallacy, dodge, or contradiction quote must occur verbatim in the transcript (`quote_verbatim`). Whitespace may collapse. Case may not change. Quotes shorter than 12 characters are dropped.
+- Do not show a fast `supported` verdict until escalation returns. Numerical, temporal, uncertain, and low-confidence verdicts also escalate (`should_escalate`).
+- Irony, jokes, hypotheticals, and quotations are a noise gate. They do not become alerts.
+- Clarity labels are `clear`, `ambiguous`, `non_reply`. Alert on `non_reply` at `RHETORIC_MIN_CONFIDENCE` (0.75). Alert on `ambiguous` only at `AMBIGUOUS_MIN_CONFIDENCE` (0.85).
+- One primary fallacy per turn, from the closed list in `taxonomy.py`.
+- Speaker merges rewrite ids in the buffer, the ledger, and the side panel. Contradiction search uses the canonical id.
+- The hashing embedder is lexical. It is not a semantic model. Do not describe its neighbors as semantic until Track D lands a real embedder.
+- The claim cache is global in the local DuckDB file. Delete `backend/data/ledger.duckdb` to drop poisoned verdicts. Do not cache a `supported` verdict that never made it through escalation.
+
+## Secrets
+
+Read keys from the environment. The names are in `.env.example`. Do not print them, do not put them in fixtures, and do not add a `.env` file to a commit. Tests must pass with every key empty.
+
+## Tests
+
+Pytest is the backend contract. If you change a provider's request builder or parser, extend `backend/tests/test_providers.py` or add a test next to your track. Do not mark tests skipped to go green. Do not call live vendor APIs from pytest.
+
+The extension gate is `npx tsc --noEmit` and `npm run build`. Both must be clean.
+
+## Shared files
+
+`pipeline.py`, `session.py`, `protocol.py`, `protocol.ts`, and `factory.py` are shared. A track may touch `factory.py` only to register the provider it owns. A track may touch `session.py` only for the edit `TASKS.md` names. Anything else in those files belongs in a separate contract commit that updates both clients and `ARCHITECTURE.md`.

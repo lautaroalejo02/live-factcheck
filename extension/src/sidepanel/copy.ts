@@ -1,0 +1,73 @@
+import type { AlertLane } from "../protocol";
+import type { ConnectionState } from "../session";
+
+export const COPY = {
+  kicker: "Monitor local",
+  title: "Fact-check en vivo",
+  backend: "Servidor",
+  replay: "Reproducir ejemplo",
+  capture: "Capturar pestaña",
+  stop: "Detener",
+  footer: "El audio y las claves quedan en esta máquina. El ejemplo no gasta créditos.",
+  transcriptEmpty: "El transcript aparece acá. Si dos voces son la misma persona, las etiquetas se corrigen después.",
+  heroTitle: "Fact-checking en vivo con fuentes",
+  heroHint: "Cita textual, afirmación reescrita, veredicto y fuentes.",
+  checkedClaim: "Afirmación chequeada",
+  sources: "Fuentes",
+  earlier: "Antes",
+  reviewed: "revisado",
+  captureFailed: "No se pudo capturar la pestaña.",
+  idleDetail: "Conectá el backend local y reproducí el ejemplo, o capturá la pestaña.",
+  lanes: [
+    { id: "fact_check" as const, title: "Fact-check", hint: "en vivo" },
+    { id: "rhetoric" as const, title: "Retórica", hint: "evasión" },
+    { id: "contradiction" as const, title: "Contradicciones", hint: "posibles" },
+  ],
+  empty: {
+    fact_check: "Todavía no hay chequeos con fuentes.",
+    rhetoric: "Todavía no hay evasiones ni falacias.",
+    contradiction: "Todavía no hay posibles contradicciones.",
+  } satisfies Record<AlertLane, string>,
+  connection: {
+    offline: "sin conexión",
+    connecting: "conectando",
+    open: "en línea",
+  } satisfies Record<ConnectionState, string>,
+  session: {
+    idle: "en espera",
+    listening: "escuchando",
+    replaying: "reproduciendo",
+    stopped: "detenido",
+    error: "error",
+  } as Record<string, string>,
+};
+
+const VERDICTS: Record<string, string> = {
+  supported: "Respaldado",
+  refuted: "Refutado",
+  uncertain: "Incierto",
+  misleading: "Engañoso",
+  non_reply: "No responde",
+  ambiguous: "Ambiguo",
+  clear: "Claro",
+  strawman: "Hombre de paja",
+  ad_hominem: "Ad hominem",
+  false_dilemma: "Falso dilema",
+  whataboutism: "Whataboutismo",
+  goalpost_moving: "Mover el arco",
+  cherry_picking: "Selección sesgada",
+  appeal_to_authority: "Apelación a la autoridad",
+  appeal_to_popularity: "Apelación a la popularidad",
+  slippery_slope: "Pendiente resbaladiza",
+  hasty_generalization: "Generalización apresurada",
+  equivocation: "Equívoco",
+  possible_contradiction: "Posible contradicción",
+};
+
+export function verdictLabel(label: string): string {
+  return VERDICTS[label] ?? label.replaceAll("_", " ");
+}
+
+export function sessionLabel(state: string): string {
+  return COPY.session[state] ?? state;
+}
