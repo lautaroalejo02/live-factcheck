@@ -23,11 +23,14 @@ import httpx
 from live_factcheck.config import key_configured
 from live_factcheck.providers.anthropic_text import (
     build_escalation_body,
+    build_extract_body,
     build_rewrite_body,
     clean_rewrite,
+    parse_claim_items,
     parse_escalation_text,
 )
 from live_factcheck.providers.base import (
+    ClaimItem,
     ClaimRewriter,
     EscalationRequest,
     Escalator,
@@ -43,6 +46,17 @@ OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
 def build_openai_rewrite_body(request: RewriteRequest, model: str) -> dict[str, object]:
     anthropic = build_rewrite_body(request, model)
+    return {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": anthropic["system"]},
+            *anthropic["messages"],  # type: ignore[misc]
+        ],
+    }
+
+
+def build_openai_extract_body(request: RewriteRequest, model: str) -> dict[str, object]:
+    anthropic = build_extract_body(request, model)
     return {
         "model": model,
         "messages": [
@@ -134,7 +148,12 @@ class ChatCompletionsRewriter(ClaimRewriter):
         self.timeout_s = timeout_s
 
     def build_body(self, request: RewriteRequest) -> dict[str, object]:
-        body = build_openai_rewrite_body(request, self.model.strip())
+        return self._tune(build_openai_rewrite_body(request, self.model.strip()))
+
+    def build_extract_body(self, request: RewriteRequest) -> dict[str, object]:
+        return self._tune(build_openai_extract_body(request, self.model.strip()))
+
+    def _tune(self, body: dict[str, object]) -> dict[str, object]:
         if self.max_tokens:
             body["max_tokens"] = self.max_tokens
         if self.reasoning_effort:
@@ -142,6 +161,12 @@ class ChatCompletionsRewriter(ClaimRewriter):
         return body
 
     async def rewrite(self, request: RewriteRequest) -> str:
+        return clean_rewrite(await self._complete(self.build_body(request)))
+
+    async def extract(self, request: RewriteRequest) -> list[ClaimItem]:
+        return parse_claim_items(await self._complete(self.build_extract_body(request)))
+
+    async def _complete(self, body: dict[str, object]) -> str:
         if not key_configured(self.api_key):
             raise ProviderNotConfigured(self.provider, self.key_env)
         if not self.model.strip():
@@ -150,11 +175,11 @@ class ChatCompletionsRewriter(ClaimRewriter):
             self.provider,
             self.url,
             self.api_key,
-            self.build_body(request),
+            body,
             timeout_s=self.timeout_s,
             client=self.client,
         )
-        return clean_rewrite(parse_chat_completion_text(self.provider, payload))
+        return parse_chat_completion_text(self.provider, payload)
 
 
 class ChatCompletionsEscalator(Escalator):

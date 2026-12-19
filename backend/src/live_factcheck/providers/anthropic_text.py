@@ -18,10 +18,13 @@ target for rewrite is a Haiku-class model. Escalation is a reasoning-tier model.
 This scaffold does not pick a snapshot id.
 """
 
+import json
+
 import httpx
 
 from live_factcheck.config import key_configured
 from live_factcheck.providers.base import (
+    ClaimItem,
     ClaimRewriter,
     EscalationRequest,
     Escalator,
@@ -31,7 +34,7 @@ from live_factcheck.providers.base import (
     RewriteRequest,
 )
 from live_factcheck.providers.http import ESCALATION_TIMEOUT_S, REWRITE_TIMEOUT_S, post_json
-from live_factcheck.providers.prompts import ESCALATION_SYSTEM, REWRITE_SYSTEM
+from live_factcheck.providers.prompts import ESCALATION_SYSTEM, REWRITE_SYSTEM, extract_system
 from live_factcheck.taxonomy import VERDICT_LABELS
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -88,6 +91,73 @@ def build_rewrite_body(request: RewriteRequest, model: str) -> dict[str, object]
     }
 
 
+def build_extract_body(request: RewriteRequest, model: str) -> dict[str, object]:
+    """Multi-claim rewrite. Same user message as `build_rewrite_body`, JSON-list system prompt."""
+
+    body = build_rewrite_body(request, model)
+    body["system"] = extract_system(request.max_claims)
+    # Each item repeats a quote and a rewritten sentence; 256 tokens fits one or two.
+    body["max_tokens"] = 256 + 192 * max(1, request.max_claims)
+    return body
+
+
+def parse_claim_items(text: str) -> list[ClaimItem]:
+    """Parse an extract reply into claim items. Never raises.
+
+    * `{"claims": [{"quote", "standalone_claim"}, ...]}` or a bare list: one item per
+      entry with a non-empty `standalone_claim`. Quotes are not checked here; the
+      pipeline runs `quote_verbatim` against the turn.
+    * Plain text (no JSON at all): one item with no quote, the single-claim path.
+    * Broken JSON: no items, so the pipeline falls back to the raw turn rather than
+      fact-checking a fragment of a JSON document.
+    """
+
+    cleaned = clean_rewrite(text)
+    if not cleaned:
+        return []
+    payload = _load_json(cleaned)
+    if payload is None:
+        if "{" in cleaned or cleaned.startswith("["):
+            return []
+        return [ClaimItem(standalone_claim=cleaned)]
+    entries = payload.get("claims") if isinstance(payload, dict) else payload
+    if not isinstance(entries, list):
+        return []
+    items: list[ClaimItem] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        claim = entry.get("standalone_claim")
+        quote = entry.get("quote")
+        if not isinstance(claim, str) or not claim.strip():
+            continue
+        items.append(
+            ClaimItem(
+                quote=quote.strip() if isinstance(quote, str) and quote.strip() else None,
+                standalone_claim=claim.strip(),
+            )
+        )
+    return items
+
+
+def _load_json(text: str) -> object | None:
+    for candidate in (text, _between(text, "{", "}"), _between(text, "[", "]")):
+        if not candidate:
+            continue
+        try:
+            payload = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, (dict, list)):
+            return payload
+    return None
+
+
+def _between(text: str, left: str, right: str) -> str:
+    start, end = text.find(left), text.rfind(right)
+    return text[start : end + 1] if 0 <= start < end else ""
+
+
 def build_escalation_body(request: EscalationRequest, model: str) -> dict[str, object]:
     sources = "\n".join(f"- {item.title}: {item.url}" for item in request.fast.sources) or "(none)"
     return {
@@ -112,8 +182,6 @@ def build_escalation_body(request: EscalationRequest, model: str) -> dict[str, o
 
 def parse_escalation_text(text: str, fallback: FactCheckResult) -> FactCheckResult:
     """Best-effort parse. Invalid model output keeps the fast result and says so."""
-
-    import json
 
     start = text.find("{")
     end = text.rfind("}")
@@ -176,6 +244,22 @@ class AnthropicRewriter(ClaimRewriter):
             secret=self.api_key,
         )
         return clean_rewrite(parse_anthropic_text("anthropic-rewrite", payload))
+
+    async def extract(self, request: RewriteRequest) -> list[ClaimItem]:
+        if not key_configured(self.api_key):
+            raise ProviderNotConfigured("anthropic-rewrite", "ANTHROPIC_API_KEY")
+        if not self.model.strip():
+            raise ProviderNotConfigured("anthropic-rewrite", "REWRITE_MODEL")
+        payload = await post_json(
+            "anthropic-rewrite",
+            self.url,
+            headers=anthropic_headers(self.api_key),
+            body=build_extract_body(request, self.model.strip()),
+            timeout_s=self.timeout_s,
+            client=self.client,
+            secret=self.api_key,
+        )
+        return parse_claim_items(parse_anthropic_text("anthropic-rewrite", payload))
 
 
 class AnthropicEscalator(Escalator):
