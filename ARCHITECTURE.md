@@ -68,7 +68,7 @@ One WebSocket is one session and one in-memory buffer. The DuckDB file is proces
 | `replay` | Feeds a fixture through the pipeline. `session.stop` cancels it. A second replay while one runs gets `session_busy`. |
 | `scribe-reader` | Reads Scribe events. Sends partial and final `transcript.delta` frames at once, applies `speaker_names` at once, and queues final turns and `speakers_merged` for the worker. |
 | `scribe-worker` | The serial lane. Takes queued turns and merges one at a time, in arrival order, and runs only the cheap part: rolling buffer, triage, rhetoric cards, and the buffer and ledger half of a merge. It never waits for a fact-check. |
-| `scribe-factcheck` | One task per claim turn for the slow part (claim extraction, then per claim: cache, search, evidence judge, escalation, claim store, contradiction judging), and one per merge for the contradiction recheck. At most `FACTCHECK_CONCURRENCY` (default 3) run at once. The claims of one turn run concurrently inside its task, and a second pipeline-level semaphore of the same size bounds per-claim checks across all turns, so a four-claim turn never runs more than `FACTCHECK_CONCURRENCY` searches. A claim never waits for a turn slot, so the two cannot deadlock. |
+| `scribe-factcheck` | One task per claim turn for the slow part (claim extraction, then per claim: cache, search, evidence judge, escalation, embedding, claim store, contradiction judging), and one per merge for the contradiction recheck. At most `FACTCHECK_CONCURRENCY` (default 3) run at once. The claims of one turn run concurrently inside its task, and a second pipeline-level semaphore of the same size bounds per-claim checks across all turns, so a four-claim turn never runs more than `FACTCHECK_CONCURRENCY` searches. A claim never waits for a turn slot, so the two cannot deadlock. |
 
 `session.stop`, a client disconnect, and an upstream failure all close the Scribe socket. Stop and disconnect also cancel the reader, the worker, and every fact-check task (turns still queued are dropped). After an upstream failure the worker is kept so turns already queued still get their cards.
 
@@ -233,9 +233,28 @@ CREATE TABLE speaker_aliases (
   into_speaker_id VARCHAR NOT NULL,
   PRIMARY KEY (session_id, from_speaker_id)
 );
+
+-- Added by Track D. Created on open if missing, so an older file upgrades in place.
+CREATE TABLE claim_embedding_spaces (
+  claim_id VARCHAR PRIMARY KEY,   -- speaker_claims.claim_id
+  space VARCHAR NOT NULL,         -- e.g. hashing/64, perplexity/pplx-embed-v2-context-0.6b/1024
+  dim INTEGER NOT NULL
+);
+
+CREATE TABLE speaker_keys (
+  session_id VARCHAR NOT NULL,
+  speaker_id VARCHAR NOT NULL,    -- canonical id when the key was set
+  speaker_key VARCHAR NOT NULL,   -- stable identity from outside the ledger (speaker naming)
+  created_at TIMESTAMP NOT NULL,
+  PRIMARY KEY (session_id, speaker_id)
+);
 ```
 
-`claim_hash` is SHA-256 of `normalize_claim`. Embeddings are unit vectors stored as JSON arrays. Cosine is a dot product in Python, top 5, minimum 0.20. A VSS index can replace that function later without changing callers, as long as `Ledger.nearest` keeps its signature.
+`claim_hash` is SHA-256 of `normalize_claim`. Embeddings are unit vectors stored as JSON arrays. Cosine is a dot product in Python, top 5, minimum from the embedder (`EmbeddingProvider.min_cosine`: 0.20 hashing, 0.50 Perplexity, 0.45 local, or `EMBEDDING_MIN_COSINE`). A VSS index can replace that function later without changing callers, as long as `Ledger.nearest` keeps its signature.
+
+Embedding spaces. `embedding_space(embedder)` names provider, model, and dimension. The pipeline stores it with each claim (`StoredClaim.embedding_space`) and retrieves with `Ledger.nearest_in_space`, which is `nearest` restricted to rows of the same space and dimension. `nearest` itself is unchanged and unfiltered. Rows with no space (written before this table existed) never match a tagged claim. Claim times are written as naive UTC because DuckDB casts an aware datetime to local time when it stores a `TIMESTAMP`; `StoredClaim.created_at` is read back as UTC.
+
+Cross-session retrieval. `Ledger.set_speaker_key(session, speaker, key)` binds a session speaker to a stable key (stored on the canonical id; an empty key removes it). `Ledger.speaker_key(session, speaker)` resolves aliases. `Ledger.nearest_in_earlier_sessions(key, embedding, space, exclude_session_id=...)` ranks that key's claims from every other session in the same space and returns them with `created_at`. No key or no space returns `[]`. The pipeline does not call it yet: nothing sets a key until speaker naming exists, and a cross-session card needs wire fields for the earlier session and date.
 
 `merge_speaker` rewrites `speaker_claims.speaker_id` and inserts aliases. `resolve_speaker` walks aliases with a cycle guard.
 
@@ -249,8 +268,18 @@ All in `backend/src/live_factcheck/providers/base.py`.
 | `ClaimRewriter` | `rewrite(RewriteRequest) -> str`; `extract(RewriteRequest) -> list[ClaimItem]` (what the pipeline calls; the default wraps `rewrite` as one unquoted claim) | `AnthropicRewriter`, `OpenAIRewriter`, `PerplexityRewriter` (HTTP) override `extract` |
 | `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `PerplexityFactChecker`: Fast search, source ranking (optionally one priority-domain search), then `DeciderEvidenceJudge` or `JevEvidenceJudge` (HTTP) |
 | `Escalator` | `escalate(EscalationRequest) -> FactCheckResult` | `AnthropicEscalator`, `OpenAIEscalator`, `PerplexityEscalator` (HTTP) |
-| `EmbeddingProvider` | `embed(text) -> list[float]` | `HashingEmbedder` (works), `RemoteEmbedder` (skeleton) |
-| `ContradictionJudge` | `judge(ContradictionRequest) -> ContradictionResult` | Replay mock. Live factory returns a judge that never alerts until Track D. |
+| `EmbeddingProvider` | `embed(text) -> list[float]`, plus `dim`, `space`, `min_cosine` | `HashingEmbedder` (default, lexical), `PerplexityEmbedder` (HTTP), `LocalEmbedder` (fastembed, optional extra) |
+| `ContradictionJudge` | `judge(ContradictionRequest) -> ContradictionResult` | Replay mock. `DeciderContradictionJudge` (HTTP) with `CONTRADICTION_PROVIDER=decider`; otherwise a judge that never alerts. |
+
+Embedders (`providers/embeddings.py`, chosen by `EMBEDDING_PROVIDER`):
+
+- `perplexity`: `POST {PERPLEXITY_BASE_URL}/v1/embeddings`, Bearer `PERPLEXITY_API_KEY`, body `{"model", "input", "encoding_format": "base64_int8", "input_type": "query"}` (`input_type` only for `pplx-embed-v2*`; `dimensions` when set). The response's `data[0].embedding` is base64 of signed int8, one byte per dimension; the adapter decodes it, checks the length against the model's dimension, and returns a unit vector. Every claim uses `input_type: "query"` because each claim is both stored and searched. Timeout 4 s.
+- `local`: `fastembed.TextEmbedding(model_name=EMBEDDING_MODEL or paraphrase-multilingual-MiniLM-L12-v2, cache_dir=EMBEDDING_CACHE_DIR)`, loaded on first use, run with `asyncio.to_thread`. `pip install -e ".[local]"`. Missing package, failed download, or failed inference is `ProviderUnavailable`.
+- anything else: `HashingEmbedder`.
+
+Contradiction judge (`providers/contradiction.py`): `POST {PERPLEXITY_BASE_URL}/v1/decisions` with exactly `model` (`CONTRADICTION_MODEL`, else `DECIDER_MODEL`), `state`, `questions`. `state` lists the earlier claim, then the new one, each as a verbatim quote and the normalized standalone claim, and the earlier claim's date when `ContradictionRequest.prior_said_on` is set. `questions` is one Noul, `contradiction`, in Rioplatense Spanish, whose instructions exclude changes across periods or dates, refinements, different quantities, and quoted third parties. `contradicts` is `noul >= 0.7`; `confidence` is the Noul probability. A missing or non-numeric answer is `ProviderUnavailable`. Timeout 6 s.
+
+The pipeline embeds the standalone claim (not the accent-stripped ledger key) after the fact card, inside the claim's slow job. An embedder `ProviderUnavailable` or `ProviderNotConfigured` degrades the `embedding` lane once and skips storing the claim; any other exception still propagates as a bug.
 
 `ProviderNotConfigured`, `ProviderUnavailable`, and `NotImplementedError` are caught per lane. Live adapters raise `ProviderUnavailable` for timeouts, HTTP errors, and unparseable payloads, never a raw transport exception. The first failure in a lane becomes an `error` frame (`provider_not_configured`, `provider_unavailable`, or `provider_not_implemented`). The transcript delta for that turn is already sent. A missing contradiction judge does not drop the socket.
 

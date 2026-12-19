@@ -42,7 +42,7 @@ from live_factcheck.providers.base import (
     TriageProvider,
     TriageRequest,
 )
-from live_factcheck.providers.embeddings import HashingEmbedder
+from live_factcheck.providers.embeddings import HashingEmbedder, embedding_space
 from live_factcheck.providers.mock import (
     MockContradictionJudge,
     MockEscalator,
@@ -50,7 +50,7 @@ from live_factcheck.providers.mock import (
     MockRewriter,
     MockTriageProvider,
 )
-from live_factcheck.taxonomy import RETRIEVAL_MIN_COSINE, RETRIEVAL_TOP_K
+from live_factcheck.taxonomy import RETRIEVAL_TOP_K
 
 logger = logging.getLogger(__name__)
 
@@ -510,7 +510,15 @@ class Pipeline:
                     )
                 )
 
-            embedding = await services.embedder.embed(normalized)
+            try:
+                # The standalone sentence, not the ledger key: `normalize_claim` drops accents
+                # and ñ, which a semantic model reads. The hashing embedder normalizes it itself.
+                embedding = await services.embedder.embed(standalone)
+            except _KNOWN_LANE_ERRORS as exc:
+                # A vendor failure: the fact card is already out, and without a vector the
+                # claim cannot be compared, so it is not stored. An adapter bug still propagates.
+                self._degrade(session_id, "embedding", exc, out)
+                return
             # No await from here to `nearest`: the claim is stored and its neighbors are read
             # in one step. Of two claims that finish together, the second to store sees the
             # first, so the pair is searched at least once. `add_claim` resolves speaker
@@ -528,6 +536,7 @@ class Pipeline:
                 end_ms=utterance.end_ms,
                 utterance_id=utterance.utterance_id,
                 embedding=embedding,
+                embedding_space=embedding_space(services.embedder),
             )
             self.ledger.add_claim(claim)
             stored = self.ledger.get_claim(claim.claim_id)
@@ -642,13 +651,15 @@ class Pipeline:
         speaker_label: Callable[[], str],
     ) -> None:
         try:
-            neighbors = self.ledger.nearest(
+            # Only vectors from the claim's own embedding space are ranked against it.
+            neighbors = self.ledger.nearest_in_space(
                 session_id,
                 claim.speaker_id,
                 claim.embedding,
+                claim.embedding_space,
                 exclude_claim_id=claim.claim_id,
                 limit=RETRIEVAL_TOP_K,
-                min_cosine=RETRIEVAL_MIN_COSINE,
+                min_cosine=services.embedder.min_cosine,
             )
         except _LANE_ERRORS as exc:
             self._degrade(session_id, "embedding", exc, out)

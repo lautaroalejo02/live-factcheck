@@ -17,6 +17,11 @@ dependencies = [
 dev = [
   "pytest>=8.3.0",
 ]
+# EMBEDDING_PROVIDER=local: multilingual sentence model on the CPU (ONNX). Never
+# imported unless selected. The model downloads on first use (~220 MB).
+local = [
+  "fastembed>=0.10.0",
+]
 
 [build-system]
 requires = ["setuptools>=68"]

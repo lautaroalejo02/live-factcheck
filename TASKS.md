@@ -97,6 +97,8 @@ Acceptance:
 - Default tests still use the hashing embedder and still find the inflation pair in `sample_debate.json`.
 
 This track is P1. Do not block the fact-check demo on it.
+
+Status: landed. `EMBEDDING_PROVIDER=perplexity` (`PerplexityEmbedder`) and `local` (`LocalEmbedder`, optional extra) replace the `RemoteEmbedder` skeleton; `CONTRADICTION_PROVIDER=decider` selects `DeciderContradictionJudge`. Tests: `tests/test_contradictions.py`.
 - The new judge is a Noul: "does the new claim contradict the earlier claim?" with both verbatim quotes in `state`.
 - Below-threshold and non-contradictions emit nothing.
 - Speaker merge recheck still works (`test_sample_replay_over_websocket`).

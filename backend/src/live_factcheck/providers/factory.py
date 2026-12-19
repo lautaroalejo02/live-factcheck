@@ -27,7 +27,14 @@ from live_factcheck.providers.base import (
     TriageProvider,
 )
 from live_factcheck.providers.decider import DeciderEvidenceJudge, DeciderTriageProvider
-from live_factcheck.providers.embeddings import HashingEmbedder, RemoteEmbedder
+from live_factcheck.providers.contradiction import DeciderContradictionJudge
+from live_factcheck.providers.embeddings import (
+    LOCAL_MIN_COSINE,
+    PERPLEXITY_MIN_COSINE,
+    HashingEmbedder,
+    LocalEmbedder,
+    PerplexityEmbedder,
+)
 from live_factcheck.providers.jev import EvidenceJudge, JevEvidenceJudge, JevTriageProvider
 from live_factcheck.providers.perplexity_chat import PerplexityEscalator, PerplexityRewriter, perplexity_chat_url
 from live_factcheck.providers.perplexity_search import (
@@ -159,19 +166,49 @@ def build_live_lanes(settings: Settings) -> LiveLanes:
     factchecker = PerplexityFactChecker(settings)
     rewriter, escalator = _chat_lanes(settings)
 
-    if settings.embedding_provider == "remote":
-        embedder: EmbeddingProvider = RemoteEmbedder(settings.embedding_api_key, settings.embedding_model)
-    else:
-        embedder = HashingEmbedder()
-
     return LiveLanes(
         triage=triage,
         rewriter=rewriter,
         factchecker=factchecker,
         escalator=escalator,
-        embedder=embedder,
-        judge=UnconfiguredContradictionJudge(),
+        embedder=embedder_for(settings),
+        judge=contradiction_judge_for(settings),
     )
+
+
+def embedder_for(settings: Settings) -> EmbeddingProvider:
+    """EMBEDDING_PROVIDER: perplexity, local, or the hashing baseline for anything else."""
+
+    floor = settings.embedding_min_cosine
+    if settings.embedding_provider == "perplexity":
+        return PerplexityEmbedder(
+            settings.perplexity_api_key,
+            settings.embedding_model,
+            base_url=settings.perplexity_base_url,
+            min_cosine=PERPLEXITY_MIN_COSINE if floor is None else floor,
+        )
+    if settings.embedding_provider == "local":
+        return LocalEmbedder(
+            settings.embedding_model,
+            cache_dir=settings.embedding_cache_dir,
+            min_cosine=LOCAL_MIN_COSINE if floor is None else floor,
+        )
+    embedder = HashingEmbedder()
+    if floor is not None:
+        embedder.min_cosine = floor
+    return embedder
+
+
+def contradiction_judge_for(settings: Settings) -> ContradictionJudge:
+    """CONTRADICTION_PROVIDER=decider asks Decider. Anything else never alerts."""
+
+    if settings.contradiction_provider == "decider":
+        return DeciderContradictionJudge(
+            settings.perplexity_api_key,
+            settings.contradiction_model.strip() or settings.decider_model,
+            base_url=settings.perplexity_base_url,
+        )
+    return UnconfiguredContradictionJudge()
 
 
 def _chat_lanes(settings: Settings) -> tuple[ClaimRewriter, Escalator]:
