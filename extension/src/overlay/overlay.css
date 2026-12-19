@@ -621,8 +621,9 @@
   font-size: 16px;
 }
 
+/* One text line of air, as in the mock (a <br> between the hint and the zero message). */
 .empty p + p {
-  margin-top: 12px;
+  margin-top: 18px;
 }
 
 /* Transcript strip: the latest turn on one line, a drawer for the rest. */
