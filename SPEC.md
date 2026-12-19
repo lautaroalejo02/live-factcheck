@@ -54,7 +54,7 @@ Replay is the same loop from step 4, with no PCM.
 | ASR | ElevenLabs Scribe v3 Live, `diarize=true`, `language_code=es` | Streaming diarization. Spanish is the default session language. Other language codes stay available; emptying `ELEVENLABS_LANGUAGE` omits the pin. If Argentine Spanish diarization is weak on a given broadcast, Speechmatics streaming Spanish is an optional fallback behind the same ASR interface. It is not a weekend track. |
 | Triage | Jev 1.16 (`jev-1.16.0`), primary | One non-generative call with Choice and Noul questions. |
 | Triage alternate | Perplexity Decider v1.3 | Same questions, plus `locate` for a verbatim span. |
-| Search | Perplexity Fast | Sub-second documents. An evidence judge then labels them: Decider when triage is Decider or no TypeSafe key is set, Jev otherwise. |
+| Search | Perplexity Fast | Sub-second documents, re-ranked official-first. An evidence judge then labels them: Decider when triage is Decider or no TypeSafe key is set, Jev otherwise. |
 | Rewrite | Anthropic, OpenAI, or Perplexity (Orchestrator API), small fast model, id set by the operator | Standalone claim from the 60 second window, in the speaker's Spanish. |
 | Escalation | Anthropic, OpenAI, or Perplexity (Orchestrator API), reasoning-tier model, id set by the operator | Reviews the fast verdict before a card is shown in the cases below. `CHAT_PROVIDER` picks the vendor. |
 | Default embedder | Hashing trick, 64 dimensions | Offline tests and a working ledger. Not semantic. |
@@ -87,11 +87,24 @@ Clarity comes from SemEval-2026 Task 6 (CLARITY). Official names are Clear Reply
 
 1. Extract the turn's checkable claims, one per fact, using the window. A political turn often packs several ("la inflación bajó al 2%, la pobreza cayó 10 puntos y creamos 200 mil empleos"); each becomes its own job and its own card. This is the rewrite call itself, not an extra one: the rewriter returns `{"claims":[{"quote","standalone_claim"}]}`, at most `MAX_CLAIMS_PER_TURN` (4) items, skipping opinions, promises, and value judgments. Each `quote` must pass the verbatim guard against the turn, or the item is dropped. Items whose rewrite normalizes to one already kept for the turn are dropped. If nothing survives (plain-text reply, invalid JSON, every quote paraphrased, an empty list), the turn falls back to one claim: the first rewrite, or the spoken text, quoted by the triage span when it is verbatim and by the whole turn otherwise. If rewrite is not configured, the spoken text is the claim. Steps 2 to 7 run once per claim, at the same time in live mode.
 2. Normalize (lowercase, strip punctuation, collapse whitespace) and look up the SHA-256 in `claim_cache`.
-3. On a miss, call the fact checker. Perplexity Fast returns documents, then a Decider or Jev Choice over the snippets (`supported`, `refuted`, `misleading`, `uncertain`).
+3. On a miss, call the fact checker. Perplexity Fast returns documents, the results are ranked by source tier, then a Decider or Jev Choice over the snippets (`supported`, `refuted`, `misleading`, `uncertain`). See "Source priority" below.
 4. Escalate before display when any of these hold: the claim is numerical or temporal; the fast verdict is `supported`; the fast verdict is `uncertain`; confidence is below 0.6.
 5. If escalation is unavailable, drop a fast `supported` verdict. Do not show it and do not cache it. A fast `refuted` or `misleading` verdict may still show, and it is cached, with `escalated` left false.
 6. Show a card when confidence is at least `FACTCHECK_MIN_CONFIDENCE` (0.40). The quote is the spoken words, or a span that passes the verbatim guard. `standalone_claim` is the rewritten sentence, shown apart from the quote. `latency_ms` is how long the fact-check lane took (rewrite, search, escalation), not ASR. The side panel badges it. Fact-check is the default lane. Rhetoric and contradictions are secondary tabs.
 7. Store the normalized claim, the verbatim quote, and an embedding on the speaker ledger. Each claim of a turn is its own row (`session:utterance`, then `session:utterance#2`, `#3`).
+
+### Source priority
+
+Argentine claims are mostly about numbers that an agency publishes (inflation, poverty, reserves, laws). A news article quoting INDEC is weaker evidence than INDEC, and a blog is weaker still. The fact lane therefore ranks what search returns and tells the judge which snippets are official:
+
+1. One Fast Search, as before, with no domain filter. Results from the curated domains are ranked first, in this order: `official` (INDEC, BCRA, argentina.gob.ar and its ministries, Boletín Oficial, datos.gob.ar, Congress, courts), `international` (World Bank, IMF, CEPAL, OECD, UN agencies), `fact_checker` (Chequeado, AFP Factual, LatamChequea), reference media, and every other domain last. Inside a tier the vendor's order is kept. Duplicate URLs and blocked domains are dropped. The card's `sources` and the judge's snippets use this order.
+2. The judge's input marks snippets from the first three tiers in Spanish (`FUENTE OFICIAL`, `ORGANISMO INTERNACIONAL`, `VERIFICADOR`) and begins with one note: when sources disagree, the official one prevails over media, blogs and fact-checkers, newer over older. The Decider request is still exactly `model`, `state`, `questions`. The escalator reads the same text.
+3. If none of the results is `official`, `international`, `fact_checker` or a custom `priority` entry (reference media does not count), the lane runs ONE more search restricted to those domains with Perplexity's `search_domain_filter`. It is capped at `SOURCE_PRIORITY_SECOND_SEARCH_TIMEOUT_S` (1 second). If it is slow, fails, or finds nothing, the first results are used; a slow second search adds at most about a second. Its results are merged with the first, ranked, and cut to `PERPLEXITY_SEARCH_MAX_RESULTS`. `SOURCE_PRIORITY_SECOND_SEARCH=false` turns it off.
+4. `SOURCE_PRIORITY_DOMAINS` replaces the curated list and `SOURCE_BLOCKED_DOMAINS` adds a blocklist. Blocked wins over priority. The blocklist is empty by default.
+
+Matching is on the host: a host matches a domain when it equals it or is a subdomain of it. `www.indec.gob.ar` is official; `notindec.gob.ar.example.com` and `indec.gob.ar@evil.test` are not.
+
+Limits. This ranks by where a page lives, not by whether it answers the claim: an official page that is off-topic outranks an on-topic article. It cannot see a path (`argentina.gob.ar` is all one tier, including its press pages). The judge is told to prefer official sources, which is a nudge, not a guarantee; escalation still runs before `supported` is shown. The curated list is a judgment call about institutions, not an audit, and the reference-media tier lists outlets across editorial lines on purpose.
 
 A repeated normalized claim does not call search again. A card is still emitted for the new timestamp, using the cached verdict.
 
@@ -140,6 +153,8 @@ Order of magnitude, not a quote.
 | Joke, irony, hypothetical, or quoted speech. | Noise gate. The sample joke includes a high-confidence fallacy label and still produces no card. |
 | Ambivalent clarity is a low-agreement class. | Higher threshold. Prefer `non_reply` for the demo. |
 | Repeated claims burn search credits. | Normalized cache. |
+| The first search returns only blogs and news. | Rank by source tier, tag official snippets for the judge, and run one capped search on the priority domains when no authoritative result came back. |
+| A slow or failing priority search. | One-second cap. The first results stand and the lane does not fail. |
 | Alert spam. | One fallacy, confidence floors, questions are not claims. |
 | The ASR mishears a number. | The card quotes the transcript the model saw, so the viewer can reject the card. |
 | A wrong verdict is cached. | Cache the post-escalation verdict. Do not cache an unreviewed `supported`. Delete the DuckDB file to reset. Include the model id in the cache key when more than one judge is live (not in the scaffold schema yet). |
@@ -182,6 +197,7 @@ Exa Decisions can attach a typed verdict to a search, but it is not a provider o
 - Jev false-verification rate: arXiv:2610.20634
 - Numerical evidence versus source role: arXiv:2610.08675
 - Perplexity Fast Search: https://docs.perplexity.ai/docs/search/fast-search
+- Perplexity Search domain filter (`search_domain_filter`): https://docs.perplexity.ai/docs/search/filters/domain-filter.md
 - NEEDLE latency and price table, 18 Dec 2026: https://keenableai.github.io/needle/results/
 - Decider v1.3 and locate: https://www.perplexity.ai/hub/blog/perplexity-decider and https://huggingface.co/perplexity-ai/pplx-decider-v1.3
 - SemEval-2026 Task 6 CLARITY: the task overview paper on ACL Anthology, 2026.semeval-1.449

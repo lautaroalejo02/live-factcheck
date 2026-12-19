@@ -247,7 +247,7 @@ All in `backend/src/live_factcheck/providers/base.py`.
 | --- | --- | --- |
 | `TriageProvider` | `triage(TriageRequest) -> TriageDecision` | `DeciderTriageProvider`, `JevTriageProvider` (both HTTP) |
 | `ClaimRewriter` | `rewrite(RewriteRequest) -> str`; `extract(RewriteRequest) -> list[ClaimItem]` (what the pipeline calls; the default wraps `rewrite` as one unquoted claim) | `AnthropicRewriter`, `OpenAIRewriter`, `PerplexityRewriter` (HTTP) override `extract` |
-| `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `PerplexityFactChecker`: Fast search, then `DeciderEvidenceJudge` or `JevEvidenceJudge` (HTTP) |
+| `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `PerplexityFactChecker`: Fast search, source ranking (optionally one priority-domain search), then `DeciderEvidenceJudge` or `JevEvidenceJudge` (HTTP) |
 | `Escalator` | `escalate(EscalationRequest) -> FactCheckResult` | `AnthropicEscalator`, `OpenAIEscalator`, `PerplexityEscalator` (HTTP) |
 | `EmbeddingProvider` | `embed(text) -> list[float]` | `HashingEmbedder` (works), `RemoteEmbedder` (skeleton) |
 | `ContradictionJudge` | `judge(ContradictionRequest) -> ContradictionResult` | Replay mock. Live factory returns a judge that never alerts until Track D. |
@@ -299,6 +299,15 @@ Decider is `POST {PERPLEXITY_BASE_URL}/v1/decisions` (default `https://api.perpl
 Evidence verdicts use a Choice named `verdict` with `supported`, `refuted`, `misleading`, `uncertain`, over `Claim:` plus the rendered Fast Search snippets. `DeciderEvidenceJudge` and `JevEvidenceJudge` send the same question to their own endpoints.
 
 Perplexity Fast is `POST {PERPLEXITY_BASE_URL}/search` with `{"query", "search_type": "fast", "max_results", "country", "max_tokens_per_page": 512}` (docs: https://docs.perplexity.ai/api-reference/search-post). Results carry `title`, `url`, `snippet`, `date`, `last_updated`. `PerplexityFactChecker` returns the judge's verdict with the search `sources`, and also the rendered snippets in `FactCheckResult.evidence`. That field is internal: it is not on the wire and not cached. The escalator sees those snippets.
+
+Source priority (`providers/source_priority.py`, `PerplexityFactChecker.check`). The search body gains one optional field, `search_domain_filter` (array of strings, at most 200 entries; a bare entry is an allowlist, a `-` prefix excludes; a root domain matches its subdomains; docs: https://docs.perplexity.ai/docs/search/filters/domain-filter.md). The default request is unchanged. `check` runs:
+
+1. First search. The body carries `search_domain_filter: ["-blocked.example", …]` only when `SOURCE_BLOCKED_DOMAINS` is set.
+2. If no result is from an authoritative tier (`official`, `international`, `fact_checker`, `priority`; `media` does not count) and `SOURCE_PRIORITY_SECOND_SEARCH` is on, a second search with the same query and `search_domain_filter` set to the authoritative domains (best tier first, blocked removed). `asyncio.wait_for` and the HTTP timeout both use `SOURCE_PRIORITY_SECOND_SEARCH_TIMEOUT_S` (default 1.0). `ProviderUnavailable` and timeouts are swallowed and the first results are used.
+3. `SourcePolicy.rank_results` drops blocked hosts and duplicate URLs, orders by tier (`official`, `international`, `fact_checker`, `priority`, `media`, unlisted; the vendor order inside a tier), and cuts to the search's `max_results`.
+4. `parse_search_results` builds `sources` from the ranked list. `render_snippets(payload, policy)` renders the same list, prefixes snippets from the first three tiers with `FUENTE OFICIAL`, `ORGANISMO INTERNACIONAL` or `VERIFICADOR`, and starts with `SOURCE_PRIORITY_NOTE` (in `providers/prompts.py`) when any snippet is tagged. The Decider and Jev requests keep their shape; the tags travel inside `state`.
+
+Host matching uses `urlsplit(...).hostname`, lowercased, without port, userinfo or trailing dot. A host matches a domain when it is equal or ends with `.` plus the domain, so `www.indec.gob.ar` matches `indec.gob.ar` and `notindec.gob.ar.example.com`, `evilindec.gob.ar` and `indec.gob.ar@evil.test` do not. The longest listed domain wins; a blocked domain beats a priority one. `SOURCE_PRIORITY_DOMAINS` accepts `domain` or `domain:tier`. No wire field carries the tier: the protocol is unchanged.
 
 Rewrite and escalation go to Anthropic, OpenAI, or Perplexity (`CHAT_PROVIDER`). Prompts in `providers/prompts.py` keep Argentine voseo and ask for Spanish explanations. The default Scribe URL includes `language_code=es`.
 

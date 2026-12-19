@@ -54,3 +54,19 @@ TRIAGE_LANGUAGE_LINE = (
     + RIO_PLATENSE_NOTE
     + " Judge the turn in the language it was spoken. Do not treat voseo or an Argentine idiom as noise."
 )
+
+# Fact-check evidence. Search snippets from curated sources carry one of these
+# tags in the evidence judge's input, and the note explains how to weigh them.
+# Untagged snippets come from every other site.
+SOURCE_TIER_TAGS = {
+    "official": "FUENTE OFICIAL",
+    "international": "ORGANISMO INTERNACIONAL",
+    "fact_checker": "VERIFICADOR",
+}
+
+SOURCE_PRIORITY_NOTE = (
+    "Nota sobre las fuentes: FUENTE OFICIAL es un organismo del Estado argentino o una estadística oficial "
+    "(INDEC, BCRA, Boletín Oficial, Congreso). Si las fuentes discrepan, prevalece la oficial sobre medios, "
+    "blogs y verificadores, y después los organismos internacionales. Compará las fechas: un dato oficial "
+    "más reciente le gana a uno viejo. Un medio que cita mal un dato oficial no lo desmiente."
+)
