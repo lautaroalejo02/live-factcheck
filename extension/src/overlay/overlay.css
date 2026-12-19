@@ -1,0 +1,96 @@
+/* Floating shell. Loaded into the shadow root after the panel sheet. Placeholder
+   layout until the final visual design lands; tokens come from the panel sheet. */
+.lfc-root {
+  font: var(--body) / 1.45 var(--sans);
+  color: var(--ink);
+}
+
+.lfc-card {
+  width: min(380px, calc(100vw - 24px));
+  height: min(680px, calc(100vh - 24px));
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px light-dark(#10172b33, #000a);
+  overflow: hidden;
+}
+
+.lfc-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--a);
+  padding: var(--a) var(--a) var(--a) var(--b);
+  background: var(--canvas);
+  border-bottom: 1px solid var(--line);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  flex: none;
+}
+
+.lfc-bar:active {
+  cursor: grabbing;
+}
+
+.lfc-grip {
+  display: flex;
+  color: var(--quiet);
+  margin-right: auto;
+}
+
+.lfc-icon {
+  min-height: 28px;
+  width: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.lfc-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The panel fills the card instead of the window. */
+.lfc-body .panel {
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+}
+
+.lfc-pill {
+  display: flex;
+  align-items: center;
+  gap: var(--a);
+  padding: var(--a);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: 0 6px 20px light-dark(#10172b33, #000a);
+}
+
+.lfc-pill-main {
+  border-radius: 999px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.lfc-pill[data-active="true"] .lfc-pill-main {
+  color: var(--blue);
+}
+
+.lfc-pill .lfc-icon {
+  border-radius: 999px;
+}
+
+.lfc-dead {
+  max-width: 320px;
+  padding: var(--b) var(--c);
+  border-radius: var(--round);
+  color: var(--text);
+}
