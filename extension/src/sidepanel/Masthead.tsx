@@ -1,10 +1,9 @@
 import type { ConnectionState } from "../session";
+import { isActiveSession } from "../bridge/controllerState";
 import { COPY, sessionLabel } from "./copy";
 import { ChevronIcon, MarkIcon, StopIcon, WaveIcon } from "./icons";
 
-export function isActiveSession(state: string): boolean {
-  return state === "listening" || state === "replaying";
-}
+export { isActiveSession } from "../bridge/controllerState";
 
 export function Masthead({
   connection,
@@ -19,6 +18,8 @@ export function Masthead({
   onCapture,
   onReplay,
   onStop,
+  captureElsewhere = false,
+  onMoveCapture,
 }: {
   connection: ConnectionState;
   sessionState: string;
@@ -32,6 +33,9 @@ export function Masthead({
   onCapture: () => void;
   onReplay: () => void;
   onStop: () => void;
+  /** A live session captures another tab than the one this view sits on. */
+  captureElsewhere?: boolean;
+  onMoveCapture?: () => void;
 }) {
   const active = isActiveSession(sessionState);
   const canStart = connection === "open";
@@ -89,6 +93,14 @@ export function Masthead({
         <p className="banner" role="alert">
           {alert}
         </p>
+      ) : null}
+      {active && captureElsewhere && onMoveCapture ? (
+        <div className="actions elsewhere">
+          <p className="detail">{COPY.captureElsewhere}</p>
+          <button type="button" className="primary" onClick={onMoveCapture}>
+            {COPY.moveCapture}
+          </button>
+        </div>
       ) : null}
       {active ? null : (
         <div className="actions">

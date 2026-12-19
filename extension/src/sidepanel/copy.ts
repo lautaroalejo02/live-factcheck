@@ -27,6 +27,16 @@ export const COPY = {
     "Chrome necesita que actives la extensión en la pestaña del video. Con el video en pantalla, hacé clic en el ícono de la extensión y después tocá Capturar pestaña. Las páginas chrome:// no se pueden capturar.",
   idleDetail: "Conectá el backend local y reproducí el ejemplo, o capturá la pestaña.",
   connectedDetail: "Reproducí el ejemplo o capturá la pestaña del video.",
+  captureElsewhere: "Se está capturando otra pestaña.",
+  moveCapture: "Capturar esta pestaña",
+  overlay: {
+    region: "Fact-check en vivo",
+    drag: "Mover",
+    collapse: "Minimizar",
+    expand: "Abrir el panel",
+    close: "Cerrar",
+    reload: "La extensión se actualizó. Volvé a hacer clic en el ícono.",
+  },
   lanes: [
     { id: "fact_check" as const, title: "Fact-check" },
     { id: "rhetoric" as const, title: "Retórica" },

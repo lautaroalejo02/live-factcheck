@@ -10,7 +10,7 @@ This repo is a weekend prototype skeleton. The contracts and the offline path al
 | `ARCHITECTURE.md` | Wire protocol, schema, provider interfaces |
 | `TASKS.md` | Parallel tracks, owned files, acceptance commands |
 | `backend/` | FastAPI + WebSocket + DuckDB. Package `live_factcheck` |
-| `extension/` | Manifest V3 side panel. Load the unpacked build from `extension/dist` |
+| `extension/` | Manifest V3 floating overlay over an offscreen engine, side panel as fallback. Load the unpacked build from `extension/dist` |
 | `.env.example` | Every setting the backend reads. Secrets stay empty in git |
 
 `backend/src/live_factcheck/protocol.py` and `extension/src/protocol.ts` are the same JSON contract. Change them in the same commit, and update `ARCHITECTURE.md` in that commit. Do not sneak a field in on one side.
@@ -33,7 +33,7 @@ npx tsc --noEmit
 npm run build
 ```
 
-Load `extension/dist` as an unpacked extension. The side panel's **Replay sample** button drives the offline demo. Backend health: `curl -s http://127.0.0.1:8787/health`.
+Load `extension/dist` as an unpacked extension. Clicking the toolbar icon on a video tab shows the floating widget (a second click hides it); on `chrome://` pages, the Web Store, and PDFs it opens the side panel instead. The widget's **Reproducir ejemplo** button drives the offline demo. Backend health: `curl -s http://127.0.0.1:8787/health`.
 
 `make test` and `make build` from the repo root run those checks.
 
@@ -62,7 +62,7 @@ Live audio is accepted only after `session.start` with `mode: "live"`. Without `
 - Irony, jokes, hypotheticals, and quotations are a noise gate. They do not become alerts.
 - Clarity labels are `clear`, `ambiguous`, `non_reply`. Alert on `non_reply` at `RHETORIC_MIN_CONFIDENCE` (0.75). Alert on `ambiguous` only at `AMBIGUOUS_MIN_CONFIDENCE` (0.85).
 - One primary fallacy per turn, from the closed list in `taxonomy.py`.
-- Speaker merges rewrite ids in the buffer, the ledger, and the side panel. Contradiction search uses the canonical id.
+- Speaker merges rewrite ids in the buffer, the ledger, and the extension state (lines and cards). Contradiction search uses the canonical id.
 - The hashing embedder is lexical. It is not a semantic model. Do not describe its neighbors as semantic until Track D lands a real embedder.
 - The claim cache is global in the local DuckDB file. Delete `backend/data/ledger.duckdb` to drop poisoned verdicts. Do not cache a `supported` verdict that never made it through escalation.
 
@@ -74,7 +74,14 @@ Read keys from the environment. The names are in `.env.example`. Do not print th
 
 Pytest is the backend contract. If you change a provider's request builder or parser, extend `backend/tests/test_providers.py` or add a test next to your track. Do not mark tests skipped to go green. Do not call live vendor APIs from pytest.
 
-The extension gate is `npx tsc --noEmit` and `npm run build`. Both must be clean.
+The extension gate is `npx tsc --noEmit` and `npm run build`. Both must be clean. `dist/` must hold `manifest.json`, `background.js`, `sidepanel.html`, `offscreen.html`, `overlay.js`, and `pcm-worklet.js`.
+
+## Extension rules
+
+- The offscreen document owns the WebSocket, the capture, and the state. The overlay content script never opens a network connection; it talks only over `chrome.runtime` ports. Message types live in `extension/src/bridge/messages.ts`.
+- No `<all_urls>`, no static content script, no web-accessible resources. The overlay is injected on an action click through `activeTab` + `scripting`.
+- Overlay CSS goes into its shadow root only. `overlay.js` must stay a single classic script.
+- Presentational components (`src/sidepanel/PanelView.tsx` and children, `src/overlay/FloatingShell.tsx`) take state and callbacks only. Plumbing stays in `src/bridge/`, `src/offscreen/`, and `src/background/`.
 
 ## Shared files
 

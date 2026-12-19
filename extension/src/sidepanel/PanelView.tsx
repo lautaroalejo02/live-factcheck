@@ -10,7 +10,7 @@ import { voiceIndexes } from "./speakers";
 import type { PanelState } from "./state";
 import { Transcript } from "./Transcript";
 
-/** The whole panel as a function of state. `App` owns the socket and the capture. */
+/** The whole panel as a function of state. The offscreen engine owns the socket and the capture. */
 export function PanelView({
   panel,
   connection,
@@ -24,6 +24,8 @@ export function PanelView({
   onCapture,
   onReplay,
   onStop,
+  captureElsewhere,
+  onMoveCapture,
 }: {
   panel: PanelState;
   connection: ConnectionState;
@@ -37,6 +39,8 @@ export function PanelView({
   onCapture: () => void;
   onReplay: () => void;
   onStop: () => void;
+  captureElsewhere?: boolean;
+  onMoveCapture?: () => void;
 }) {
   const voices = useMemo(() => voiceIndexes(panel.lines, panel.alerts), [panel.lines, panel.alerts]);
   // The server's status detail is English protocol text ("connected", "replay complete").
@@ -67,6 +71,8 @@ export function PanelView({
         onCapture={onCapture}
         onReplay={onReplay}
         onStop={onStop}
+        captureElsewhere={captureElsewhere}
+        onMoveCapture={onMoveCapture}
       />
       <AlertList alerts={panel.alerts} lane={lane} onLane={onLane} voices={voices} />
       <Transcript lines={panel.lines} voices={voices} />

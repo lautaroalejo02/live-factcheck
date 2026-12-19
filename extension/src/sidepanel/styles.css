@@ -277,6 +277,14 @@ input {
   gap: var(--b);
 }
 
+.elsewhere {
+  grid-template-columns: 1fr;
+}
+
+.elsewhere .detail {
+  margin: 0;
+}
+
 .primary:enabled {
   background: var(--blue);
   color: var(--paper);

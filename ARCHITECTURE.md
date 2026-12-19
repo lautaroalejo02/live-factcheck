@@ -10,7 +10,9 @@ flowchart LR
     Tab[Video tab]
     Worklet[AudioWorklet 16 kHz PCM]
     Dest[AudioContext.destination]
-    Panel[Side panel]
+    Engine[Offscreen engine]
+    SW[Service worker relay]
+    Panel[Floating overlay / side panel]
   end
   subgraph backend [Local FastAPI]
     WS["/ws/session"]
@@ -23,30 +25,36 @@ flowchart LR
   end
   Tab --> Worklet
   Tab --> Dest
-  Worklet --> WS
-  Panel --> WS
+  Worklet --> Engine
+  Engine --> WS
   WS --> ASR
   ASR --> Buf
-  Buf --> Panel
+  Buf --> Engine
   Buf --> Triage
   Triage --> Rhet
   Triage --> Fact
   Fact --> Led
   Led --> Fact
-  Rhet --> Panel
-  Fact --> Panel
+  Rhet --> Engine
+  Fact --> Engine
+  Engine --> SW
+  SW --> Panel
+  Panel -- commands --> SW
+  SW -- commands --> Engine
 ```
 
 Replay skips the worklet. `replay.start` loads a fixture and feeds the same buffer, triage, fact, and ledger code.
 
-Speaker merges are applied in the buffer and in DuckDB, then a `speakers.merged` message tells the panel to rewrite ids it already rendered. The server does not resend old transcript deltas.
+Speaker merges are applied in the buffer and in DuckDB, then a `speakers.merged` message tells the extension to rewrite ids it already rendered. The server does not resend old transcript deltas.
 
 ## Processes
 
 | Process | Role |
 | --- | --- |
-| Extension service worker | Opens the side panel from `action.onClicked` (that click is what grants `activeTab` on the video tab), and `tabCapture.getMediaStreamId` for the active tab |
-| Side panel | WebSocket, transcript, alert lanes, `getUserMedia` + worklet |
+| Extension service worker | On `action.onClicked` (the click that grants `activeTab`), injects or toggles the overlay with `chrome.scripting.executeScript`, or opens the side panel where injection is impossible. Creates the offscreen document, calls `tabCapture.getMediaStreamId({targetTabId})`, and relays state and commands between the views and the engine. Holds no session state |
+| Offscreen document (`offscreen.html`, reason `USER_MEDIA`) | The engine and single source of truth: `SessionClient` WebSocket, `getUserMedia` + worklet, the reducer state (`applyEvent`) |
+| Overlay content script (`overlay.js`) | Floating widget in a closed shadow root on the video page. Renders the replica, sends commands. Opens no network connection |
+| Side panel | Fallback view over the same engine state, for pages that take no injection |
 | `uvicorn live_factcheck.main:app` | HTTP `/health`, WebSocket `/ws/session`, DuckDB |
 
 One WebSocket is one session and one in-memory buffer. The DuckDB file is process-wide, so the claim cache survives reconnects. Replay refuses to start if the buffer already has turns (`session_busy`).
@@ -304,16 +312,52 @@ Multi-claim extraction. `RewriteRequest.max_claims` carries `MAX_CLAIMS_PER_TURN
 
 A missing key or model id raises `ProviderNotConfigured` and names the variable. The factory falls back to a passthrough rewriter when the rewrite key or model is missing. `parse_escalation_text` accepts a JSON object in the model text and keeps the fast verdict, marked escalated, when the text is not JSON. The escalated result always keeps the fast result's `sources`.
 
-## Extension capture
+## Extension
 
-1. Panel sends `{type: "capture.getStreamId"}` to the service worker.
-2. The worker calls `chrome.tabCapture.getMediaStreamId({targetTabId})`.
-3. The panel calls `getUserMedia` with `chromeMediaSource: "tab"` and that id.
-4. `MediaStreamSource` connects to `AudioContext.destination` and to `AudioWorkletNode` `pcm-capture`.
-5. The worklet (`dist/pcm-worklet.js`) downsamples to 16 kHz mono int16 and transfers the buffer.
-6. The panel base64-encodes it and sends `audio.chunk` after `session.status` says `listening`. Earlier chunks are queued (max 20).
+### Contexts and permissions
 
-The worklet is built as a single IIFE with no imports. `registerProcessor` and `sampleRate` are worklet globals.
+Permissions: `activeTab`, `scripting`, `tabCapture`, `offscreen`, `storage`, `sidePanel`. Host permission: `http://127.0.0.1:8787/*` only. There is no `<all_urls>`, no static content script, and no web-accessible resource. The overlay exists only in tabs where the user clicked the action.
+
+| Built file | Source | Context |
+| --- | --- | --- |
+| `background.js` | `src/background/service-worker.ts` | Module service worker: injection, offscreen lifecycle, stream ids, relay |
+| `offscreen.html`, `offscreen.js` | `src/offscreen/` | Engine: socket, capture, state |
+| `overlay.js` | `src/overlay/` | Content script, one classic IIFE with React bundled (esbuild, see `vite.config.ts`), because `executeScript({files})` cannot run ES modules |
+| `sidepanel.html`, `sidepanel.js` | `src/sidepanel/` | Fallback view, and the presentational components both views share |
+| `pcm-worklet.js` | `src/capture/pcm-worklet.ts` | AudioWorklet, single IIFE with no imports. `registerProcessor` and `sampleRate` are worklet globals |
+
+Presentation and plumbing are split. `src/sidepanel/PanelView.tsx` and its children are pure functions of state. `src/overlay/FloatingShell.tsx` is the floating frame. `src/views/ConnectedPanel.tsx` binds either view to the engine replica. `src/bridge/` holds the typed messages (`messages.ts`), the reducer over engine state (`controllerState.ts`), and the view hook (`useController.ts`).
+
+### Action click
+
+1. `action.onClicked` gets the tab. If its URL cannot take a content script (not http, https, or file; the Web Store; a `.pdf`), the worker opens the side panel right away, inside the user gesture.
+2. Otherwise it runs a probe function in the tab. A live overlay toggles itself and returns `true`. A missing or orphaned one (the extension was reloaded) returns `false`, and the worker injects `overlay.js`. If injection throws, the worker tries the side panel as a fallback, which can fail once the gesture has expired.
+
+### Overlay
+
+A `<live-factcheck-overlay>` host, `position: fixed`, `z-index: 2147483647`, with a closed shadow root. The panel sheet (`styles.css`, with `:root` rewritten to `:host`) and `overlay.css` go into a `<style>` inside the shadow root, never into the page. Key events stop at the shadow root so page shortcuts do not fire while typing. The header drags the box, collapse turns it into a pill (session status and alert count), close hides it. Position and collapsed state are `overlay.position` and `overlay.collapsed` in `chrome.storage.local`. The box is clamped into the viewport on resize and on size change. On `fullscreenchange` the host moves into `document.fullscreenElement` (unless that is a bare `<video>`, which renders no children) and back to `<html>` afterwards. Hiding unmounts React and drops the port; the session keeps running.
+
+### State flow
+
+Ports: views connect with name `lfc-ui`, the offscreen engine with `lfc-engine`. Only the service worker listens.
+
+1. A view connects. The worker answers `{kind: "hello", tabId}` (the overlay's tab, or `null` for the side panel), creates the offscreen document if needed, and sends the engine `{cmd: "attach", to}`.
+2. The engine replies `{kind: "snapshot", seq, state, to}`. The worker routes it to that view only. Attaching while offline also retries the socket.
+3. Every state change in the engine is an `Action` (`event`, `panel.reset`, `panel.error`, `connection`, `url`, `capture`) folded by `applyAction`. The engine batches actions for 100 ms into `{kind: "actions", first, actions}` and the worker broadcasts the batch. Adjacent revisions of the same partial utterance collapse to the newest; `audio.ack` never leaves the engine. A view applies actions with `seq` above its own and asks for a new snapshot on a gap.
+4. Commands go the other way: `capture`, `stop`, `replay`, `url`, `retry`, `snapshot`. The worker turns `capture` into `capture.start` (with a stream id) or `capture.fail`, and forwards the rest.
+
+If the worker is stopped, both kinds of port drop. The engine reconnects at once (which wakes the worker) and broadcasts a snapshot; views reconnect after 400 ms and re-attach.
+
+### Capture
+
+1. A view sends `{cmd: "capture"}`. The worker picks the overlay's own tab, or the active tab for the side panel.
+2. The worker calls `chrome.tabCapture.getMediaStreamId({targetTabId})` with no consumer tab, so the id is usable by the offscreen document. This needs the `activeTab` grant from an action click on that tab.
+3. The engine calls `getUserMedia` with `chromeMediaSource: "tab"` and that id.
+4. `MediaStreamSource` connects to `AudioContext.destination` (the tab stays audible) and to `AudioWorkletNode` `pcm-capture`.
+5. The worklet downsamples to 16 kHz mono int16 and transfers the buffer.
+6. The engine base64-encodes it and sends `audio.chunk` on the same socket after `session.status` says `listening`. Earlier chunks are queued (max 20).
+
+One captured tab at a time. Capturing from another tab during a live session swaps the audio source and keeps the session. A view on a different tab than the captured one offers to move capture there. When the stream ends (the tab closed or capture was lost) or `tabs.onRemoved` fires for the captured tab, the engine releases the stream and sends `session.stop`. A dropped socket ends the session locally and releases the tab. A new session after one already ran always opens a fresh socket.
 
 ## Sample fixture
 
