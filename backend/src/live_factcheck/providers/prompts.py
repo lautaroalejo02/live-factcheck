@@ -30,6 +30,7 @@ EXTRACT_SYSTEM = (
     "de al menos doce caracteres. "
     "standalone_claim es esa afirmación reescrita como una oración autocontenida: resolvé pronombres y elipsis "
     "con la ventana y repetí el sujeto si el hablante lo omitió, en el mismo español del hablante. "
+    "Enunciá el hecho directamente, sin anteponer \"el hablante afirma que\" ni atribuirlo a quien habla. "
     "Devolvé como máximo {max_claims} afirmaciones, las más importantes primero, sin repetir el mismo hecho. "
     'Si el turno no tiene una afirmación factual, devolvé {"claims":[]}.'
 )
