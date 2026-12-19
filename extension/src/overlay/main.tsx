@@ -31,9 +31,17 @@ function runtimeAlive(): boolean {
   }
 }
 
-/** The panel sheet targets `:root`; inside a shadow root that is the host. */
+/**
+ * The panel sheet targets `:root`; inside a shadow root that is the host. The host
+ * itself stays transparent so only the card or pill paints.
+ */
 function shadowCss(): string {
-  return [":host { all: initial; }", panelCss.replaceAll(":root", ":host"), shellCss].join("\n");
+  return [
+    ":host { all: initial; }",
+    panelCss.replaceAll(":root", ":host"),
+    ":host { background: transparent; }",
+    shellCss,
+  ].join("\n");
 }
 
 async function boot(): Promise<void> {

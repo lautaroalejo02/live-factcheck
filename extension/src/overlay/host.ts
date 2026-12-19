@@ -162,24 +162,38 @@ export class OverlayHost {
       x: Math.round(Math.min(Math.max(point.x, MARGIN), maxX)),
       y: Math.round(Math.min(Math.max(point.y, MARGIN), maxY)),
     };
-    this.element.style.setProperty("left", `${this.position.x}px`, "important");
-    this.element.style.setProperty("top", `${this.position.y}px`, "important");
+    const style = this.element.style;
+    style.removeProperty("right");
+    style.setProperty("left", `${this.position.x}px`, "important");
+    style.setProperty("top", `${this.position.y}px`, "important");
   }
 
-  /** Keep the box inside the viewport. With no saved spot it starts top right. */
+  /**
+   * Keep the box inside the viewport. With no saved spot it is anchored top right in
+   * CSS, so it needs no measuring and a later, wider window still starts top right.
+   */
   private clamp(): void {
     if (!this.visible) {
       return;
     }
-    if (this.position) {
-      this.place(this.position);
+    if (!this.position) {
+      const style = this.element.style;
+      style.removeProperty("left");
+      style.setProperty("right", `${MARGIN}px`, "important");
+      style.setProperty("top", `${MARGIN}px`, "important");
       return;
     }
-    const { width } = this.viewport();
+    // Before React renders the box is empty, and clamping an empty box would park it
+    // off screen. Put it at the saved spot now; the resize observer clamps it once sized.
     const box = this.element.getBoundingClientRect();
-    this.place({ x: width - box.width - MARGIN, y: MARGIN });
-    // Do not persist the default: a later, wider window should still start top right.
-    this.position = null;
+    if (box.width === 0 && box.height === 0) {
+      const style = this.element.style;
+      style.removeProperty("right");
+      style.setProperty("left", `${this.position.x}px`, "important");
+      style.setProperty("top", `${this.position.y}px`, "important");
+      return;
+    }
+    this.place(this.position);
   }
 
   private parentFor(): Element {
