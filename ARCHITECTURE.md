@@ -250,7 +250,7 @@ CREATE TABLE speaker_keys (
 );
 ```
 
-`claim_hash` is SHA-256 of `normalize_claim`. Embeddings are unit vectors stored as JSON arrays. Cosine is a dot product in Python, top 5, minimum from the embedder (`EmbeddingProvider.min_cosine`: 0.20 hashing, 0.50 Perplexity, 0.45 local, or `EMBEDDING_MIN_COSINE`). A VSS index can replace that function later without changing callers, as long as `Ledger.nearest` keeps its signature.
+`claim_hash` is SHA-256 of `normalize_claim`. Embeddings are unit vectors stored as JSON arrays. Cosine is a dot product in Python, top 5, minimum from the embedder (`EmbeddingProvider.min_cosine`: 0.20 hashing, 0.35 Perplexity, 0.45 local, or `EMBEDDING_MIN_COSINE`). A VSS index can replace that function later without changing callers, as long as `Ledger.nearest` keeps its signature.
 
 Embedding spaces. `embedding_space(embedder)` names provider, model, and dimension. The pipeline stores it with each claim (`StoredClaim.embedding_space`) and retrieves with `Ledger.nearest_in_space`, which is `nearest` restricted to rows of the same space and dimension. `nearest` itself is unchanged and unfiltered. Rows with no space (written before this table existed) never match a tagged claim. Claim times are written as naive UTC because DuckDB casts an aware datetime to local time when it stores a `TIMESTAMP`; `StoredClaim.created_at` is read back as UTC.
 

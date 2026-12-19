@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     # sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 for local).
     embedding_model: str = ""
     # Earlier claims below this cosine are not sent to the judge. Unset uses the
-    # embedder's own default (hashing 0.20, perplexity 0.50, local 0.45).
+    # embedder's own default (hashing 0.20, perplexity 0.35, local 0.45).
     embedding_min_cosine: float | None = None
     # Model cache for EMBEDDING_PROVIDER=local. Empty uses fastembed's default.
     embedding_cache_dir: str = ""

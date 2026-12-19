@@ -72,7 +72,7 @@ LOCAL_MODEL_DIMS = {
 # Starting points, not calibrated values. Semantic encoders put unrelated
 # sentences on the same topic well above zero, so the hashing threshold (0.20)
 # would send almost every earlier claim to the judge. Calibrate with Track G.
-PERPLEXITY_MIN_COSINE = 0.50
+PERPLEXITY_MIN_COSINE = 0.35
 LOCAL_MIN_COSINE = 0.45
 
 
