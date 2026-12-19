@@ -5,7 +5,13 @@
  */
 
 const TAG = "live-factcheck-overlay";
-const MARGIN = 12;
+/** Distance the box keeps from every viewport edge. */
+const MARGIN = 8;
+/** Where the box starts when nothing is saved: 3vw from the right, 14dvh from the top. */
+const DEFAULT_RIGHT = "max(8px, 3vw)";
+const DEFAULT_TOP = "max(8px, 14dvh)";
+/** An edge anchor from a collapse or expand only applies to the resize it caused. */
+const ANCHOR_TTL_MS = 600;
 const POSITION_KEY = "overlay.position";
 const COLLAPSED_KEY = "overlay.collapsed";
 const DRAG_THRESHOLD_PX = 3;
@@ -13,6 +19,25 @@ const DRAG_THRESHOLD_PX = 3;
 interface Point {
   x: number;
   y: number;
+}
+
+interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** The box before a collapse or expand, and the screen edges it was nearest to. */
+interface Anchor {
+  box: Box;
+  right: boolean;
+  bottom: boolean;
+  at: number;
+}
+
+function toBox(rect: DOMRect): Box {
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
 }
 
 export interface StoredLayout {
@@ -55,6 +80,9 @@ export class OverlayHost {
   private readonly onResize = () => this.clamp();
   private readonly onFullscreen = () => this.followFullscreen();
   private readonly observer: ResizeObserver;
+  /** Where the box was after the last clamp, to keep an edge fixed when its width changes. */
+  private last: Box | null = null;
+  private anchor: Anchor | null = null;
 
   constructor(css: string, layout: StoredLayout) {
     this.position = layout.position;
@@ -108,18 +136,46 @@ export class OverlayHost {
 
   setCollapsed(collapsed: boolean): void {
     save({ [COLLAPSED_KEY]: collapsed });
+    // Size is about to change. Remember which screen corner the box is nearest to, so the
+    // pill (or the card) grows from and shrinks to that corner instead of the top left.
+    const rect = this.element.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      return;
+    }
+    const { width, height } = this.viewport();
+    this.anchor = {
+      box: toBox(rect),
+      right: rect.left + rect.width / 2 > width / 2,
+      bottom: rect.top + rect.height / 2 > height / 2,
+      at: performance.now(),
+    };
+  }
+
+  /** Move the box by a keyboard step and remember where it ended up. */
+  nudge(dx: number, dy: number): void {
+    const box = this.element.getBoundingClientRect();
+    this.place({ x: box.left + dx, y: box.top + dy });
+    if (this.position) {
+      save({ [POSITION_KEY]: this.position });
+    }
   }
 
   /**
    * Drag the box from a pointerdown on a handle. Resolves to true when the pointer
-   * moved, so a click on a handle that doubles as a button can be told apart.
+   * moved. Pointer capture is released on pointerup, pointercancel, or when the browser
+   * takes it away.
    */
   drag(event: PointerEvent, handle: HTMLElement): Promise<boolean> {
     const box = this.element.getBoundingClientRect();
     const origin = { x: box.left, y: box.top };
     const start = { x: event.clientX, y: event.clientY };
     let moved = false;
-    handle.setPointerCapture(event.pointerId);
+    this.anchor = null;
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      // The pointer is already gone; the listeners below simply never fire.
+    }
     return new Promise((resolve) => {
       const move = (next: PointerEvent) => {
         const dx = next.clientX - start.x;
@@ -134,6 +190,10 @@ export class OverlayHost {
         handle.removeEventListener("pointermove", move);
         handle.removeEventListener("pointerup", end);
         handle.removeEventListener("pointercancel", end);
+        handle.removeEventListener("lostpointercapture", end);
+        if (handle.hasPointerCapture(event.pointerId)) {
+          handle.releasePointerCapture(event.pointerId);
+        }
         if (moved && this.position) {
           save({ [POSITION_KEY]: this.position });
         }
@@ -142,6 +202,7 @@ export class OverlayHost {
       handle.addEventListener("pointermove", move);
       handle.addEventListener("pointerup", end);
       handle.addEventListener("pointercancel", end);
+      handle.addEventListener("lostpointercapture", end);
     });
   }
 
@@ -166,34 +227,98 @@ export class OverlayHost {
     style.removeProperty("right");
     style.setProperty("left", `${this.position.x}px`, "important");
     style.setProperty("top", `${this.position.y}px`, "important");
+    this.last = {
+      left: this.position.x,
+      top: this.position.y,
+      right: this.position.x + box.width,
+      bottom: this.position.y + box.height,
+    };
   }
 
   /**
-   * Keep the box inside the viewport. With no saved spot it is anchored top right in
-   * CSS, so it needs no measuring and a later, wider window still starts top right.
+   * Keep the box inside the viewport, and keep it anchored when its size changes. After
+   * a collapse or expand the box holds the screen corner it was nearest to. After any
+   * other width change (a longer status label, say) it holds the nearer side edge. With
+   * no saved spot it sits top right in CSS, so a later, wider window still starts there.
    */
   private clamp(): void {
     if (!this.visible) {
       return;
     }
+    const style = this.element.style;
+    const box = this.element.getBoundingClientRect();
+    const empty = box.width === 0 && box.height === 0;
     if (!this.position) {
-      const style = this.element.style;
       style.removeProperty("left");
-      style.setProperty("right", `${MARGIN}px`, "important");
-      style.setProperty("top", `${MARGIN}px`, "important");
+      style.setProperty("right", DEFAULT_RIGHT, "important");
+      style.setProperty("top", DEFAULT_TOP, "important");
+      if (empty) {
+        return;
+      }
+      const anchor = this.takeAnchor(box);
+      const { width, height } = this.viewport();
+      const outside =
+        box.left < MARGIN || box.top < MARGIN || box.right > width - MARGIN || box.bottom > height - MARGIN;
+      if (anchor) {
+        this.place(this.anchored(anchor, box));
+        save({ [POSITION_KEY]: this.position });
+      } else if (outside) {
+        this.place({ x: box.left, y: box.top });
+      } else {
+        this.last = toBox(box);
+      }
       return;
     }
     // Before React renders the box is empty, and clamping an empty box would park it
     // off screen. Put it at the saved spot now; the resize observer clamps it once sized.
-    const box = this.element.getBoundingClientRect();
-    if (box.width === 0 && box.height === 0) {
-      const style = this.element.style;
+    if (empty) {
       style.removeProperty("right");
       style.setProperty("left", `${this.position.x}px`, "important");
       style.setProperty("top", `${this.position.y}px`, "important");
       return;
     }
-    this.place(this.position);
+    const anchor = this.takeAnchor(box);
+    if (anchor) {
+      this.place(this.anchored(anchor, box));
+      save({ [POSITION_KEY]: this.position });
+      return;
+    }
+    const previous = this.last;
+    if (previous && Math.abs(previous.right - previous.left - box.width) > 0.5) {
+      const { width } = this.viewport();
+      const nearRight = previous.left + (previous.right - previous.left) / 2 > width / 2;
+      this.place({ x: nearRight ? previous.right - box.width : previous.left, y: box.top });
+      save({ [POSITION_KEY]: this.position });
+      return;
+    }
+    this.place({ x: this.position.x, y: this.position.y });
+  }
+
+  /** The pending collapse or expand anchor, once the box has actually changed size. */
+  private takeAnchor(box: DOMRect): Anchor | null {
+    const anchor = this.anchor;
+    if (!anchor) {
+      return null;
+    }
+    if (performance.now() - anchor.at > ANCHOR_TTL_MS) {
+      this.anchor = null;
+      return null;
+    }
+    const resized =
+      Math.abs(anchor.box.right - anchor.box.left - box.width) > 0.5 ||
+      Math.abs(anchor.box.bottom - anchor.box.top - box.height) > 0.5;
+    if (!resized) {
+      return null;
+    }
+    this.anchor = null;
+    return anchor;
+  }
+
+  private anchored(anchor: Anchor, box: DOMRect): Point {
+    return {
+      x: anchor.right ? anchor.box.right - box.width : anchor.box.left,
+      y: anchor.bottom ? anchor.box.bottom - box.height : anchor.box.top,
+    };
   }
 
   private parentFor(): Element {

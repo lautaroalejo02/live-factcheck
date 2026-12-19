@@ -10,6 +10,25 @@ import { voiceIndexes } from "./speakers";
 import type { PanelState } from "./state";
 import { Transcript } from "./Transcript";
 
+/** Everything the panel view needs. The floating overlay renders the same bag with its own view. */
+export interface PanelViewProps {
+  panel: PanelState;
+  connection: ConnectionState;
+  lane: AlertLane;
+  onLane: (lane: AlertLane) => void;
+  serverOpen: boolean;
+  onToggleServer: () => void;
+  draft: string;
+  onDraft: (value: string) => void;
+  onApplyUrl: () => void;
+  onCapture: () => void;
+  onReplay: () => void;
+  onStop: () => void;
+  /** A live session captures another tab than the one this view sits on. */
+  captureElsewhere?: boolean;
+  onMoveCapture?: () => void;
+}
+
 /** The whole panel as a function of state. The offscreen engine owns the socket and the capture. */
 export function PanelView({
   panel,
@@ -26,22 +45,7 @@ export function PanelView({
   onStop,
   captureElsewhere,
   onMoveCapture,
-}: {
-  panel: PanelState;
-  connection: ConnectionState;
-  lane: AlertLane;
-  onLane: (lane: AlertLane) => void;
-  serverOpen: boolean;
-  onToggleServer: () => void;
-  draft: string;
-  onDraft: (value: string) => void;
-  onApplyUrl: () => void;
-  onCapture: () => void;
-  onReplay: () => void;
-  onStop: () => void;
-  captureElsewhere?: boolean;
-  onMoveCapture?: () => void;
-}) {
+}: PanelViewProps) {
   const voices = useMemo(() => voiceIndexes(panel.lines, panel.alerts), [panel.lines, panel.alerts]);
   // The server's status detail is English protocol text ("connected", "replay complete").
   // The translated status word already says it, so the detail is shown only for an

@@ -13,6 +13,21 @@ const VERDICT_SYMBOLS: Record<string, { tone: string; icon: ReactNode }> = {
   uncertain: { tone: "", icon: <QuestionIcon /> },
 };
 
+/** Provider URLs are untrusted: only plain web links become anchors. */
+function safeHref(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Symbol and tone for a fact-check verdict. Unknown verdicts read as uncertain. */
+export function verdictSymbol(verdict: string): { tone: string; icon: ReactNode } {
+  return VERDICT_SYMBOLS[verdict] ?? (VERDICT_SYMBOLS["uncertain"] as { tone: string; icon: ReactNode });
+}
+
 function Quote({ alert, voice }: { alert: AlertCard; voice: number | undefined }) {
   return (
     <div>
@@ -98,14 +113,21 @@ export function AlertCardView({
         <div className="sources">
           <span className="caption">{COPY.sources}</span>
           <ul>
-            {alert.sources.map((source) => (
-              <li key={source.url}>
-                <a href={source.url} target="_blank" rel="noreferrer">
-                  {source.title}
-                  <OutIcon />
-                </a>
-              </li>
-            ))}
+            {alert.sources.map((source) => {
+              const href = safeHref(source.url);
+              return (
+                <li key={source.url}>
+                  {href ? (
+                    <a href={href} target="_blank" rel="noreferrer">
+                      {source.title}
+                      <OutIcon />
+                    </a>
+                  ) : (
+                    <span className="source-text">{source.title}</span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}

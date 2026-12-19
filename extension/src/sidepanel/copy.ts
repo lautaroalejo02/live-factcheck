@@ -31,11 +31,17 @@ export const COPY = {
   moveCapture: "Capturar esta pestaña",
   overlay: {
     region: "Fact-check en vivo",
-    drag: "Mover",
+    handle: "Mover con las flechas",
+    drag: "Arrastrá o usá las flechas",
     collapse: "Minimizar",
-    expand: "Abrir el panel",
+    expand: "Ampliar",
     close: "Cerrar",
     reload: "La extensión se actualizó. Volvé a hacer clic en el ícono.",
+    newChecks: "Chequeos nuevos",
+    lastVerdict: "Último veredicto",
+    noVerdict: "Sin veredictos",
+    jumpOne: "chequeo nuevo",
+    jumpMany: "chequeos nuevos",
   },
   lanes: [
     { id: "fact_check" as const, title: "Fact-check" },
@@ -85,6 +91,11 @@ const VERDICTS: Record<string, string> = {
 
 export function verdictLabel(label: string): string {
   return VERDICTS[label] ?? label.replaceAll("_", " ");
+}
+
+/** "↑ 2 chequeos nuevos", without the arrow. */
+export function jumpLabel(count: number): string {
+  return `${count} ${count === 1 ? COPY.overlay.jumpOne : COPY.overlay.jumpMany}`;
 }
 
 export function sessionLabel(state: string): string {
