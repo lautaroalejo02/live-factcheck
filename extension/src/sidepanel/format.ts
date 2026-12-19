@@ -15,3 +15,7 @@ export function formatLatency(ms: number): string {
 export function formatConfidence(confidence: number): string {
   return `${Math.round(confidence * 100)}%`;
 }
+
+export function formatRange(startMs: number, endMs: number): string {
+  return `${formatTimestamp(startMs)}–${formatTimestamp(endMs)}`;
+}
