@@ -39,8 +39,17 @@ export function PanelView({
   onStop: () => void;
 }) {
   const voices = useMemo(() => voiceIndexes(panel.lines, panel.alerts), [panel.lines, panel.alerts]);
-  // Idle detail is only the server's connect handshake, so say what to do instead.
-  const detail = panel.sessionState === "idle" ? (connection === "open" ? COPY.connectedDetail : "") : panel.detail;
+  // The server's status detail is English protocol text ("connected", "replay complete").
+  // The translated status word already says it, so the detail is shown only for an
+  // error, where it carries the reason. Idle says what to do instead.
+  const detail =
+    panel.sessionState === "idle"
+      ? connection === "open"
+        ? COPY.connectedDetail
+        : ""
+      : panel.sessionState === "error"
+        ? panel.detail
+        : "";
   // The offline alert wins: it says what to fix. Otherwise show the capture or server error.
   const alert = connection === "offline" ? COPY.offline : panel.error;
   return (
