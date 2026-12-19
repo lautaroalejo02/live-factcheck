@@ -34,7 +34,10 @@ class Settings(BaseSettings):
     triage_provider: str = "mock"
     # mock | perplexity
     factcheck_provider: str = "mock"
+    # hashing | perplexity | local. hashing is lexical; the other two are semantic.
     embedding_provider: str = "hashing"
+    # none | decider. none never raises a contradiction card in live mode.
+    contradiction_provider: str = "none"
     duckdb_path: str = "data/ledger.duckdb"
     rolling_window_ms: int = 60_000
     rhetoric_min_confidence: float = 0.75
@@ -50,7 +53,6 @@ class Settings(BaseSettings):
     perplexity_api_key: str = ""
     anthropic_api_key: str = ""
     openai_api_key: str = ""
-    embedding_api_key: str = ""
 
     triage_model: str = "jev-1.16.0"
     decider_model: str = "pplx-decider-v1.3"
@@ -72,7 +74,16 @@ class Settings(BaseSettings):
     elevenlabs_model: str = "scribe_v3_live"
     # Default demo language. Empty omits language_code and leaves detection to the vendor.
     elevenlabs_language: str = "es"
+    # Empty picks the provider default (pplx-embed-v2-context-0.6b, or
+    # sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 for local).
     embedding_model: str = ""
+    # Earlier claims below this cosine are not sent to the judge. Unset uses the
+    # embedder's own default (hashing 0.20, perplexity 0.50, local 0.45).
+    embedding_min_cosine: float | None = None
+    # Model cache for EMBEDDING_PROVIDER=local. Empty uses fastembed's default.
+    embedding_cache_dir: str = ""
+    # Decider model for the contradiction judge. Empty reuses DECIDER_MODEL.
+    contradiction_model: str = ""
 
 
 def key_configured(value: str | None) -> bool:

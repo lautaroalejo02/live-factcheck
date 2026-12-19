@@ -39,7 +39,7 @@ Load `extension/dist` as an unpacked extension. The side panel's **Replay sample
 
 ## Mock replay
 
-Default providers are `ASR_PROVIDER=replay`, `TRIAGE_PROVIDER=mock`, `FACTCHECK_PROVIDER=mock`, `EMBEDDING_PROVIDER=hashing`. No API key is required. The demo language is Spanish (`ELEVENLABS_LANGUAGE=es`). Live vendors are Scribe, Jev, Perplexity (Search, Decider, and the Orchestrator chat API), and Anthropic or OpenAI. `CHAT_PROVIDER` is `anthropic`, `openai`, or `perplexity`. A two-key setup (Perplexity + ElevenLabs) runs every lane with `TRIAGE_PROVIDER=decider`, `FACTCHECK_PROVIDER=perplexity`, `CHAT_PROVIDER=perplexity`. Jev is optional. Do not add Exa.
+Default providers are `ASR_PROVIDER=replay`, `TRIAGE_PROVIDER=mock`, `FACTCHECK_PROVIDER=mock`, `EMBEDDING_PROVIDER=hashing`, `CONTRADICTION_PROVIDER=none`. No API key is required. The demo language is Spanish (`ELEVENLABS_LANGUAGE=es`). Live vendors are Scribe, Jev, Perplexity (Search, Decider, and the Orchestrator chat API), and Anthropic or OpenAI. `CHAT_PROVIDER` is `anthropic`, `openai`, or `perplexity`. A two-key setup (Perplexity + ElevenLabs) runs every lane with `TRIAGE_PROVIDER=decider`, `FACTCHECK_PROVIDER=perplexity`, `CHAT_PROVIDER=perplexity`, `EMBEDDING_PROVIDER=perplexity`, `CONTRADICTION_PROVIDER=decider`. Jev is optional. Do not add Exa.
 
 The backend loads the repo-root `.env`, then a cwd `.env`. Real environment variables win. `backend/tests/conftest.py` turns that off for pytest.
 
@@ -63,7 +63,9 @@ Live audio is accepted only after `session.start` with `mode: "live"`. Without `
 - Clarity labels are `clear`, `ambiguous`, `non_reply`. Alert on `non_reply` at `RHETORIC_MIN_CONFIDENCE` (0.75). Alert on `ambiguous` only at `AMBIGUOUS_MIN_CONFIDENCE` (0.85).
 - One primary fallacy per turn, from the closed list in `taxonomy.py`.
 - Speaker merges rewrite ids in the buffer, the ledger, and the side panel. Contradiction search uses the canonical id.
-- The hashing embedder is lexical. It is not a semantic model. Do not describe its neighbors as semantic until Track D lands a real embedder.
+- The hashing embedder (`EMBEDDING_PROVIDER=hashing`, the default and what pytest uses) is lexical. It is not a semantic model; do not describe its neighbors as semantic. `EMBEDDING_PROVIDER=perplexity` (uses `PERPLEXITY_API_KEY`) and `local` (fastembed, `pip install -e ".[local]"`) are semantic. Vectors from different embedders are never compared: every stored vector carries its embedding space, and the contradiction lane retrieves with `Ledger.nearest_in_space`. Do not change `Ledger.nearest`.
+- The live contradiction judge is `CONTRADICTION_PROVIDER=decider` (one Noul, body exactly `model`, `state`, `questions`). A figure that changed because it refers to another period or date is not a contradiction; that rule lives in the question text.
+- Cross-session contradiction retrieval exists in the ledger but stays off until something calls `Ledger.set_speaker_key` with a confirmed identity. Never guess a speaker's identity across sessions.
 - The claim cache is global in the local DuckDB file. Delete `backend/data/ledger.duckdb` to drop poisoned verdicts. Do not cache a `supported` verdict that never made it through escalation.
 
 ## Secrets

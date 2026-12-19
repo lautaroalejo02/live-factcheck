@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from live_factcheck.protocol import SourceLink
-from live_factcheck.taxonomy import ClarityLabel, FallacyLabel, NoiseReason, VerdictLabel
+from live_factcheck.taxonomy import RETRIEVAL_MIN_COSINE, ClarityLabel, FallacyLabel, NoiseReason, VerdictLabel
 
 
 class ProviderNotConfigured(RuntimeError):
@@ -99,6 +99,9 @@ class ContradictionRequest(BaseModel):
     prior_claim_id: str
     prior_normalized_claim: str
     prior_quote: str
+    # When the earlier claim was said, as an ISO date. Set only for a claim from an
+    # earlier session, so the judge can tell a change over time from a contradiction.
+    prior_said_on: str | None = None
 
 
 class ContradictionResult(BaseModel):
@@ -159,6 +162,11 @@ class Escalator(ABC):
 
 class EmbeddingProvider(ABC):
     dim: int
+    # Identifies the vector space: provider, model, and dimension. Vectors from two
+    # spaces are never compared. Empty means `embedding_space` derives one.
+    space: str = ""
+    # Neighbors below this cosine are not judged. Each embedder has its own scale.
+    min_cosine: float = RETRIEVAL_MIN_COSINE
 
     @abstractmethod
     async def embed(self, text: str) -> list[float]:

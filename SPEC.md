@@ -17,8 +17,9 @@ A local tool for a person watching a debate, interview, or hearing. It transcrib
 - Open-ended fallacy detection. The list is fixed at eleven labels.
 - The nine SemEval evasion strategies (dodging, deflection, partial answer, and the rest). Those are a different taxonomy. This product uses only the three clarity labels, and maps them to `clear`, `ambiguous`, and `non_reply`.
 - Multi-label fallacies on one turn. The triage choice returns one primary label.
-- A semantic embedder in the scaffold. Retrieval is real, and the default vectors are a hashing baseline. See the failure modes.
+- A semantic embedder by default. The default vectors are a lexical hashing baseline so tests and replay need no key or download. `EMBEDDING_PROVIDER=perplexity` or `local` turns on a semantic embedder. See the failure modes.
 - Perfect diarization, sarcasm detection, or cross-speaker contradiction ("you said the opposite of them").
+- Contradictions across sessions in this build. The ledger can already search earlier sessions for a stable speaker key, but nothing assigns that key yet (speaker naming will) and no card is emitted across sessions. See Lane C.
 
 ## Weekend prototype
 
@@ -28,7 +29,7 @@ In scope for the first running demo:
 - Backend WebSocket, rolling buffer, DuckDB cache and ledger, quote guard, escalation policy, and mock providers.
 - Typed live adapters whose request builders and response parsers exist and are tested. The HTTP and the Scribe socket are the follow-on tracks in `TASKS.md`.
 
-Out of scope until those tracks land: real audio in, real search, real embeddings, and a calibration score on a labeled debate set.
+Out of scope until those tracks land: real audio in, real search, and a calibration score on a labeled debate set.
 
 ## Primary loop
 
@@ -58,8 +59,10 @@ Replay is the same loop from step 4, with no PCM.
 | Rewrite | Anthropic, OpenAI, or Perplexity (Orchestrator API), small fast model, id set by the operator | Standalone claim from the 60 second window, in the speaker's Spanish. |
 | Escalation | Anthropic, OpenAI, or Perplexity (Orchestrator API), reasoning-tier model, id set by the operator | Reviews the fast verdict before a card is shown in the cases below. `CHAT_PROVIDER` picks the vendor. |
 | Default embedder | Hashing trick, 64 dimensions | Offline tests and a working ledger. Not semantic. |
+| Semantic embedder | Perplexity `pplx-embed-v2-context-0.6b` (1024 dimensions, `EMBEDDING_PROVIDER=perplexity`), or `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` on the CPU through fastembed (384 dimensions, `EMBEDDING_PROVIDER=local`, optional extra) | Finds a self-contradiction said in other words. Perplexity needs only the key the two-key setup already has. The local model needs no key and is trained on multilingual paraphrase, Spanish included. |
+| Contradiction judge | Perplexity Decider v1.3, one Noul (`CONTRADICTION_PROVIDER=decider`) | Non-generative yes/no over both quotes and both standalone claims. |
 
-Live model ids that are pinned in code: `scribe_v3_live`, `jev-1.16.0`, `pplx-decider-v1.3`. Anthropic snapshot ids are not guessed.
+Live model ids that are pinned in code: `scribe_v3_live`, `jev-1.16.0`, `pplx-decider-v1.3`, `pplx-embed-v2-context-0.6b` (default for `EMBEDDING_MODEL`). Anthropic snapshot ids are not guessed.
 
 ## Lane A — triage
 
@@ -101,10 +104,19 @@ Rhetoric runs only after the noise gate. The dodge quote is the answer turn. The
 
 Contradictions:
 
-- After a claim is stored, embed it and take the top 5 earlier claims from the same canonical speaker with cosine at least 0.20, skipping the same normalized text.
-- A judge (mock hints in replay; a Noul over the two quotes in the live track) must clear `CONTRADICTION_MIN_CONFIDENCE` (0.70).
+- After the fact card is sent, embed the standalone claim (with accents, not the normalized ledger key), store it, and take the top 5 earlier claims from the same canonical speaker whose cosine clears the embedder's floor, skipping the same normalized text. The floor is 0.20 for hashing, 0.50 for Perplexity, 0.45 for the local model. `EMBEDDING_MIN_COSINE` overrides it. The semantic floors are starting points, not calibrated values. One spot check of the local model on Rioplatense pairs (18 Dec 2026, five pairs, not a benchmark): contradictions and period changes scored 0.55 to 0.77, an unrelated claim on the same topic 0.03 to 0.14, an unrelated topic below 0. Perplexity's scale is unmeasured.
+- Only vectors from the same embedding space (provider, model, dimension) are compared. Every stored vector carries its space. A row from another embedder, or from a ledger written before spaces were recorded, is never ranked against a new claim, so switching `EMBEDDING_PROVIDER` on an existing DuckDB file is safe.
+- Embedding and judging run on the slow fact-check path, after the fact card. They never delay a transcript delta or a fact card. If the embedder fails, the lane reports one error, the claim is not stored, and the session goes on.
+- A judge (mock hints in replay; live, one Decider Noul over both verbatim quotes and both standalone claims) must clear `CONTRADICTION_MIN_CONFIDENCE` (0.70). The question says that a number that changed because it refers to another year, month, period, or date is a change over time, not a contradiction, and neither is a refinement, a different quantity (monthly against yearly, total against per capita), or a quoted third party. Non-contradictions and neighbors under the floor emit nothing.
 - The card kind is `possible_contradiction`. It carries both verbatim quotes and both time ranges.
 - On `speakers_merged`, rewrite ledger rows to the canonical id and judge the moved claims against that speaker's other claims. A split speaker does not contradict themselves until the merge says they are one person. The sample fixture is this case: "two percent" and "fifteen percent" alert only after `speaker_3` merges into `speaker_1`.
+
+Across sessions (prepared, not on):
+
+- Speaker ids are per-session diarization labels. Matching a speaker across sessions needs a stable identity, and none exists until speaker naming lands. Nothing infers one from voice or wording.
+- The ledger keeps an optional stable key per session speaker (`Ledger.set_speaker_key`). When the current speaker has one, `Ledger.nearest_in_earlier_sessions` returns that key's claims from other sessions, in the same embedding space, each with the time it was stored, so a card can say when it was said. With no key it returns nothing.
+- The judge already accepts the earlier claim's date and puts it in `state`, which matters most across sessions, where numbers legitimately move.
+- Still missing before a cross-session card: something that sets the key (speaker naming), a wire field for the earlier session and its date (a protocol change), and a verbatim check for the earlier quote against that session's stored quote, since the current buffer does not hold it.
 
 ## Latency budget
 
@@ -116,6 +128,7 @@ These are planning numbers, not measurements of this scaffold. The replay path i
 | Jev 1.16 triage | about 110 ms median | Sulat's 17 Dec 2026 note: 107 ms median on a small test. OpenRouter lists about 120 ms p50 for the TypeSafe host. |
 | Perplexity Fast | 165 ms p50, 263 ms p95, $1 per 1,000 requests | NEEDLE web-search benchmark, 18 Dec 2026, and Perplexity's Fast Search pricing page. |
 | Rewrite | a short fast-model call, only after triage says the turn is a claim | Anthropic or OpenAI. Not on the path for chit-chat. |
+| Contradiction lane (live, semantic) | one embedding call per stored claim, then one Decider call per neighbor over the floor (at most 5, in order, stopping at the first card) | Local model: about 3 ms per claim on a laptop CPU after a one-time load of about 6.5 s (first claim of the process, plus the first download). Perplexity embedding and Decider calls are not measured here; plan around a few hundred ms each. It runs after the fact card, inside the claim's fact-check slot. |
 | Escalation | seconds, off to the side of transcript forwarding | Do not block later transcript deltas on it once Track H lands. The scaffold still runs a replay command to completion before reading the next client message. |
 
 Target for a non-escalated fact card: under about 1.5 seconds after the committed transcript. Escalated cards wait for the reasoning model on purpose. Transcript deltas must not wait for them once the live socket is concurrent.
@@ -127,6 +140,7 @@ Order of magnitude, not a quote.
 - ASR: $0.22. Diarization is part of `diarize=true` on Scribe v3 Live; confirm whether the account adds a separate diarization fee before a long recording. The Krisp tracker says its hourly price excludes add-ons.
 - Triage: on the order of a cent. 450 committed turns times roughly a thousand tokens, at Jev's published input price of $0.042 per million tokens ($0.021 through 31 Dec 2026 00:00 UTC). Output tokens are free.
 - Search: if about 70 turns pass the claim gate, Perplexity Fast is about $0.07.
+- Contradictions: negligible. A claim is about 30 tokens; `pplx-embed-v2-context-0.6b` is $0.02 per million, about $0.0000006 per claim. Each judged pair is about 350 Decider input tokens at $0.02 per million (output free), about $0.000007, at most five per claim. Seventy claims cost well under a cent. The local embedder costs nothing per call.
 - Rewrite and escalation dominate and depend on the snapshot the operator sets. Log tokens. Cap concurrent escalations when Track H adds a queue.
 
 ## Failure modes and mitigations
@@ -143,7 +157,10 @@ Order of magnitude, not a quote.
 | Alert spam. | One fallacy, confidence floors, questions are not claims. |
 | The ASR mishears a number. | The card quotes the transcript the model saw, so the viewer can reject the card. |
 | A wrong verdict is cached. | Cache the post-escalation verdict. Do not cache an unreviewed `supported`. Delete the DuckDB file to reset. Include the model id in the cache key when more than one judge is live (not in the scaffold schema yet). |
-| Hashing "similarity" is lexical overlap. | Documented. Track D swaps the embedder. The two inflation sentences in the Spanish fixture overlap on purpose so the offline test exercises retrieval. |
+| Hashing "similarity" is lexical overlap. | It is the default only so tests and replay run offline. Live sessions should set `EMBEDDING_PROVIDER=perplexity` or `local`. The two inflation sentences in the Spanish fixture overlap on purpose so the offline test exercises retrieval. |
+| The embedder changes and the DuckDB file still holds old vectors. | Every vector is tagged with its embedding space; retrieval ranks only the current space. Old rows stay for the cache and are simply not compared. |
+| A semantic floor that is too low sends every claim on the topic to the judge. | Per-embedder floor, top 5, and the judge's 0.70 bar. Calibrate the floor on labeled pairs (Track G). |
+| A figure changed because time passed ("211 % in 2023", "30 % this year"). | The judge's question excludes changes across periods or dates. The card still says *possible* and shows both quotes. |
 | `tabCapture` silence. | Passthrough to `AudioContext.destination`. |
 | A slow lane stalls the socket. | Known scaffold limit. Track H splits transcript forwarding from escalation. |
 | Cross-speaker contradictions and ordinary disagreement. | Out of scope. The ledger is per canonical speaker. |
