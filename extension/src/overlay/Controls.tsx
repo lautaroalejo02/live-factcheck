@@ -40,6 +40,9 @@ export function Controls({
           onBlur={view.onApplyUrl}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
+              // Without this the Enter keypress lands on the status button that takes focus
+              // next and activates it, which would open the field again.
+              event.preventDefault();
               event.currentTarget.blur();
               onServerDone();
             }
