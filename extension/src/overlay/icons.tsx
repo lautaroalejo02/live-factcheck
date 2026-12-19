@@ -1,18 +1,10 @@
-// Decorative inline SVG for the floating shell. Buttons carry their own labels.
+// Decorative inline SVG for the floating monitor. Every button carries its own label.
 const HIDDEN = { "aria-hidden": true, focusable: false } as const;
-
-export function GripIcon() {
-  return (
-    <svg {...HIDDEN} viewBox="0 0 24 24">
-      <path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" strokeWidth="3" />
-    </svg>
-  );
-}
 
 export function MinimizeIcon() {
   return (
     <svg {...HIDDEN} viewBox="0 0 24 24">
-      <path d="M5 12h14" />
+      <path d="M4 14h16" />
     </svg>
   );
 }
@@ -20,7 +12,24 @@ export function MinimizeIcon() {
 export function CloseIcon() {
   return (
     <svg {...HIDDEN} viewBox="0 0 24 24">
-      <path d="m6 6 12 12M18 6 6 18" />
+      <path d="m5 5 14 14M19 5 5 19" />
+    </svg>
+  );
+}
+
+/** Points up; the transcript drawer flips it when open. */
+export function ChevronUpIcon() {
+  return (
+    <svg {...HIDDEN} viewBox="0 0 24 24">
+      <path d="m6 15 6-6 6 6" />
+    </svg>
+  );
+}
+
+export function ArrowUpIcon() {
+  return (
+    <svg {...HIDDEN} viewBox="0 0 24 24">
+      <path d="M12 20V5m-6 6 6-6 6 6" />
     </svg>
   );
 }

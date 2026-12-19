@@ -20,5 +20,9 @@ export default {
       "react-dom": resolve(extension, "node_modules/react-dom"),
     },
   },
-  build: { outDir: process.env["HARNESS_OUT"] ?? resolve(here, "dist"), emptyOutDir: true },
+  build: {
+    outDir: process.env["HARNESS_OUT"] ?? resolve(here, "dist"),
+    emptyOutDir: true,
+    rollupOptions: { input: { index: resolve(here, "index.html"), overlay: resolve(here, "overlay.html") } },
+  },
 };

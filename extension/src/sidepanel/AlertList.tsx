@@ -8,15 +8,15 @@ import { MarkIcon } from "./icons";
 const PANEL_ID = "lane-panel";
 
 /** Where a lane's reader was: pinned to the newest card, or on a card at an offset. */
-interface LaneView {
+export interface LaneView {
   atTop: boolean;
   anchorId: string | null;
   offset: number;
 }
 
-const TOP: LaneView = { atTop: true, anchorId: null, offset: 0 };
+export const TOP: LaneView = { atTop: true, anchorId: null, offset: 0 };
 
-function measure(feed: HTMLElement): LaneView {
+export function measure(feed: HTMLElement): LaneView {
   if (feed.scrollTop <= 2) {
     return TOP;
   }
@@ -31,7 +31,7 @@ function measure(feed: HTMLElement): LaneView {
 }
 
 /** Put the first visible card back where the reader saw it, found by id. */
-function restore(feed: HTMLElement, view: LaneView): LaneView {
+export function restore(feed: HTMLElement, view: LaneView): LaneView {
   if (view.atTop || view.anchorId === null) {
     feed.scrollTop = 0;
     return TOP;

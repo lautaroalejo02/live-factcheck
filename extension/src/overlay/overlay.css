@@ -1,96 +1,737 @@
-/* Floating shell. Loaded into the shadow root after the panel sheet. Placeholder
-   layout until the final visual design lands; tokens come from the panel sheet. */
+/* Floating monitor. Loaded into the closed shadow root; nothing here reaches the page and
+   no page style reaches in. Tokens and geometry follow design/FLOATING.md. System fonts,
+   inline SVG, no external requests. The monitor is dark in every theme. */
 .lfc-root {
-  font: var(--body) / 1.45 var(--sans);
-  color: var(--ink);
+  font: 14px / 1.43 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #f6f8ff;
 }
 
-.lfc-card {
-  width: min(380px, calc(100vw - 24px));
-  height: min(680px, calc(100vh - 24px));
+.lfc-root *,
+.lfc-root *::before,
+.lfc-root *::after {
+  box-sizing: border-box;
+}
+
+.lfc-root [hidden] {
+  display: none !important;
+}
+
+.lfc-shell {
+  --ink: #f6f8ff;
+  --text: #d5def2;
+  --quiet: #adb9d2;
+  --line: #354159;
+  --blue: #a6c4ff;
+  --select: #729bff;
+  --action: #315bdf;
+  --card: #1b2436;
+  --dock: #151e31;
+  --ring: #b6d5ff;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  width: min(388px, 100vw - 16px);
+  max-height: min(70dvh, 100dvh - 16px);
   display: flex;
   flex-direction: column;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  box-shadow: 0 12px 40px light-dark(#10172b33, #000a);
-  overflow: hidden;
+  background: #101624;
+  border: 1px solid #ffffff38;
+  border-radius: 22px;
+  overflow: auto;
+  color: var(--ink);
+  box-shadow:
+    0 16px 48px #0007,
+    0 3px 10px #0003;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #52617d transparent;
+  transition: opacity 160ms;
 }
 
-.lfc-bar {
+/* Quiet until the pointer or focus is on it. A warning stays fully opaque. */
+@media (hover: hover) {
+  .lfc-shell:not(:hover, :focus-within, [data-warning="true"]) {
+    opacity: 0.96;
+  }
+}
+
+:where(.lfc-shell) :where(p, h2, blockquote, ol, ul) {
+  margin: 0;
+  padding: 0;
+}
+
+:where(.lfc-shell) :where(ol, ul) {
+  list-style: none;
+}
+
+.lfc-shell button,
+.lfc-shell input {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  border-radius: 9px;
+  min-width: 0;
+}
+
+.lfc-shell button {
   display: flex;
   align-items: center;
-  gap: var(--a);
-  padding: var(--a) var(--a) var(--a) var(--b);
-  background: var(--canvas);
-  border-bottom: 1px solid var(--line);
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.lfc-shell button:enabled:hover {
+  background: #ffffff18;
+}
+
+.lfc-shell button:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.lfc-shell :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.lfc-shell svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
   flex: none;
 }
 
-.lfc-bar:active {
-  cursor: grabbing;
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.lfc-grip {
-  display: flex;
-  color: var(--quiet);
-  margin-right: auto;
-}
-
-.lfc-icon {
-  min-height: 28px;
-  width: 28px;
-  padding: 0;
-  border-color: transparent;
-  background: transparent;
-}
-
-.lfc-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-/* The panel fills the card instead of the window. */
-.lfc-body .panel {
-  height: 100%;
-  min-height: 0;
-  flex: 1;
-}
-
-.lfc-pill {
+.lfc-shell .row {
   display: flex;
   align-items: center;
-  gap: var(--a);
-  padding: var(--a);
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  box-shadow: 0 6px 20px light-dark(#10172b33, #000a);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--quiet);
+  font-size: 12px;
 }
 
-.lfc-pill-main {
-  border-radius: 999px;
+/* Header: the mark moves the box, the status opens the server field, the rest are controls. */
+.lfc-header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 9px 10px;
+  flex: none;
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
 
-.lfc-pill[data-active="true"] .lfc-pill-main {
-  color: var(--blue);
+.lfc-header:active,
+.lfc-handle:active {
+  cursor: grabbing;
 }
 
-.lfc-pill .lfc-icon {
-  border-radius: 999px;
+.lfc-shell .lfc-handle {
+  padding: 0 5px;
+  color: var(--blue);
+  cursor: grab;
+}
+
+.lfc-shell .lfc-handle svg {
+  width: 26px;
+  height: 26px;
+}
+
+.lfc-shell .lfc-status {
+  margin-right: auto;
+  min-width: 0;
+  gap: 6px;
+  color: var(--text);
+  font-weight: 550;
+}
+
+.lfc-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lfc-shell .lfc-status svg {
+  width: 13px;
+  height: 13px;
+  color: var(--quiet);
+}
+
+.lfc-status[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.lfc-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #a6b3cf;
+}
+
+.lfc-shell[data-tone="active"] .lfc-dot {
+  background: #59edc4;
+  animation: lfc-signal 2s infinite;
+}
+
+.lfc-shell[data-tone="warning"] .lfc-dot {
+  background: #ff8aa9;
+}
+
+/* Connecting is a ring, not a color, so it reads without hue. */
+.lfc-shell[data-tone="connecting"] .lfc-dot {
+  width: 10px;
+  height: 10px;
+  background: none;
+  border: 2px dashed var(--select);
+}
+
+.lfc-shell .lfc-stop {
+  margin-right: 5px;
+  padding: 0 10px;
+  background: #ffffff0d;
+}
+
+.lfc-stop svg {
+  width: 8px;
+  height: 8px;
+  fill: #ff8aa9;
+  stroke: none;
+}
+
+.lfc-shell .lfc-icon {
+  width: 32px;
+  color: var(--quiet);
+}
+
+/* Minimized: one 44 px row. Everything under the header is hidden, not unmounted. */
+.lfc-shell[data-collapsed="true"] {
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  border-radius: 30px;
+  overflow: hidden;
+}
+
+.lfc-shell[data-collapsed="true"] > :not(.lfc-header) {
+  display: none;
+}
+
+.lfc-shell[data-collapsed="true"] .lfc-header {
+  padding: 5px 7px;
+}
+
+.lfc-shell .lfc-expand {
+  gap: 9px;
+  padding: 0 9px;
+  border-radius: 0 20px 20px 0;
+  border-left: 1px solid var(--line);
+}
+
+.lfc-unread {
+  background: var(--action);
+  color: #fff;
+  border-radius: 12px;
+  padding: 1px 7px;
+  font-size: 12px;
+}
+
+/* Nothing new reads as quiet; a lit badge means there is something to read. */
+.lfc-unread[data-zero="true"] {
+  background: #24314a;
+  color: var(--quiet);
+}
+
+.lfc-shell .lfc-glyph {
+  display: flex;
+  padding: 3px 7px;
 }
 
 .lfc-dead {
-  max-width: 320px;
-  padding: var(--b) var(--c);
-  border-radius: var(--round);
+  padding: 12px 16px;
   color: var(--text);
+  font-size: 13px;
+  max-width: min(320px, 100vw - 16px);
+}
+
+.lfc-dead p {
+  white-space: normal;
+}
+
+/* Server address, alerts, hint, start actions */
+.lfc-server,
+.lfc-alert,
+.lfc-hint {
+  display: block;
+  margin: 0 14px 10px;
+  color: var(--quiet);
+  font-size: 13px;
+  flex: none;
+}
+
+.lfc-shell input {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  padding: 8px;
+  border: 1px solid var(--quiet);
+  color: var(--ink);
+}
+
+.lfc-shell input:focus-visible {
+  outline-offset: 1px;
+}
+
+.lfc-alert {
+  padding: 10px;
+  border-radius: 10px;
+  background: #492133;
+  color: #ffbcd0;
+}
+
+.lfc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 10px;
+  flex: none;
+}
+
+.lfc-shell .lfc-actions button {
+  flex: 1;
+  min-height: 38px;
+  background: #24314a;
+}
+
+.lfc-shell .lfc-actions button:enabled:hover {
+  background: #2f3f5f;
+}
+
+.lfc-shell .lfc-actions .lfc-primary {
+  background: var(--action);
+  color: #fff;
+}
+
+.lfc-shell .lfc-actions .lfc-primary:enabled:hover {
+  background: #2347bf;
+}
+
+.lfc-elsewhere {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.lfc-elsewhere .lfc-hint {
+  margin: 0;
+}
+
+/* Lanes: Fact-check is dominant even when another lane is selected. */
+.lfc-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.lfc-shell .lfc-tabs button {
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 39px;
+  padding: 0;
+  border-radius: 0;
+  color: var(--quiet);
+  letter-spacing: -0.02em;
+}
+
+.lfc-shell .lfc-tabs button:enabled:hover {
+  background: none;
+  color: var(--ink);
+}
+
+.lfc-shell .lfc-tabs [aria-selected="true"] {
+  box-shadow: inset 0 -3px var(--select);
+  color: var(--blue);
+}
+
+/* Fact-check stays the strongest label even while selected; the underline marks it. */
+.lfc-shell .lfc-tabs [data-primary] {
+  font-size: 15px;
+  font-weight: 760;
+  color: var(--ink);
+}
+
+.lfc-tabs .count {
+  font-size: 12px;
+}
+
+.lfc-tabs [data-primary] .count {
+  padding: 1px 7px;
+  border-radius: 12px;
+  background: var(--action);
+  color: #fff;
+}
+
+/* Feed: scrolls on its own, at least 106 px tall. The shell scrolls when the viewport is shorter. */
+.lfc-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 106px;
+}
+
+.lfc-feed {
+  padding: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: #52617d transparent;
+}
+
+.lfc-shell .lfc-jump {
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  padding: 0 14px 0 10px;
+  border-radius: 20px;
+  background: var(--action);
+  color: #fff;
+  box-shadow: 0 3px 14px #0006;
+  white-space: nowrap;
+}
+
+.lfc-shell .lfc-jump svg {
+  width: 15px;
+  height: 15px;
+}
+
+.lfc-shell .lfc-jump:enabled:hover {
+  background: #2347bf;
+}
+
+.cards .card + .card {
+  margin-top: 10px;
+}
+
+.card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #ffffff14;
+  border-radius: 15px;
+  background: var(--card);
+  color: var(--text);
+}
+
+.card.arriving {
+  animation: lfc-arrive 180ms ease-out;
+}
+
+/* Verdicts are shape plus color: circled check, octagonal cross, half disk, diamond question. */
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #323e55;
+  color: #edf3ff;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.verdict.supported {
+  background: #103e39;
+  color: #74f2cf;
+}
+
+.verdict.refuted {
+  background: #502139;
+  color: #ff9fb9;
+}
+
+.verdict.misleading {
+  background: #422a62;
+  color: #dab4ff;
+}
+
+.confidence {
+  font-size: 12px;
+}
+
+/* Voices: a shape and a color per canonical speaker, never color alone. */
+.voice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--blue);
+  font-weight: 650;
+}
+
+.voice::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
+  background: currentColor;
+  border-radius: 2px;
+}
+
+.voice-1 {
+  color: #d3adff;
+}
+
+.voice-1::before {
+  border-radius: 50%;
+}
+
+.voice-2 {
+  color: #89ead8;
+}
+
+.voice-2::before {
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.voice-3 {
+  color: var(--quiet);
+}
+
+.voice-3::before {
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+
+.time,
+.latency {
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+
+.lfc-shell blockquote {
+  margin-top: 4px;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 640;
+  line-height: 1.3;
+  letter-spacing: -0.024em;
+}
+
+.secondary blockquote,
+.previous blockquote {
+  font-size: 16px;
+}
+
+.claim,
+.previous {
+  padding-left: 10px;
+  border-left: 2px solid #7086af;
+  font-size: 13px;
+}
+
+.caption {
+  display: block;
+  color: var(--quiet);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.previous .verdict,
+.previous strong {
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: #323e55;
+  color: #edf3ff;
+  font-size: 13px;
+}
+
+.sources ul {
+  display: grid;
+  gap: 2px;
+}
+
+.sources a {
+  color: var(--blue);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sources svg {
+  width: 13px;
+  height: 13px;
+  margin-left: 4px;
+  vertical-align: -2px;
+}
+
+.sources li {
+  line-height: 1.55;
+}
+
+.audit {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.empty {
+  padding: 18px 8px;
+  color: var(--quiet);
+  font-size: 13px;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.empty svg {
+  display: block;
+  width: 32px;
+  height: 32px;
+  margin: 0 auto 4px;
+  color: var(--blue);
+}
+
+.empty h2 {
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-size: 16px;
+}
+
+.empty p + p {
+  margin-top: 12px;
+}
+
+/* Transcript strip: the latest turn on one line, a drawer for the rest. */
+.lfc-dock {
+  flex: none;
+  padding: 5px 10px 9px;
+  border-top: 1px solid var(--line);
+  background: var(--dock);
+}
+
+.lfc-shell .lfc-drawer {
+  width: 100%;
+  justify-content: flex-start;
+  color: var(--blue);
+}
+
+.lfc-drawer svg:last-child {
+  margin-left: auto;
+}
+
+.lfc-drawer[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+
+.lfc-ticker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 7px;
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.lfc-ticker .voice {
+  flex: none;
+  font-size: 12px;
+}
+
+.lfc-ticker-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lfc-turns {
+  max-height: min(17dvh, 148px);
+  padding: 0 7px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #52617d transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.lfc-turns p {
+  margin: 3px 0 9px;
+}
+
+.partial {
+  font-style: italic;
+  color: var(--quiet);
+}
+
+.lfc-quiet {
+  color: var(--quiet);
+}
+
+@keyframes lfc-signal {
+  50% {
+    box-shadow: 0 0 0 4px #59edc41c;
+  }
+}
+
+@keyframes lfc-arrive {
+  from {
+    opacity: 0.7;
+    transform: translateY(-4px);
+  }
+}
+
+/* The card is narrower than 381 px: counts stack under their labels. */
+@media (max-width: 396px) {
+  .lfc-tabs {
+    padding: 0 7px;
+  }
+
+  .lfc-shell .lfc-tabs button {
+    flex-direction: column;
+    gap: 1px;
+    padding: 3px 0;
+  }
+
+  .lfc-shell:not([data-collapsed="true"]) .lfc-header {
+    padding-inline: 4px;
+  }
+
+  .lfc-shell .lfc-stop {
+    margin: 0;
+    padding: 0 5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lfc-root *,
+  .lfc-root *::before,
+  .lfc-root *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

@@ -3,18 +3,26 @@ import { useEffect, useState } from "react";
 import { INITIAL_CONTROLLER, isActiveSession } from "../bridge/controllerState";
 import type { Controller } from "../bridge/useController";
 import { DEFAULT_BACKEND_URL, type AlertLane } from "../protocol";
-import { PanelView } from "../sidepanel/PanelView";
+import { PanelView, type PanelViewProps } from "../sidepanel/PanelView";
+
+interface PanelOptions {
+  /** Lane to open on. The overlay passes the one the reader last had. */
+  initialLane?: AlertLane;
+  /** Called when the reader picks a lane, so a view that unmounts can remember it. */
+  onLaneChange?: (lane: AlertLane) => void;
+}
 
 /**
- * Glue between the engine replica and the presentational `PanelView`. Holds only
- * view-local state (selected lane, server field). Shared by the overlay and the side panel.
+ * Glue between the engine replica and a presentational view. Holds only view-local
+ * state (selected lane, server field). Shared by the overlay and the side panel.
  */
-export function ConnectedPanel({ controller }: { controller: Controller }) {
+export function usePanelViewProps(controller: Controller, options: PanelOptions = {}): PanelViewProps {
   const { state, tabId, send } = controller;
   const view = state ?? INITIAL_CONTROLLER;
-  const [lane, setLane] = useState<AlertLane>("fact_check");
+  const [lane, setLane] = useState<AlertLane>(options.initialLane ?? "fact_check");
   const [serverOpen, setServerOpen] = useState(false);
   const [draft, setDraft] = useState(view.url);
+  const { onLaneChange } = options;
 
   useEffect(() => {
     setDraft(view.url);
@@ -35,26 +43,31 @@ export function ConnectedPanel({ controller }: { controller: Controller }) {
     view.capture.tabId !== tabId &&
     isActiveSession(view.panel.sessionState);
 
-  return (
-    <PanelView
-      panel={view.panel}
-      connection={view.connection}
-      lane={lane}
-      onLane={setLane}
-      serverOpen={serverOpen}
-      onToggleServer={() => setServerOpen((open) => !open)}
-      draft={draft}
-      onDraft={setDraft}
-      onApplyUrl={() => {
-        setDraft(draft.trim() || DEFAULT_BACKEND_URL);
-        // The engine treats an empty address as the default and retries the same one.
-        send({ cmd: "url", url: draft });
-      }}
-      onCapture={() => send({ cmd: "capture" })}
-      onReplay={() => send({ cmd: "replay" })}
-      onStop={() => send({ cmd: "stop" })}
-      captureElsewhere={captureElsewhere}
-      onMoveCapture={() => send({ cmd: "capture" })}
-    />
-  );
+  return {
+    panel: view.panel,
+    connection: view.connection,
+    lane,
+    onLane: (next) => {
+      setLane(next);
+      onLaneChange?.(next);
+    },
+    serverOpen,
+    onToggleServer: () => setServerOpen((open) => !open),
+    draft,
+    onDraft: setDraft,
+    onApplyUrl: () => {
+      setDraft(draft.trim() || DEFAULT_BACKEND_URL);
+      // The engine treats an empty address as the default and retries the same one.
+      send({ cmd: "url", url: draft });
+    },
+    onCapture: () => send({ cmd: "capture" }),
+    onReplay: () => send({ cmd: "replay" }),
+    onStop: () => send({ cmd: "stop" }),
+    captureElsewhere,
+    onMoveCapture: () => send({ cmd: "capture" }),
+  };
+}
+
+export function ConnectedPanel({ controller }: { controller: Controller }) {
+  return <PanelView {...usePanelViewProps(controller)} />;
 }
