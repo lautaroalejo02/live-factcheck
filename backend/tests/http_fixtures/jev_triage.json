@@ -1,0 +1,11 @@
+{
+  "model": "jev-1.16.0",
+  "answers": {
+    "verifiable_claim": {"type": "noul", "noul": 0.91},
+    "numerical_or_temporal": {"type": "noul", "noul": 0.88},
+    "noise": {"type": "choice", "choice": "none", "confidence": 0.8, "probabilities": {"none": 0.8}},
+    "clarity": {"type": "choice", "choice": "not_applicable", "confidence": 0.9, "probabilities": {"not_applicable": 0.9}},
+    "fallacy": {"type": "choice", "choice": "none", "confidence": 0.95, "probabilities": {"none": 0.95}}
+  },
+  "usage": {"input_tokens": 790, "output_tokens": 0}
+}

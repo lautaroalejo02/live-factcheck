@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="es-AR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fact-check en vivo · Maqueta flotante</title>
+<style>
+/* Viewer only */
+body{margin:0;background:#090b12;color:white;font:14px system-ui;color-scheme:dark}
+aside{display:flex;gap:8px;align-items:center;padding:10px 3vw;flex-wrap:wrap}
+aside strong{margin-right:auto}aside button,select{background:#1a2131;border:1px solid #394157;color:inherit;border-radius:9px;font:600 13px system-ui;padding:8px;cursor:pointer}
+aside button:hover{background:#303951}
+main{height:calc(100dvh - 60px);position:relative;overflow:hidden;background:linear-gradient(0deg,#05070f,transparent 26%),radial-gradient(ellipse at 35% 44%,#164fa8,transparent 49%),linear-gradient(115deg,#09112c,#132554 48%,#21133d)}
+main svg{position:absolute;width:100%;height:100%;opacity:.86}
+.poster{position:absolute;left:8%;top:45%;transform:translateY(-50%);font:950 8.6vw/.86 system-ui;letter-spacing:-.075em}
+.poster span{color:#8ceaff}.poster small{display:block;font:600 1.1vw system-ui;letter-spacing:.28em;margin:2vw .45vw}
+.channel{position:absolute;left:4%;top:6%;font-weight:bold;letter-spacing:.14em}
+.channel b{background:#d92556;border-radius:4px;padding:4px 8px;font-size:11px}
+.controls{position:absolute;inset:auto 4% 5%;border-top:3px solid #ffffff50;padding-top:16px;font:13px ui-monospace,monospace}
+.controls:before{content:"";position:absolute;top:-3px;left:0;width:23%;height:3px;background:#ff4472}
+.controls span{float:right}
+@media(max-width:650px){aside strong{display:none}aside{padding:6px;gap:4px}aside button,select{font-size:12px;padding:6px}}
+</style>
+<aside aria-label="Opciones de la maqueta">
+<strong>Maqueta · Monitor flotante</strong>
+<select id="state" aria-label="Estado de la maqueta">
+<option value="live">Escuchando</option><option value="pill">Minimizado</option>
+<option value="idle">En espera</option><option value="empty">Sin alertas</option>
+<option value="replay">Reproduciendo</option><option value="arrival">Nuevo chequeo</option>
+<option value="merge">Unificar voces</option><option value="stopped">Detenido</option>
+<option value="offline">Sin conexión</option><option value="connecting">Conectando</option><option value="error">Error de captura</option>
+</select>
+<button id="next">Siguiente →</button><button id="restore" hidden>Mostrar monitor</button>
+</aside>
+<main aria-hidden="true">
+<svg viewBox="0 0 1440 840" preserveAspectRatio="xMidYMid slice">
+<defs>
+<linearGradient id="beam" x2="1" y2="1"><stop stop-color="#45cfff"/><stop offset=".5" stop-color="#3874ff"/><stop offset="1" stop-color="#d184ff"/></linearGradient>
+<pattern id="grid" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r=".8" fill="#adcfff" opacity=".28"/></pattern>
+</defs>
+<rect width="1440" height="840" fill="url(#grid)"/>
+<g fill="none" stroke="url(#beam)" id="rings" transform="translate(947 414) rotate(32)"></g>
+</svg>
+<div class="channel">CANAL 08　<b>EN VIVO</b></div>
+<div class="poster"><small>ARGENTINA　 /　 2024</small>DEBATE<br><span>FEDERAL</span><small>02　 —　 ECONOMÍA</small></div>
+<div class="controls">❚❚　 ◀))　 12:23 / 54:00 <span>CC　 ⚙　 ⛶</span></div>
+</main>
+<div id="host">
+<template shadowrootmode="open">
+<style>
+:host{all:initial;position:fixed;z-index:2147483647;top:14dvh;right:3vw;color-scheme:dark;direction:ltr}
+*{box-sizing:border-box}
+:host([hidden]),[hidden]{display:none!important}
+section{
+ --ink:#f6f8ff;--text:#d5def2;--quiet:#adb9d2;--line:#354159;--blue:#a6c4ff;
+ width:min(388px,100vw - 16px);max-height:70dvh;display:flex;flex-direction:column;
+ background:#101624;border:1px solid #ffffff38;border-radius:22px;overflow:auto;
+ color:var(--ink);font:14px/1.43 system-ui,-apple-system,"Segoe UI",sans-serif;
+ box-shadow:0 16px 48px #0007,0 3px 10px #0003;overflow-wrap:anywhere;
+ transition:opacity 160ms;overscroll-behavior:contain;scrollbar-width:thin
+}
+@media(hover:hover){section:not(:hover,:focus-within,.warning){opacity:.96}}
+button,input{font:inherit;color:inherit;border:0;background:none;border-radius:9px;min-width:0}
+button{cursor:pointer;font-size:12px;font-weight:650;min-height:32px;padding:0 7px}
+button:enabled:hover{background:#ffffff18}
+button:disabled{opacity:.62;cursor:default}
+:focus-visible{outline:2px solid #b6d5ff;outline-offset:-2px}
+svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;flex:none}
+header,button,.row,.voice,strong,.actions,nav{display:flex;align-items:center;gap:6px}
+button{justify-content:center}
+header{padding:9px 10px;gap:2px;cursor:grab;touch-action:none;user-select:none}
+header:active,#handle:active{cursor:grabbing}
+#handle{cursor:grab;padding:0 5px;color:var(--blue)}
+#handle svg{width:26px;height:26px}
+#status{margin-right:auto;color:var(--text);font-weight:550}
+#status:before{content:"";width:7px;height:7px;background:#a6b3cf;border-radius:50%}
+.active #status:before{background:#59edc4;animation:signal 2s infinite}
+.warning #status:before{background:#ff8aa9}
+#stop{background:#ffffff0d;margin-right:5px;padding:0 10px}
+#stop:before{content:"";width:8px;height:8px;background:#ff8aa9;border-radius:2px}
+#collapse,#close{width:32px;color:var(--quiet)}
+#expand{gap:9px;padding:0 9px;border-radius:20px}
+#expand span,.count{background:#315bdf;color:white;border-radius:12px;padding:1px 7px;font-size:12px}
+.pill{width:max-content;max-width:calc(100vw - 16px);border-radius:30px}
+.pill header{padding:5px 7px}
+.pill #expand{border-left:1px solid var(--line);border-radius:0 20px 20px 0}
+.pill #body,.pill>:not(header),.pill #stop,.pill #collapse,.pill #close,section:not(.pill) #expand{display:none}
+header,nav,footer,#server,.actions,#alert,#hint{flex:none}
+#server,#alert,#hint{margin:0 14px 10px;color:var(--quiet);font-size:13px}
+input{display:block;padding:8px;width:100%;border:1px solid var(--quiet);margin-top:5px}
+#alert{background:#492133;color:#ffbcd0;padding:10px;border-radius:10px}
+.actions{padding:0 12px 10px;flex-wrap:wrap}
+.actions button{flex:1;background:#24314a;min-height:38px}
+.actions #capture{background:#315bdf}
+.actions #capture:enabled:hover{background:#2347bf}
+nav{justify-content:space-between;border-bottom:1px solid var(--line);padding:0 14px;gap:3px}
+nav button{color:var(--quiet);gap:4px;min-height:39px;border-radius:0;padding:0;letter-spacing:-.02em;flex-wrap:wrap}
+nav button:first-child{font-size:15px;color:var(--ink);font-weight:760}
+nav [aria-selected=true]{box-shadow:inset 0 -3px #729bff;color:var(--blue)}
+nav button:not(:first-child) span{background:none;color:inherit;padding:0}
+#body{position:relative;min-height:106px;display:flex;flex-direction:column}
+#feed,#turns{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#52617d transparent;overflow-anchor:none}
+#feed{padding:10px}
+article{border-radius:15px;background:#1b2436;border:1px solid #ffffff14;padding:14px;display:grid;gap:10px;color:var(--text)}
+article+article{margin-top:10px}
+.row{justify-content:space-between;flex-wrap:wrap;color:var(--quiet);font-size:12px}
+strong{background:#323e55;color:#edf3ff;padding:4px 8px;border-radius:8px;font-size:14px}
+.supported{color:#74f2cf;background:#103e39}
+.refuted{color:#ff9fb9;background:#502139}
+.misleading{color:#dab4ff;background:#422a62}
+.voice{color:var(--blue);font-weight:650}
+.voice:before{content:"";background:currentColor;width:8px;height:8px;border-radius:2px}
+.alt{color:#d3adff}.alt:before{border-radius:50%}
+.temporary{color:#89ead8}.temporary:before{border-radius:0;transform:rotate(45deg)}
+time,.latency{font:12px ui-monospace,"SFMono-Regular",Consolas,monospace}
+p,blockquote,h2{margin:0}
+blockquote{margin-top:4px;font-size:18px;line-height:1.3;font-weight:640;letter-spacing:-.024em;color:var(--ink)}
+.secondary blockquote{font-size:16px}
+.claim,.previous{border-left:2px solid #7086af;padding-left:10px;font-size:13px}
+.caption{display:block;font-size:12px;font-weight:650;color:var(--quiet)}
+summary{cursor:pointer;text-decoration:underline;display:inline-flex;align-items:center;gap:4px;color:var(--blue);text-underline-offset:3px;font-size:13px}
+.audit{border-top:1px solid var(--line);padding-top:8px}
+.empty{text-align:center;padding:18px 8px;color:var(--quiet);font-size:13px;text-wrap:balance}
+.empty svg{width:32px;height:32px;color:var(--blue)}
+h2{color:var(--ink);font-size:16px;margin-bottom:6px}
+#jump{position:absolute;top:7px;align-self:center;background:#315bdf;padding:0 14px;border-radius:20px;box-shadow:0 3px 14px #0006}
+footer{border-top:1px solid var(--line);padding:5px 10px 9px;background:#151e31}
+#drawer{width:100%;color:var(--blue);justify-content:start}
+#drawer svg:last-child{margin-left:auto}
+#drawer[aria-expanded=true] svg:last-child{transform:rotate(180deg)}
+#ticker{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;padding:0 7px;color:var(--text);font-size:13px}
+#turns{max-height:min(17dvh,148px);padding:0 7px;font-size:13px}
+#turns p{margin:3px 0 9px}
+em{color:var(--quiet)}
+@keyframes signal{50%{box-shadow:0 0 0 4px #59edc41c}}
+@keyframes arrive{from{opacity:.7;transform:translateY(-4px)}}
+.new{animation:arrive 180ms ease-out}
+@media(max-width:380px){nav{padding:0 7px}nav button{flex-direction:column;gap:1px;padding:3px 0}header{padding-inline:4px}#stop{padding:0 5px;margin:0}}
+@media(prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
+</style>
+<svg style="display:none" aria-hidden="true" viewBox="0 0 24 24">
+<defs>
+<symbol id="mark" viewBox="0 0 32 32"><path stroke-width="3.5" d="M3 14v5m6-12v18m6-22v11m0 7 5 5 10-17"/></symbol>
+<symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></symbol>
+<symbol id="cross" viewBox="0 0 24 24"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8zM9 9l6 6m0-6-6 6"/></symbol>
+<symbol id="half" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path fill="currentColor" d="M12 2a10 10 0 0 0 0 20Z"/></symbol>
+<symbol id="question" viewBox="0 0 24 24"><path d="M12 1 23 12 12 23 1 12zM9.5 9a2.5 2.5 0 1 1 4 2L12 12.5v1m0 3h.01"/></symbol>
+<symbol id="out" viewBox="0 0 24 24"><path d="M6 18 19 5M7 5h12v12"/></symbol>
+<symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+<symbol id="lines" viewBox="0 0 24 24"><path d="M3 5h18M3 12h13M3 19h8"/></symbol>
+</defs></svg>
+<section aria-label="Fact-check en vivo" lang="es-AR">
+<header>
+<button id="handle" aria-label="Mover con las flechas" title="Arrastrá o usá las flechas"><svg aria-hidden="true"><use href="#mark"/></svg></button>
+<button id="status" aria-controls="server" aria-expanded="false"><span role="status"></span>⌄</button>
+<button id="expand"></button>
+<button id="stop">Detener</button>
+<button id="collapse" aria-label="Minimizar" title="Minimizar"><svg viewBox="0 0 24 24"><path d="M4 14h16"/></svg></button>
+<button id="close" aria-label="Cerrar" title="Cerrar"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+</header>
+<label id="server" hidden>Servidor<input spellcheck="false" value="ws://127.0.0.1:8787/ws/session"></label>
+<p id="alert" role="alert" hidden></p>
+<p id="hint" hidden>Reproducí el ejemplo o capturá la pestaña del video.</p>
+<div class="actions"><button id="capture">Capturar pestaña</button><button id="replay">Reproducir ejemplo</button></div>
+<nav role="tablist" aria-label="Carriles de alertas">
+<button role="tab" id="fact" aria-controls="feed">Fact-check<span class="count"></span></button>
+<button role="tab" id="rhetoric" aria-controls="feed">Retórica<span class="count"></span></button>
+<button role="tab" id="contradiction" aria-controls="feed">Contradicciones<span class="count"></span></button>
+</nav>
+<div id="body"><div id="feed" role="tabpanel" tabindex="0"></div><button id="jump" hidden></button></div>
+<footer>
+<button id="drawer" aria-controls="turns" aria-expanded="false"><svg aria-hidden="true"><use href="#wave"/></svg>Transcripción<svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
+<p id="ticker"></p><div id="turns" tabindex="0" aria-label="Transcripción" hidden></div>
+</footer>
+</section>
+</template></div>
+<script>
+document.querySelector('#rings').innerHTML=Array.from({length:64},(_,i)=>
+ '<ellipse rx="'+(175+i*4)+'" ry="'+(420+i*3)+'" transform="rotate('+i*.85+')" opacity="'+(.22+i*.009)+'"/>').join('');
+const host=document.querySelector('#host'), root=host.shadowRoot;
+const $=selector=>root.querySelector(selector), tabs=[...root.querySelectorAll('[role=tab]')];
+const state=document.querySelector('#state'), restore=document.querySelector('#restore');
+const panel=$('section'), feed=$('#feed'), turns=$('#turns'), header=$('header');
+const icon=id=>'<svg aria-hidden="true"><use href="#'+id+'"/></svg>';
+const ipc=['INDEC · Índice de precios al consumidor','https://www.indec.gob.ar/indec/web/Nivel4-Tema-3-5-31'];
+const census=['INDEC · Censo 2022','https://www.indec.gob.ar/indec/web/Nivel4-Tema-2-41-165'];
+const facts=[
+ ['Refutado','refuted','cross',96,0,'12:08–12:14','En diciembre la inflación fue del dos por ciento.','El IPC nacional subió un 2% en diciembre de 2023.','El INDEC registró una suba mensual del 25,5% en diciembre de 2023.',ipc,1842,true],
+ ['Respaldado','supported','check',98,1,'11:46–11:53','Ya somos más de 46 millones.','La Argentina superó los 46 millones de habitantes en el Censo 2022.','El recuento definitivo registró 46.234.830 habitantes.',census,2120,true],
+ ['Engañoso','misleading','half',89,0,'11:20–11:27','En enero bajaron los precios porque bajó la inflación.','El nivel general de precios cayó en enero de 2024.','La inflación mensual pasó del 25,5% al 20,6%. Los precios siguieron subiendo, a un ritmo menor.',ipc,970,false],
+ ['Incierto','uncertain','question',58,1,'10:52–10:59','En este barrio ya viven cincuenta mil personas.','El barrio tiene 50.000 habitantes en la actualidad.','El dato publicado corresponde a todo el municipio. No permite confirmar la cifra del barrio.',census,2630,true]
+];
+const other=[
+ ['No responde',92,0,'9:39–9:45','Lo importante es que volvamos a crecer.','Le preguntaron cuánto costaría la obra. Dio un objetivo general sin mencionar el costo.'],
+ ['Falso dilema',87,1,'8:10–8:16','O aprobamos este proyecto o cerramos todas las escuelas.','Presenta dos opciones como las únicas posibles sin explicar por qué descarta otras medidas.']
+];
+const pair=['Posible contradicción',84,0,'9:02–9:08','Este año no vamos a subir el boleto.','Las dos respuestas se refieren al mismo año y al mismo servicio.'];
+const names=['Julia Ríos','Martín Paz'];
+const earlier='En marzo de este año vamos a subir el boleto.';
+const meta=(who,t)=>'<div class="row"><span class="voice '+(who?'alt':'')+'">'+names[who]+'</span><time>'+t+'</time></div>';
+const quote=(w,t,q)=>'<div>'+meta(w,t)+'<blockquote>“'+q+'”</blockquote></div>';
+const badge=(label,confidence,style='',symbol='')=>'<div class="row"><strong class="verdict '+style+'">'+(symbol?icon(symbol):'')+label+'</strong><span class="confidence">Confianza '+confidence+'%</span></div>';
+function fact([label,style,symbol,c,w,t,q,claim,why,[title,url],ms,review]){
+ return '<article class="card">'+badge(label,c,style,symbol)+quote(w,t,q)+
+ '<p class="claim"><span class="caption">Afirmación chequeada</span>'+claim+'</p><p>'+why+'</p>'+
+ '<div class="sources"><span class="caption">Fuentes</span><details><summary>'+title+' ⌄</summary><code>'+url+'</code></details></div>'+
+ '<div class="row audit"><span>'+(review?'revisado':'sin revisión')+'</span><span class="latency" aria-label="Tiempo de chequeo: '+ms+' milisegundos">'+ms+' ms</span></div></article>'
+}
+function secondary([label,c,w,t,q,why],compare=false){
+ return '<article class="card secondary">'+badge(label,c)+quote(w,t,q)+(compare?'<div class="previous"><div class="row"><strong>Antes</strong><time>3:15–3:21</time></div><blockquote>“'+earlier+'”</blockquote></div>':'')+'<p>'+why+'</p></article>'
+}
+const empty=['Todavía no hay chequeos con fuentes.','Todavía no hay evasiones ni falacias.','Todavía no hay posibles contradicciones.'];
+let lane=0, offsets, cards, unread, active, data, latest, timer, compact=false;
+function updateCounts(){
+ tabs.forEach((tab,i)=>tab.querySelector('span').textContent=cards[i].length);
+ const label=latest?'Último veredicto: '+latest[0]:'Sin veredictos';
+ $('#expand').innerHTML='<span>'+unread+'</span>'+(latest?'<strong class="'+latest[1]+'">'+icon(latest[2])+'</strong>':'')+'↗';
+ $('#expand').title='Ampliar · Chequeos nuevos: '+unread+' · '+label;
+ $('#expand').setAttribute('aria-label',$('#expand').title);
+ $('#jump').hidden=lane!==0||!unread;
+ $('#jump').textContent='↑ '+unread+(unread===1?' chequeo nuevo':' chequeos nuevos');
+}
+function readTop(){
+ if(!compact&&!host.hidden&&lane===0&&feed.scrollTop<=4&&unread){unread=0;updateCounts()}
+}
+function showLane(i){
+ if(offsets) offsets[lane]=feed.scrollTop;
+ lane=i;
+ tabs.forEach((tab,n)=>{tab.setAttribute('aria-selected',n===i);tab.tabIndex=n===i?0:-1});
+ feed.setAttribute('aria-labelledby',tabs[i].id);
+ feed.innerHTML=cards[i].join('')||'<div class="empty">'+(i===0?icon('mark')+'<h2>Fact-checking en vivo con fuentes</h2><p>Cita textual, afirmación reescrita, veredicto y fuentes.</p><br>':'')+empty[i]+'</div>';
+ feed.scrollTop=offsets?.[i]||0;
+ restoreAnchor();readTop();updateCounts();
+}
+feed.onscroll=readTop;
+$('#jump').onclick=()=>{feed.scrollTop=0;readTop();feed.focus()};
+tabs.forEach((tab,i)=>{
+ tab.onclick=()=>showLane(i);
+ tab.onkeydown=e=>{
+  const n={ArrowLeft:(i+2)%3,ArrowRight:(i+1)%3,Home:0,End:2}[e.key];
+  if(n!==undefined){e.preventDefault();tabs[n].focus();showLane(n)}
+ };
+});
+function transcript(){
+ const lines=[[0,'3:15–3:21',earlier],...[other[1],pair,other[0]].map(a=>a.slice(2,5)),...facts.map(a=>a.slice(4,7)).reverse()];
+ if(active) lines.push([1,'12:20–12:23','¿Hablás de diciembre de 2023?',true]);
+ const placeholder='La transcripción aparece acá. Si dos voces son la misma persona, las etiquetas se corrigen después.';
+ turns.innerHTML=data?lines.map(([w,t,q,p])=>meta(w,t)+'<p>'+(p?'<em>'+q+'</em>':q)+'</p>').join(''):placeholder;
+ const [who,,words]=lines.at(-1);
+ $('#ticker').textContent=data?names[who]+' · '+words:placeholder;
+}
+function drawer(open){
+ $('#drawer').setAttribute('aria-expanded',open);
+ turns.hidden=!open;$('#ticker').hidden=open;
+ if(open) turns.scrollTop=turns.scrollHeight;
+}
+$('#drawer').onclick=()=>drawer(turns.hidden);
+function server(open){
+ $('#status').setAttribute('aria-expanded',open);
+ $('#server').hidden=!open;
+}
+$('#status').onclick=()=>{
+ if(compact) minimize(false);
+ server($('#server').hidden);
+ if(!$('#server').hidden) $('input').focus();
+};
+$('input').onblur=e=>e.target.value=e.target.value.trim()||e.target.defaultValue;
+$('input').onkeydown=e=>{if(e.key==='Enter'){e.target.blur();server(false);$('#status').focus()}};
+function position(x,y){
+ const clamp=(n,max)=>Math.max(8,Math.min(n,max-8));
+ host.style.left=clamp(x,innerWidth-host.offsetWidth)+'px';
+ host.style.top=clamp(y,innerHeight-host.offsetHeight)+'px';
+ host.style.right='auto';
+}
+function keepVisible(){if(!host.hidden)position(host.offsetLeft,host.offsetTop)}
+new ResizeObserver(keepVisible).observe(host);
+window.onresize=keepVisible;
+let drag;
+header.onpointerdown=e=>{
+ if(e.button!==0||!e.isPrimary||e.target.closest('button:not(#handle)'))return;
+ drag=[e.clientX-host.offsetLeft,e.clientY-host.offsetTop];
+ header.setPointerCapture(e.pointerId);
+};
+header.onpointermove=e=>{if(drag)position(e.clientX-drag[0],e.clientY-drag[1])};
+header.onlostpointercapture=()=>drag=null;
+$('#handle').onkeydown=e=>{
+ const step=e.shiftKey?40:10;
+ const delta={ArrowUp:[0,-step],ArrowDown:[0,step],ArrowLeft:[-step,0],ArrowRight:[step,0]}[e.key];
+ if(delta){e.preventDefault();position(host.offsetLeft+delta[0],host.offsetTop+delta[1])}
+};
+let savedTop=0, pendingAnchor=false;
+function restoreAnchor(){
+ if(!pendingAnchor||compact||host.hidden||lane)return;
+ feed.scrollTop+=feed.children[1].offsetTop-feed.firstElementChild.offsetTop;
+ pendingAnchor=false;
+}
+function minimize(value){
+ if(value===compact)return;
+ const rect=host.getBoundingClientRect();
+ if(value){savedTop=feed.scrollTop;server(false)}
+ compact=value;panel.classList.toggle('pill',value);
+ position(rect.left+rect.width/2>innerWidth/2?rect.right-host.offsetWidth:rect.left,rect.top);
+ if(!value){feed.scrollTop=savedTop;restoreAnchor();readTop()}
+}
+$('#collapse').onclick=()=>{minimize(true);$('#expand').focus()};
+$('#expand').onclick=()=>{minimize(false);$('#collapse').focus()};
+$('#close').onclick=()=>{host.hidden=true;restore.hidden=false;restore.focus()};
+restore.onclick=()=>{host.hidden=false;restore.hidden=true;$('#handle').focus();keepVisible();restoreAnchor();readTop()};
+function arrive(){
+ latest=facts[0];
+ cards[0].unshift(fact(latest));
+ const follow=!compact&&!host.hidden&&!lane&&feed.scrollTop<=4;
+ if(!follow) unread++;
+ pendingAnchor=!!(lane?offsets[0]:compact?savedTop:host.hidden&&feed.scrollTop);
+ if(!compact&&!host.hidden&&!lane)pendingAnchor=false;
+ if(!lane){
+  const old=feed.firstElementChild, top=old.offsetTop;
+  feed.insertAdjacentHTML('afterbegin',cards[0][0]);
+  if(follow)feed.firstElementChild.classList.add('new');
+  else if(!compact&&!host.hidden)feed.scrollTop+=old.offsetTop-top;
+ }
+ updateCounts();
+}
+function render(s){
+ clearTimeout(timer);
+ pendingAnchor=false;state.value=s;host.hidden=false;restore.hidden=true;minimize(false);
+ const offline=s==='offline', busy=s==='connecting', failed=s==='error';
+ active=['live','pill','empty','replay','arrival','merge'].includes(s);
+ data=(active&&s!=='empty')||s==='stopped'||offline;
+ panel.classList.toggle('active',active);
+ panel.classList.toggle('warning',offline||failed);
+ const status=({idle:'en espera',offline:'sin conexión',connecting:'conectando',error:'error',stopped:'detenido',replay:'reproduciendo'})[s]||'escuchando';
+ $('#status span').textContent=status;
+ $('#status').title='Servidor · '+(offline||busy?status:'en línea');
+ $('#status').setAttribute('aria-label',status+' · '+$('#status').title);
+ server(offline);
+ $('#alert').hidden=!offline&&!failed;
+ $('#alert').textContent=offline?'No se pudo conectar al servidor local. Revisá la dirección del servidor.':failed?'No se pudo capturar la pestaña. Con el video en pantalla, hacé clic en el ícono de la extensión y después tocá Capturar pestaña.':'';
+ $('#hint').hidden=s!=='idle';
+ $('#stop').hidden=!active;$('.actions').hidden=active;
+ $('#capture').disabled=$('#replay').disabled=offline||busy;
+ names[1]='Martín Paz';
+ const visible=data?facts.slice(s==='arrival'?1:0):[];
+ cards=data?[visible.map(fact),other.map(a=>secondary(a)),[secondary(pair,true)]]:[[],[],[]];
+ latest=visible[0];unread=0;offsets=null;
+ transcript();drawer(s==='merge');showLane(0);offsets=[0,0,0];panel.scrollTop=0;
+ if(s==='pill'){minimize(true);unread=2;updateCounts()}
+ if(s==='arrival'){
+  feed.scrollTop=feed.children[1].offsetTop-feed.firstElementChild.offsetTop;
+  timer=setTimeout(arrive,1400);
+ }
+ if(s==='merge'){
+  // Only the recent utterances carry the temporary speaker identity.
+  [feed.querySelector('.alt'),...Array.from(turns.querySelectorAll('.alt')).slice(-2)].forEach(el=>{
+   el.textContent='Voz 3';el.classList.add('temporary');
+  });
+  cards[0][1]=feed.children[1].outerHTML;
+  $('#ticker').textContent=$('#ticker').textContent.replace('Martín Paz','Voz 3');
+  feed.scrollTop=feed.children[1].offsetTop-feed.firstElementChild.offsetTop;
+  timer=setTimeout(()=>{
+   cards[0]=facts.map(fact);cards[1]=other.map(a=>secondary(a));
+   root.querySelectorAll('.temporary').forEach(el=>{el.textContent=names[1];el.classList.remove('temporary')});
+   $('#ticker').textContent=$('#ticker').textContent.replace('Voz 3',names[1]);
+  },2200);
+ }
+}
+$('#capture').onclick=()=>render('live');
+$('#replay').onclick=()=>render('replay');
+$('#stop').onclick=()=>{
+ if(state.value!=='merge')clearTimeout(timer);
+ state.value='stopped';active=false;
+ panel.classList.remove('active');
+ $('#status span').textContent='detenido';
+ $('#status').setAttribute('aria-label','detenido · Servidor · en línea');
+ $('#stop').hidden=true;$('.actions').hidden=false;
+ $('#capture').focus();
+};
+state.onchange=()=>render(state.value);
+document.querySelector('#next').onclick=()=>render(state.options[(state.selectedIndex+1)%state.length].value);
+render('live');
+</script>
+</html>

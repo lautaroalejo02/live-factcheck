@@ -1,0 +1,26 @@
+{
+  "id": "srch_news_only",
+  "results": [
+    {
+      "title": "Un blog dice que la inflación es del 2%",
+      "url": "https://inflacion-facil.example-blog.com/post/dos-por-ciento",
+      "snippet": "Según este blog, la inflación anual sería del dos por ciento.",
+      "date": "2026-12-10",
+      "last_updated": null
+    },
+    {
+      "title": "La inflación de noviembre fue 2,1% mensual",
+      "url": "https://www.infobae.com/economia/2026/12/12/inflacion-noviembre/",
+      "snippet": "El dato mensual fue 2,1% y la variación interanual llegó a 31,4%.",
+      "date": "2026-12-12",
+      "last_updated": null
+    },
+    {
+      "title": "Otra nota sobre el dólar",
+      "url": "https://www.example-news.com.ar/economia/dolar",
+      "snippet": "El dólar blue cerró estable.",
+      "date": null,
+      "last_updated": null
+    }
+  ]
+}
