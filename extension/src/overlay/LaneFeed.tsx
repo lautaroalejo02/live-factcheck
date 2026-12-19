@@ -21,6 +21,7 @@ export function LaneFeed({
   onLane,
   voices,
   visible,
+  ready,
   unread,
   views,
   onViewedTop,
@@ -31,6 +32,8 @@ export function LaneFeed({
   voices: Map<string, number>;
   /** False while the monitor is minimized: the feed has no box, so nothing can be measured. */
   visible: boolean;
+  /** False until the engine's first state lands. What is already there is not an arrival. */
+  ready: boolean;
   unread: number;
   /** Per-lane reader positions. Mutated in place; it outlives this component. */
   views: Record<AlertLane, LaneView>;
@@ -53,13 +56,14 @@ export function LaneFeed({
   const cards = useMemo(() => alerts.filter((alert) => alert.lane === lane).reverse(), [alerts, lane]);
   const idsKey = cards.map((alert) => alert.alert_id).join("|");
 
-  // Only a check that shows up in the lane being read animates in. Switching lanes does not.
+  // Only a check that shows up in the lane being read animates in. Switching lanes does not,
+  // and neither does the whole list when the first state lands in a view that just mounted.
   const known = shown.current?.lane === lane ? shown.current.ids : null;
   const isArriving = (alert: AlertCard) => visible && known !== null && !known.has(alert.alert_id);
 
   useLayoutEffect(() => {
     const feed = feedRef.current;
-    shown.current = { lane, ids: new Set(idsKey ? idsKey.split("|") : []) };
+    shown.current = ready ? { lane, ids: new Set(idsKey ? idsKey.split("|") : []) } : null;
     // An empty feed is a state not loaded yet (the widget was just shown); keep the saved view.
     if (!feed || !visible || cards.length === 0) {
       return;
@@ -69,7 +73,7 @@ export function LaneFeed({
     if (lane === "fact_check" && feed.scrollTop <= TOP_SLACK_PX) {
       onViewedTop();
     }
-  }, [lane, idsKey, visible, views, onViewedTop]);
+  }, [lane, idsKey, visible, ready, views, onViewedTop]);
 
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const last = COPY.lanes.length - 1;
