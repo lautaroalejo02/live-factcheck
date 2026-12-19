@@ -1,102 +1,177 @@
+import { useLayoutEffect, useMemo, useRef, type KeyboardEvent } from "react";
+
 import type { AlertCard, AlertLane } from "../protocol";
-import { COPY, verdictLabel } from "./copy";
-import { formatConfidence, formatLatency, formatTimestamp } from "./format";
+import { AlertCardView } from "./Cards";
+import { COPY } from "./copy";
+import { MarkIcon } from "./icons";
+
+const PANEL_ID = "lane-panel";
+
+/** Where a lane's reader was: pinned to the newest card, or on a card at an offset. */
+interface LaneView {
+  atTop: boolean;
+  anchorId: string | null;
+  offset: number;
+}
+
+const TOP: LaneView = { atTop: true, anchorId: null, offset: 0 };
+
+function measure(feed: HTMLElement): LaneView {
+  if (feed.scrollTop <= 2) {
+    return TOP;
+  }
+  const feedTop = feed.getBoundingClientRect().top;
+  for (const card of feed.querySelectorAll<HTMLElement>("[data-alert-id]")) {
+    const box = card.getBoundingClientRect();
+    if (box.bottom > feedTop) {
+      return { atTop: false, anchorId: card.dataset["alertId"] ?? null, offset: box.top - feedTop };
+    }
+  }
+  return TOP;
+}
+
+/** Put the first visible card back where the reader saw it, found by id. */
+function restore(feed: HTMLElement, view: LaneView): LaneView {
+  if (view.atTop || view.anchorId === null) {
+    feed.scrollTop = 0;
+    return TOP;
+  }
+  const card = Array.from(feed.querySelectorAll<HTMLElement>("[data-alert-id]")).find(
+    (item) => item.dataset["alertId"] === view.anchorId,
+  );
+  if (!card) {
+    feed.scrollTop = 0;
+    return TOP;
+  }
+  feed.scrollTop += card.getBoundingClientRect().top - feed.getBoundingClientRect().top - view.offset;
+  return view;
+}
 
 export function AlertList({
   alerts,
   lane,
   onLane,
+  voices,
 }: {
   alerts: AlertCard[];
   lane: AlertLane;
   onLane: (lane: AlertLane) => void;
+  voices: Map<string, number>;
 }) {
-  const visible = alerts.filter((alert) => alert.lane === lane);
-  const hero = lane === "fact_check";
+  const feedRef = useRef<HTMLElement>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const views = useRef<Record<AlertLane, LaneView>>({
+    fact_check: TOP,
+    rhetoric: TOP,
+    contradiction: TOP,
+  });
+  const shown = useRef<{ lane: AlertLane; ids: Set<string> } | null>(null);
+
+  const counts = useMemo(() => {
+    const totals: Record<AlertLane, number> = { fact_check: 0, rhetoric: 0, contradiction: 0 };
+    for (const alert of alerts) {
+      totals[alert.lane] += 1;
+    }
+    return totals;
+  }, [alerts]);
+
+  // Newest first. The server sends them oldest first.
+  const visible = useMemo(() => alerts.filter((alert) => alert.lane === lane).reverse(), [alerts, lane]);
+  const idsKey = visible.map((alert) => alert.alert_id).join("|");
+
+  // Only a check that shows up in the lane being read animates in. Switching lanes does not.
+  const known = shown.current?.lane === lane ? shown.current.ids : null;
+  const isArriving = (alert: AlertCard) => known !== null && !known.has(alert.alert_id);
+
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (!feed) {
+      return;
+    }
+    // Arrivals only ever add cards above or in another lane, so the saved view still holds.
+    views.current[lane] = restore(feed, views.current[lane]);
+    shown.current = { lane, ids: new Set(idsKey ? idsKey.split("|") : []) };
+  }, [lane, idsKey]);
+
+  function onKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const last = COPY.lanes.length - 1;
+    const target = {
+      ArrowLeft: index === 0 ? last : index - 1,
+      ArrowRight: index === last ? 0 : index + 1,
+      Home: 0,
+      End: last,
+    }[event.key];
+    const next = target === undefined ? undefined : COPY.lanes[target];
+    if (target === undefined || !next) {
+      return;
+    }
+    event.preventDefault();
+    onLane(next.id);
+    tabRefs.current[target]?.focus();
+  }
+
   return (
-    <section className={hero ? "alerts hero-lane" : "alerts"}>
-      <div className="tabs" role="tablist" aria-label="Carriles de alertas">
-        {COPY.lanes.map((item) => {
-          const count = alerts.filter((alert) => alert.lane === item.id).length;
+    <>
+      <div className="tabs" role="tablist" aria-label={COPY.lanesLabel}>
+        {COPY.lanes.map((item, index) => {
           const selected = item.id === lane;
-          const className = ["tab", item.id === "fact_check" ? "hero" : "secondary", selected ? "selected" : ""]
-            .filter(Boolean)
-            .join(" ");
           return (
             <button
               key={item.id}
+              ref={(node) => {
+                tabRefs.current[index] = node;
+              }}
               type="button"
               role="tab"
+              id={`tab-${item.id}`}
               aria-selected={selected}
-              className={className}
+              aria-controls={PANEL_ID}
+              tabIndex={selected ? 0 : -1}
+              className={item.id === "fact_check" ? "tab hero" : "tab"}
               onClick={() => onLane(item.id)}
+              onKeyDown={(event) => onKeyDown(event, index)}
             >
               {item.title}
-              <span>
-                {item.hint} · {count}
-              </span>
+              <span className="count">{counts[item.id]}</span>
             </button>
           );
         })}
       </div>
-      {hero ? (
-        <header className="hero-copy">
-          <h2>{COPY.heroTitle}</h2>
-          <p>{COPY.heroHint}</p>
-        </header>
-      ) : null}
-      {visible.length === 0 ? (
-        <p className="empty">{COPY.empty[lane]}</p>
-      ) : (
-        <ul className="cards">
-          {visible.map((alert) => (
-            <li key={alert.alert_id} className={`card lane-${alert.lane}`}>
-              <div className="badge-row">
-                <strong className={`badge verdict verdict-${alert.verdict}`}>{verdictLabel(alert.verdict)}</strong>
-                <span className="badge">{formatConfidence(alert.confidence)}</span>
-                {alert.lane === "fact_check" && alert.latency_ms !== undefined ? (
-                  <span className="badge latency">{formatLatency(alert.latency_ms)}</span>
-                ) : null}
-              </div>
-              <p className="meta">
-                {alert.speaker_label} · {formatTimestamp(alert.start_ms)}–{formatTimestamp(alert.end_ms)}
-                {alert.escalated ? ` · ${COPY.reviewed}` : ""}
-              </p>
-              <blockquote>{alert.quote}</blockquote>
-              {alert.related_quote ? (
-                <blockquote className="related">
-                  <span>
-                    {COPY.earlier} · {formatTimestamp(alert.related_start_ms ?? 0)}–
-                    {formatTimestamp(alert.related_end_ms ?? 0)}
-                  </span>
-                  {alert.related_quote}
-                </blockquote>
-              ) : null}
-              {alert.standalone_claim ? (
-                <p className="claim">
-                  <span>{COPY.checkedClaim}</span>
-                  {alert.standalone_claim}
-                </p>
-              ) : null}
-              <p className="explanation">{alert.explanation}</p>
-              {alert.sources && alert.sources.length > 0 ? (
-                <>
-                  <p className="sources-label">{COPY.sources}</p>
-                  <ul className="sources">
-                    {alert.sources.map((source) => (
-                      <li key={source.url}>
-                        <a href={source.url} target="_blank" rel="noreferrer">
-                          {source.title}
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+      <section
+        ref={feedRef}
+        className="feed"
+        role="tabpanel"
+        id={PANEL_ID}
+        aria-labelledby={`tab-${lane}`}
+        tabIndex={0}
+        onScroll={(event) => {
+          views.current[lane] = measure(event.currentTarget);
+        }}
+      >
+        {visible.length === 0 ? (
+          <div className="empty">
+            {lane === "fact_check" ? (
+              <>
+                <MarkIcon />
+                <h2>{COPY.heroTitle}</h2>
+                <p>{COPY.heroHint}</p>
+              </>
+            ) : null}
+            <p>{COPY.empty[lane]}</p>
+          </div>
+        ) : (
+          <ol className="cards">
+            {visible.map((alert) => (
+              <AlertCardView
+                key={alert.alert_id}
+                alert={alert}
+                voice={voices.get(alert.speaker_id)}
+                arriving={isArriving(alert)}
+              />
+            ))}
+          </ol>
+        )}
+      </section>
+    </>
   );
 }

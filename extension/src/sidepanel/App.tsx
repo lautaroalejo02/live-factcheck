@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { startTabCapture, type CaptureHandle } from "../capture/tabCapture";
 import { DEFAULT_BACKEND_URL, type AlertLane } from "../protocol";
 import { SessionClient, type ConnectionState } from "../session";
-import { AlertList } from "./AlertList";
-import { COPY, sessionLabel } from "./copy";
+import { COPY } from "./copy";
+import { isActiveSession } from "./Masthead";
+import { PanelView } from "./PanelView";
 import { INITIAL_PANEL, applyEvent } from "./state";
-import { Transcript } from "./Transcript";
+
+type Start = "replay" | "live";
 
 function captureErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : "";
@@ -20,98 +22,156 @@ function captureErrorMessage(error: unknown): string {
 export function App() {
   const [url, setUrl] = useState(DEFAULT_BACKEND_URL);
   const [draft, setDraft] = useState(DEFAULT_BACKEND_URL);
-  const [connection, setConnection] = useState<ConnectionState>("offline");
+  // Never "offline" before the first attempt, so the panel does not flash the failure alert.
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [attempt, setAttempt] = useState(0);
+  const [serverOpen, setServerOpen] = useState(false);
   const [panel, setPanel] = useState(INITIAL_PANEL);
   const [lane, setLane] = useState<AlertLane>("fact_check");
-  const [capturing, setCapturing] = useState(false);
   const clientRef = useRef<SessionClient | null>(null);
   const captureRef = useRef<CaptureHandle | null>(null);
+  // A start waiting for a fresh socket to open.
+  const pendingRef = useRef<Start | null>(null);
+  const previousSession = useRef(panel.sessionState);
 
-  useEffect(() => {
+  function stopCapture() {
+    captureRef.current?.stop();
+    captureRef.current = null;
+  }
+
+  function openClient(target: string) {
+    clientRef.current?.close();
     const client = new SessionClient(
-      url,
-      (event) => setPanel((current) => applyEvent(current, event)),
-      setConnection,
+      target,
+      (event) => {
+        if (clientRef.current === client) {
+          setPanel((current) => applyEvent(current, event));
+        }
+      },
+      (state) => {
+        if (clientRef.current !== client) {
+          return;
+        }
+        setConnection(state);
+        if (state === "offline") {
+          pendingRef.current = null;
+        }
+        if (state === "open") {
+          const start = pendingRef.current;
+          pendingRef.current = null;
+          if (start === "replay") {
+            client.replay();
+          } else if (start === "live") {
+            client.startLive();
+          }
+        }
+      },
     );
     clientRef.current = client;
     client.connect();
+  }
+
+  useEffect(() => {
+    openClient(url);
     return () => {
-      captureRef.current?.stop();
-      captureRef.current = null;
-      client.close();
+      pendingRef.current = null;
+      stopCapture();
+      clientRef.current?.close();
+      clientRef.current = null;
     };
-  }, [url]);
+    // `openClient` only reads refs and state setters, so it stays out of the deps.
+  }, [url, attempt]);
+
+  // Connection and session status stay separate. A session cannot outlive its socket,
+  // so a drop ends the live one locally and keeps what it already found.
+  useEffect(() => {
+    if (connection === "offline") {
+      stopCapture();
+      setServerOpen(true);
+      setPanel((current) =>
+        isActiveSession(current.sessionState)
+          ? applyEvent(current, { type: "session.status", state: "stopped" })
+          : current,
+      );
+    } else if (connection === "open") {
+      setServerOpen(false);
+    }
+  }, [connection]);
+
+  // Release the tab when the server ends a live session on its own.
+  useEffect(() => {
+    const was = previousSession.current;
+    previousSession.current = panel.sessionState;
+    if (isActiveSession(was) && !isActiveSession(panel.sessionState)) {
+      stopCapture();
+    }
+  }, [panel.sessionState]);
+
+  function applyUrl() {
+    const next = draft.trim() || DEFAULT_BACKEND_URL;
+    setDraft(next);
+    if (next !== url) {
+      setUrl(next);
+    } else if (connection === "offline") {
+      setAttempt((count) => count + 1);
+    }
+  }
+
+  // A socket that already ran a session is spent: the backend refuses a second replay on it.
+  const spent = panel.sessionState !== "idle";
+
+  function startOnFreshSocket(start: Start) {
+    pendingRef.current = start;
+    setPanel(INITIAL_PANEL);
+    openClient(url);
+  }
+
+  function replay() {
+    if (spent) {
+      startOnFreshSocket("replay");
+    } else {
+      clientRef.current?.replay();
+    }
+  }
 
   async function armCapture() {
     setPanel((current) => ({ ...current, error: null }));
+    stopCapture();
     try {
       // Capture first. A live session without audio leaves an idle Scribe socket open.
-      const handle = await startTabCapture((pcm, timestampMs) => {
+      captureRef.current = await startTabCapture((pcm, timestampMs) => {
         clientRef.current?.sendPcm(pcm, timestampMs);
       });
-      captureRef.current = handle;
-      clientRef.current?.startLive();
-      setCapturing(true);
+      if (spent) {
+        startOnFreshSocket("live");
+      } else {
+        clientRef.current?.startLive();
+      }
     } catch (error) {
       const message = captureErrorMessage(error);
       setPanel((current) => ({ ...current, error: message }));
-      setCapturing(false);
     }
   }
 
   function stopAll() {
-    captureRef.current?.stop();
-    captureRef.current = null;
-    setCapturing(false);
+    stopCapture();
     clientRef.current?.stop();
   }
 
   return (
-    <div className="app">
-      <header className="top">
-        <div>
-          <p className="kicker">{COPY.kicker}</p>
-          <h1>{COPY.title}</h1>
-        </div>
-        <span className={`pill ${connection}`}>{COPY.connection[connection]}</span>
-      </header>
-      <label className="url">
-        {COPY.backend}
-        <input
-          value={draft}
-          spellCheck={false}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={() => {
-            const next = draft.trim() || DEFAULT_BACKEND_URL;
-            setDraft(next);
-            setUrl(next);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.currentTarget.blur();
-            }
-          }}
-        />
-      </label>
-      <div className="controls">
-        <button type="button" onClick={() => clientRef.current?.replay()} disabled={connection !== "open"}>
-          {COPY.replay}
-        </button>
-        <button type="button" onClick={() => void armCapture()} disabled={connection !== "open" || capturing}>
-          {COPY.capture}
-        </button>
-        <button type="button" className="quiet" onClick={stopAll}>
-          {COPY.stop}
-        </button>
-      </div>
-      <p className="status">
-        {sessionLabel(panel.sessionState)}
-        {panel.detail ? ` — ${panel.detail}` : ""}
-      </p>
-      {panel.error ? <p className="banner">{panel.error}</p> : null}
-      <Transcript lines={panel.lines} />
-      <AlertList alerts={panel.alerts} lane={lane} onLane={setLane} />
-      <footer>{COPY.footer}</footer>
-    </div>
+    <PanelView
+      panel={panel}
+      connection={connection}
+      lane={lane}
+      onLane={setLane}
+      serverOpen={serverOpen}
+      onToggleServer={() => setServerOpen((open) => !open)}
+      draft={draft}
+      onDraft={setDraft}
+      onApplyUrl={applyUrl}
+      onCapture={() => void armCapture()}
+      onReplay={replay}
+      onStop={stopAll}
+    />
   );
 }
