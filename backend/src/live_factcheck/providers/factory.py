@@ -4,6 +4,8 @@ Replay does not use this factory. It builds mocks from the fixture so a test
 never needs an API key.
 """
 
+import asyncio
+import logging
 from dataclasses import dataclass
 
 from live_factcheck.config import Settings
@@ -20,6 +22,7 @@ from live_factcheck.providers.base import (
     FactCheckRequest,
     FactCheckResult,
     ProviderNotConfigured,
+    ProviderUnavailable,
     RewriteRequest,
     TriageProvider,
 )
@@ -27,7 +30,15 @@ from live_factcheck.providers.decider import DeciderEvidenceJudge, DeciderTriage
 from live_factcheck.providers.embeddings import HashingEmbedder, RemoteEmbedder
 from live_factcheck.providers.jev import EvidenceJudge, JevEvidenceJudge, JevTriageProvider
 from live_factcheck.providers.perplexity_chat import PerplexityEscalator, PerplexityRewriter, perplexity_chat_url
-from live_factcheck.providers.perplexity_search import PerplexityFastSearch, parse_search_results, render_snippets
+from live_factcheck.providers.perplexity_search import (
+    PerplexityFastSearch,
+    merge_results,
+    parse_search_results,
+    render_snippets,
+)
+from live_factcheck.providers.source_priority import SourcePolicy
+
+logger = logging.getLogger(__name__)
 
 
 class UnconfiguredContradictionJudge(ContradictionJudge):
@@ -58,9 +69,16 @@ def evidence_judge_for(settings: Settings) -> EvidenceJudge:
 
 
 class PerplexityFactChecker(FactChecker):
-    """Perplexity Fast Search, then an evidence judge over the snippets.
+    """Perplexity Fast Search, source ranking, then an evidence judge over the snippets.
 
-    The returned result carries the search `sources` and the rendered snippets
+    One search as before. Its results are re-ranked by source tier (official,
+    international, fact-checker, reference media, the rest), blocked domains
+    are dropped, and the judge sees official snippets tagged. If none of the
+    results is from an authoritative tier, one more search restricted to the
+    priority domains runs, capped by `SOURCE_PRIORITY_SECOND_SEARCH_TIMEOUT_S`;
+    when it is slow, fails, or finds nothing, the first results stand.
+
+    The returned result carries the ranked `sources` and the rendered snippets
     (`evidence`, internal) so the escalator can review the same documents.
     """
 
@@ -70,6 +88,7 @@ class PerplexityFactChecker(FactChecker):
         *,
         search: PerplexityFastSearch | None = None,
         judge: EvidenceJudge | None = None,
+        policy: SourcePolicy | None = None,
     ) -> None:
         self.settings = settings
         self.search = search or PerplexityFastSearch(
@@ -79,15 +98,42 @@ class PerplexityFactChecker(FactChecker):
             country=settings.perplexity_search_country,
         )
         self.judge = judge or evidence_judge_for(settings)
+        self.policy = policy or SourcePolicy.from_settings(settings)
 
     async def check(self, request: FactCheckRequest) -> FactCheckResult:
         if not self.settings.perplexity_api_key.strip():
             raise ProviderNotConfigured("perplexity-fast", "PERPLEXITY_API_KEY")
-        payload = await self.search.search(request.claim)
+        denylist = self.policy.denylist()
+        first = await (
+            self.search.search(request.claim, domain_filter=denylist) if denylist else self.search.search(request.claim)
+        )
+        results = merge_results(first)
+        if self.settings.source_priority_second_search and not self.policy.has_authoritative(results):
+            extra = await self._priority_search(request.claim)
+            if extra is not None:
+                results = merge_results(first, extra)
+        ranked = self.policy.rank_results(results, limit=getattr(self.search, "max_results", None))
+        payload = {**first, "results": ranked}
         sources = parse_search_results(payload)
-        snippets = render_snippets(payload)
+        snippets = render_snippets(payload, self.policy)
         judged = await self.judge.judge(request, snippets)
         return judged.model_copy(update={"sources": sources, "evidence": snippets})
+
+    async def _priority_search(self, claim: str) -> dict[str, object] | None:
+        """The optional second search. None when it is off, times out, or fails: never raises for those."""
+
+        allowlist = self.policy.allowlist()
+        if not allowlist:
+            return None
+        timeout_s = max(0.1, self.settings.source_priority_second_search_timeout_s)
+        try:
+            return await asyncio.wait_for(
+                self.search.search(claim, domain_filter=allowlist, timeout_s=timeout_s),
+                timeout=timeout_s,
+            )
+        except (ProviderUnavailable, TimeoutError) as exc:
+            logger.info("priority-domain search skipped: %s", type(exc).__name__)
+            return None
 
 
 @dataclass

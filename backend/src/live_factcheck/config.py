@@ -62,6 +62,16 @@ class Settings(BaseSettings):
     # Fast Search tuning. Country boosts results (ISO 3166-1 alpha-2); empty omits it.
     perplexity_search_country: str = "AR"
     perplexity_search_max_results: int = 5
+    # Source priority for the fact-check lane (providers/source_priority.py).
+    # Comma-separated domains, optionally `domain:tier` (official, international,
+    # fact_checker, priority, media). Empty uses the curated Argentina list;
+    # a value replaces that list. Blocked domains are dropped from results.
+    source_priority_domains: str = ""
+    source_blocked_domains: str = ""
+    # One extra search restricted to the priority domains, only when the first
+    # search returned none of them. Capped by the timeout below, in seconds.
+    source_priority_second_search: bool = True
+    source_priority_second_search_timeout_s: float = 1.0
     # anthropic | openai | perplexity. All three are first-class. Default is Anthropic.
     chat_provider: str = "anthropic"
     # Operator-set snapshot ids. The scaffold does not guess vendor aliases.
