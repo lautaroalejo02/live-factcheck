@@ -15,7 +15,7 @@ Every track re-runs the commands that cover its files before it is done. No live
 
 Do not redo these unless a track below says you may touch the file:
 
-- Wire protocol and the side-panel reducer behavior for merges
+- Wire protocol and the reducer behavior (`applyAction`, shared by the widget and the side panel) for merges
 - `quote_verbatim`, `should_escalate`, thresholds in `taxonomy.py`
 - DuckDB table names and columns
 - The sample fixture's expected cards (see `test_sample_replay_over_websocket`)
@@ -60,7 +60,7 @@ Verify: `cd backend && python3 -m pytest tests/test_providers.py`
 
 ## P0 — Live fact-checking with sources
 
-This is the hero track. The side panel already opens on Fact-check and shows the verdict badge, rewritten claim, verbatim quote, timestamp, source links, and `latency_ms`. Your job is the live HTTP behind that card. Do not add another search vendor.
+This is the hero track. The floating widget (and the side panel fallback) already opens on Fact-check and shows the verdict badge, rewritten claim, verbatim quote, timestamp, source links, and `latency_ms`. Your job is the live HTTP behind that card. Do not add another search vendor.
 
 Owned:
 
@@ -105,7 +105,7 @@ Status: landed. `EMBEDDING_PROVIDER=perplexity` (`PerplexityEmbedder`) and `loca
 
 Verify: `cd backend && python3 -m pytest tests/test_ledger.py tests/test_replay.py`
 
-## Track E — Capture survives the side panel
+## Track E — Capture survives closing the view
 
 Owned:
 
@@ -113,14 +113,14 @@ Owned:
 - `extension/src/background/**`
 - `extension/manifest.json`
 
-Keep `startTabCapture(onPcm)` working. The side panel calls it and should not need a rewrite. If you move capture to an offscreen document (so audio continues when the panel is closed), the public function may become a message to that document, but PCM must still arrive as `audio.chunk` on the same WebSocket.
+Keep `startTabCapture(onPcm)` working. The offscreen engine calls it, so neither the floating widget nor the side panel needs to know how capture works, and audio continues when either is closed or hidden. PCM must still arrive as `audio.chunk` on the same WebSocket. The service worker injects the widget on an action click (`activeTab` + `scripting`) and opens the side panel only where injection is impossible.
 
 Acceptance:
 
 - `tabCapture` audio is still connected to `AudioContext.destination`.
 - The worklet still outputs 16 kHz mono int16.
 - `npx tsc --noEmit` and `npm run build` succeed.
-- `dist/manifest.json`, `dist/background.js`, `dist/sidepanel.html`, and `dist/pcm-worklet.js` exist.
+- `dist/manifest.json`, `dist/background.js`, `dist/sidepanel.html`, `dist/offscreen.html`, `dist/offscreen.js`, `dist/overlay.js`, and `dist/pcm-worklet.js` exist. `overlay.js` stays one classic script.
 
 Verify: `cd extension && npx tsc --noEmit && npm run build`
 
@@ -128,22 +128,27 @@ Verify: `cd extension && npx tsc --noEmit && npm run build`
 
 Tracks D (embeddings and the contradiction judge) and the rhetoric thresholds already in the pipeline are secondary. The first demo has to shine on fact-checking. Do not add rhetoric or contradiction cards to the Fact-check tab.
 
-## Track F — Side panel polish
+## Track F — Floating widget and side panel polish
 
-The copy is Spanish (Rioplatense labels, verdict badges, Fact-check as the large default tab). Do not switch it back to English and do not make the three tabs equal weight.
+The floating widget is the primary surface; the side panel is the fallback for pages that take no injection. They render the same engine state, and the widget follows `design/FLOATING.md` (mock: `design/floating-mock.html`; the panel follows `design/README.md`). The copy is Spanish (Rioplatense labels, verdict badges, Fact-check as the large default tab). Do not switch it back to English and do not make the three tabs equal weight. Verdicts stay shape plus color.
 
 Owned:
 
+- `extension/src/overlay/**`
 - `extension/src/sidepanel/**`
+- `extension/src/views/**`
+- `design/harness/**` (dev only, not part of the build)
 
 Do not change `protocol.ts` or the capture function signature.
 
 Acceptance:
 
 - Three lanes stay separate. Merges still rewrite speaker ids on lines and cards (`applyEvent`).
-- Replay and arm/stop still call `SessionClient`.
+- Replay, capture and stop still reach the engine through `chrome.runtime` ports only. The overlay opens no network connection.
 - Typecheck and build stay clean.
 - Empty states remain for a lane with zero cards and for an empty transcript.
+- The widget stays inside the viewport in every state, remembers its position, size and selected lane, never expands by itself, and keeps the reader's scroll position when cards arrive.
+- Everything stays inside the closed shadow root, with no external requests.
 
 Verify: `cd extension && npx tsc --noEmit && npm run build`
 

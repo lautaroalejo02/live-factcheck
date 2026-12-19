@@ -54,6 +54,7 @@ export function OverlayApp({
     <FloatingShell
       view={view}
       collapsed={collapsed}
+      ready={controller.state !== null}
       unread={unread}
       laneViews={memory.views}
       onViewedTop={markViewed}

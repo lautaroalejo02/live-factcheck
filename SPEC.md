@@ -25,7 +25,7 @@ A local tool for a person watching a debate, interview, or hearing. It transcrib
 
 In scope for the first running demo:
 
-- Side panel with transcript, three lanes, replay, and tab-audio capture that the viewer can still hear.
+- Floating widget over the video page, with a side-panel fallback for pages that take no injection. Both show the transcript, three lanes, replay, and tab-audio capture that the viewer can still hear.
 - Backend WebSocket, rolling buffer, DuckDB cache and ledger, quote guard, escalation policy, and mock providers.
 - Typed live adapters whose request builders and response parsers exist and are tested. The HTTP and the Scribe socket are the follow-on tracks in `TASKS.md`.
 
@@ -33,14 +33,14 @@ Out of scope until those tracks land: real audio in, real search, and a calibrat
 
 ## Primary loop
 
-1. The viewer opens the side panel on a tab that is playing video.
+1. The viewer clicks the toolbar icon on a tab that is playing video. The floating widget appears over the page. On pages Chrome will not inject into (`chrome://`, the Web Store, PDFs) the icon opens the side panel instead.
 2. Arming capture takes a `tabCapture` stream. Chrome mutes that tab, so the extension connects the stream to `AudioContext.destination` and also to an `AudioWorklet` that emits 16 kHz mono PCM.
 3. PCM goes to `ws://127.0.0.1:8787/ws/session` as `audio.chunk` messages.
 4. The ASR provider emits turns and, later, speaker merges. The scaffold's replay provider emits the same internal events from `sample_debate.json`.
 5. Each final turn is appended to a 60 second per-speaker window (configurable, 30–60 seconds is the intended range).
 6. One triage call labels the turn. Noise returns to the transcript only.
 7. Rhetoric cards and, when the turn is a claim, the fact lane and the contradiction ledger run.
-8. The side panel renders transcript deltas immediately and files cards into the matching lane.
+8. The widget (or the side panel) renders transcript deltas immediately and files cards into the matching lane. The widget never expands by itself: a minimized widget shows a pill with the connection state, the count of unread fact-check cards and the latest verdict symbol.
 
 Replay is the same loop from step 4, with no PCM.
 
@@ -48,8 +48,8 @@ Replay is the same loop from step 4, with no PCM.
 
 | Piece | Choice | Why this skeleton uses it |
 | --- | --- | --- |
-| Extension | Manifest V3, TypeScript, React, Vite | Side panel plus a module service worker. Vite builds a stable `background.js` and copies the manifest. |
-| Capture | `chrome.tabCapture.getMediaStreamId` + `AudioWorklet` | The service worker mints the stream id. The panel calls `getUserMedia` and downsamples to 16 kHz PCM. |
+| Extension | Manifest V3, TypeScript, React, Vite | An injected overlay content script, an offscreen engine, a side-panel fallback and a module service worker. Vite builds a stable `background.js` and copies the manifest. |
+| Capture | `chrome.tabCapture.getMediaStreamId` + `AudioWorklet` | The service worker mints the stream id. The offscreen document calls `getUserMedia` and downsamples to 16 kHz PCM, so capture outlives the widget and the panel. |
 | Backend | Python 3.11+, FastAPI, WebSockets, Pydantic v2 | One process, typed JSON, pytest with `TestClient`. |
 | Store | DuckDB, one local file | Claim cache and per-speaker ledger without a server. Embeddings are JSON so the VSS extension is not required. |
 | ASR | ElevenLabs Scribe v3 Live, `diarize=true`, `language_code=es` | Streaming diarization. Spanish is the default session language. Other language codes stay available; emptying `ELEVENLABS_LANGUAGE` omits the pin. If Argentine Spanish diarization is weak on a given broadcast, Speechmatics streaming Spanish is an optional fallback behind the same ASR interface. It is not a weekend track. |

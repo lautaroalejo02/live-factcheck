@@ -172,7 +172,9 @@ onCommand((command) => {
 });
 
 const scenario = new URLSearchParams(location.search).get("scenario") ?? "live";
-setTimeout(() => apply(scenario), 0);
+// Applied before the overlay connects, like a real engine whose snapshot already holds the session:
+// the first state is the unread baseline, so a later snapshot would count every card as new.
+apply(scenario);
 
 type OverlayHandle = { toggle: () => boolean };
 Object.assign(window, {

@@ -19,6 +19,8 @@ const NUDGE_SHIFT_PX = 40;
 export interface FloatingShellProps {
   view: PanelViewProps;
   collapsed: boolean;
+  /** The engine's first state has arrived; before that the lists are empty placeholders. */
+  ready: boolean;
   /** Fact-check cards the reader has not had in view. */
   unread: number;
   /** Per-lane reader positions; owned by the caller so they outlive a hide. */
@@ -41,6 +43,7 @@ export interface FloatingShellProps {
 export function FloatingShell({
   view,
   collapsed,
+  ready,
   unread,
   laneViews,
   onViewedTop,
@@ -221,6 +224,7 @@ export function FloatingShell({
         onLane={view.onLane}
         voices={voices}
         visible={!collapsed}
+        ready={ready}
         unread={unread}
         views={laneViews}
         onViewedTop={onViewedTop}

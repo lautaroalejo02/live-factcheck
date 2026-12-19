@@ -20,10 +20,12 @@ export function useUnread(memory: ViewMemory, factIds: string[], ready: boolean)
   const unread = seen ? factIds.reduce((total, id) => total + (seen.has(id) ? 0 : 1), 0) : 0;
 
   // A new replay restarts the ids. Forget ids that left the list so they can be new again.
+  // Not before the first state: a remounted view starts empty, and pruning against that
+  // would make every card look new the moment the snapshot lands.
   const key = factIds.join("|");
   useEffect(() => {
     const known = memory.seen;
-    if (!known) {
+    if (!known || !ready) {
       return;
     }
     const present = new Set(latest.current);
@@ -32,7 +34,7 @@ export function useUnread(memory: ViewMemory, factIds: string[], ready: boolean)
         known.delete(id);
       }
     }
-  }, [key, memory]);
+  }, [key, memory, ready]);
 
   const markViewed = useCallback(() => {
     const known = memory.seen;
