@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     # Live mode: how many turns may be in their slow phase (rewrite, search, escalation,
     # contradiction judging) at once. Values below 1 count as 1. Replay is unaffected.
     factcheck_concurrency: int = 3
+    # Most checkable claims one turn may yield (one fact card each). Values below 1 count as 1.
+    max_claims_per_turn: int = 4
 
     elevenlabs_api_key: str = ""
     typesafe_api_key: str = ""

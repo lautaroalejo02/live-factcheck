@@ -85,13 +85,13 @@ Clarity comes from SemEval-2026 Task 6 (CLARITY). Official names are Clear Reply
 
 ## Lane B — fact-check
 
-1. Rewrite the turn into a standalone claim using the window. If rewrite is not configured, the spoken text is the claim.
+1. Extract the turn's checkable claims, one per fact, using the window. A political turn often packs several ("la inflación bajó al 2%, la pobreza cayó 10 puntos y creamos 200 mil empleos"); each becomes its own job and its own card. This is the rewrite call itself, not an extra one: the rewriter returns `{"claims":[{"quote","standalone_claim"}]}`, at most `MAX_CLAIMS_PER_TURN` (4) items, skipping opinions, promises, and value judgments. Each `quote` must pass the verbatim guard against the turn, or the item is dropped. Items whose rewrite normalizes to one already kept for the turn are dropped. If nothing survives (plain-text reply, invalid JSON, every quote paraphrased, an empty list), the turn falls back to one claim: the first rewrite, or the spoken text, quoted by the triage span when it is verbatim and by the whole turn otherwise. If rewrite is not configured, the spoken text is the claim. Steps 2 to 7 run once per claim, at the same time in live mode.
 2. Normalize (lowercase, strip punctuation, collapse whitespace) and look up the SHA-256 in `claim_cache`.
 3. On a miss, call the fact checker. Perplexity Fast returns documents, then a Decider or Jev Choice over the snippets (`supported`, `refuted`, `misleading`, `uncertain`).
 4. Escalate before display when any of these hold: the claim is numerical or temporal; the fast verdict is `supported`; the fast verdict is `uncertain`; confidence is below 0.6.
 5. If escalation is unavailable, drop a fast `supported` verdict. Do not show it and do not cache it. A fast `refuted` or `misleading` verdict may still show, and it is cached, with `escalated` left false.
 6. Show a card when confidence is at least `FACTCHECK_MIN_CONFIDENCE` (0.40). The quote is the spoken words, or a span that passes the verbatim guard. `standalone_claim` is the rewritten sentence, shown apart from the quote. `latency_ms` is how long the fact-check lane took (rewrite, search, escalation), not ASR. The side panel badges it. Fact-check is the default lane. Rhetoric and contradictions are secondary tabs.
-7. Store the normalized claim, the verbatim quote, and an embedding on the speaker ledger.
+7. Store the normalized claim, the verbatim quote, and an embedding on the speaker ledger. Each claim of a turn is its own row (`session:utterance`, then `session:utterance#2`, `#3`).
 
 A repeated normalized claim does not call search again. A card is still emitted for the new timestamp, using the cached verdict.
 
@@ -101,7 +101,7 @@ Rhetoric runs only after the noise gate. The dodge quote is the answer turn. The
 
 Contradictions:
 
-- After a claim is stored, embed it and take the top 5 earlier claims from the same canonical speaker with cosine at least 0.20, skipping the same normalized text.
+- After a claim is stored, embed it and take the top 5 earlier claims from the same canonical speaker with cosine at least 0.20, skipping the same normalized text and claims from the same turn (siblings split from one sentence share its words and would cost a judge call per pair).
 - A judge (mock hints in replay; a Noul over the two quotes in the live track) must clear `CONTRADICTION_MIN_CONFIDENCE` (0.70).
 - The card kind is `possible_contradiction`. It carries both verbatim quotes and both time ranges.
 - On `speakers_merged`, rewrite ledger rows to the canonical id and judge the moved claims against that speaker's other claims. A split speaker does not contradict themselves until the merge says they are one person. The sample fixture is this case: "two percent" and "fifteen percent" alert only after `speaker_3` merges into `speaker_1`.
@@ -115,7 +115,7 @@ These are planning numbers, not measurements of this scaffold. The replay path i
 | Scribe v3 Live, end of speech to final transcript | 81 ms, 2.86% WER, $0.22 per audio hour | Artificial Analysis streaming index, as compiled in the Krisp real-time tracker (December 2026). ElevenLabs' own page quotes about 150 ms for a different measurement. Coval, 19 Nov 2026, measured 2.1% WER and 94 ms. Do not mix those clocks. |
 | Jev 1.16 triage | about 110 ms median | Sulat's 17 Dec 2026 note: 107 ms median on a small test. OpenRouter lists about 120 ms p50 for the TypeSafe host. |
 | Perplexity Fast | 165 ms p50, 263 ms p95, $1 per 1,000 requests | NEEDLE web-search benchmark, 18 Dec 2026, and Perplexity's Fast Search pricing page. |
-| Rewrite | a short fast-model call, only after triage says the turn is a claim | Anthropic or OpenAI. Not on the path for chit-chat. |
+| Rewrite | a short fast-model call, only after triage says the turn is a claim | Anthropic or OpenAI. Not on the path for chit-chat. One call returns every claim of the turn, so a multi-claim turn adds output tokens, not a round trip. |
 | Escalation | seconds, off to the side of transcript forwarding | Do not block later transcript deltas on it once Track H lands. The scaffold still runs a replay command to completion before reading the next client message. |
 
 Target for a non-escalated fact card: under about 1.5 seconds after the committed transcript. Escalated cards wait for the reasoning model on purpose. Transcript deltas must not wait for them once the live socket is concurrent.
@@ -126,7 +126,7 @@ Order of magnitude, not a quote.
 
 - ASR: $0.22. Diarization is part of `diarize=true` on Scribe v3 Live; confirm whether the account adds a separate diarization fee before a long recording. The Krisp tracker says its hourly price excludes add-ons.
 - Triage: on the order of a cent. 450 committed turns times roughly a thousand tokens, at Jev's published input price of $0.042 per million tokens ($0.021 through 31 Dec 2026 00:00 UTC). Output tokens are free.
-- Search: if about 70 turns pass the claim gate, Perplexity Fast is about $0.07.
+- Search: if about 70 turns pass the claim gate, Perplexity Fast is about $0.07. Multi-claim turns multiply this by claims per turn (at most `MAX_CLAIMS_PER_TURN`), so plan on two to three times that, still well under a dollar. Escalation scales the same way.
 - Rewrite and escalation dominate and depend on the snapshot the operator sets. Log tokens. Cap concurrent escalations when Track H adds a queue.
 
 ## Failure modes and mitigations

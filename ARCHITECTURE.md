@@ -60,7 +60,7 @@ One WebSocket is one session and one in-memory buffer. The DuckDB file is proces
 | `replay` | Feeds a fixture through the pipeline. `session.stop` cancels it. A second replay while one runs gets `session_busy`. |
 | `scribe-reader` | Reads Scribe events. Sends partial and final `transcript.delta` frames at once, applies `speaker_names` at once, and queues final turns and `speakers_merged` for the worker. |
 | `scribe-worker` | The serial lane. Takes queued turns and merges one at a time, in arrival order, and runs only the cheap part: rolling buffer, triage, rhetoric cards, and the buffer and ledger half of a merge. It never waits for a fact-check. |
-| `scribe-factcheck` | One task per claim turn for the slow part (rewrite, cache, search, evidence judge, escalation, claim store, contradiction judging), and one per merge for the contradiction recheck. At most `FACTCHECK_CONCURRENCY` (default 3) run at once. |
+| `scribe-factcheck` | One task per claim turn for the slow part (claim extraction, then per claim: cache, search, evidence judge, escalation, claim store, contradiction judging), and one per merge for the contradiction recheck. At most `FACTCHECK_CONCURRENCY` (default 3) run at once. The claims of one turn run concurrently inside its task, and a second pipeline-level semaphore of the same size bounds per-claim checks across all turns, so a four-claim turn never runs more than `FACTCHECK_CONCURRENCY` searches. A claim never waits for a turn slot, so the two cannot deadlock. |
 
 `session.stop`, a client disconnect, and an upstream failure all close the Scribe socket. Stop and disconnect also cancel the reader, the worker, and every fact-check task (turns still queued are dropped). After an upstream failure the worker is kept so turns already queued still get their cards.
 
@@ -184,7 +184,7 @@ Field names match ElevenLabs (`from_speaker_id`, `to_speaker_id`). Apply entries
 | `explanation` | Short |
 | `sources` | `{title, url}` list, possibly empty |
 | `escalated` | True when a reasoning model reviewed the fact verdict |
-| `standalone_claim` | Rewritten claim, fact lane only. Spanish, voseo preserved |
+| `standalone_claim` | Rewritten claim, fact lane only. Spanish, voseo preserved. A turn with several claims sends several fact cards with the same `utterance_id`, one per claim; clients key cards by `alert_id` |
 | `latency_ms` | Fact-check lane elapsed time in milliseconds, excluding ASR. Omitted on other lanes |
 | `related_quote`, `related_start_ms`, `related_end_ms`, `related_speaker_id`, `related_utterance_id` | The earlier side of a contradiction |
 
@@ -238,7 +238,7 @@ All in `backend/src/live_factcheck/providers/base.py`.
 | ABC | Method | Live skeleton |
 | --- | --- | --- |
 | `TriageProvider` | `triage(TriageRequest) -> TriageDecision` | `DeciderTriageProvider`, `JevTriageProvider` (both HTTP) |
-| `ClaimRewriter` | `rewrite(RewriteRequest) -> str` | `AnthropicRewriter`, `OpenAIRewriter`, `PerplexityRewriter` (HTTP) |
+| `ClaimRewriter` | `rewrite(RewriteRequest) -> str`; `extract(RewriteRequest) -> list[ClaimItem]` (what the pipeline calls; the default wraps `rewrite` as one unquoted claim) | `AnthropicRewriter`, `OpenAIRewriter`, `PerplexityRewriter` (HTTP) override `extract` |
 | `FactChecker` | `check(FactCheckRequest) -> FactCheckResult` | `PerplexityFactChecker`: Fast search, then `DeciderEvidenceJudge` or `JevEvidenceJudge` (HTTP) |
 | `Escalator` | `escalate(EscalationRequest) -> FactCheckResult` | `AnthropicEscalator`, `OpenAIEscalator`, `PerplexityEscalator` (HTTP) |
 | `EmbeddingProvider` | `embed(text) -> list[float]` | `HashingEmbedder` (works), `RemoteEmbedder` (skeleton) |
@@ -299,6 +299,8 @@ Rewrite and escalation go to Anthropic, OpenAI, or Perplexity (`CHAT_PROVIDER`).
 - Anthropic: `POST https://api.anthropic.com/v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`. Reply text is the concatenated `type: "text"` content blocks.
 - OpenAI: `POST https://api.openai.com/v1/chat/completions` with `Authorization: Bearer`. Reply text is `choices[0].message.content`. No token cap is sent, because `max_tokens` is deprecated.
 - Perplexity: Sonar `/chat/completions` stopped being supported on 2026-09-27, so this uses the OpenAI-compatible Orchestrator API at `POST {PERPLEXITY_BASE_URL}{PERPLEXITY_CHAT_PATH}` (default `https://api.perplexity.ai/orchestrator/v1/chat/completions`), with Bearer auth on the same key. Model ids look like `provider/model`, for example `perplexity/glm-5.3` or `anthropic/claude-sonnet-5-5`. Requests send `max_tokens` (1024 for rewrite, 4096 for escalation), so reasoning models have room for their reasoning.
+
+Multi-claim extraction. `RewriteRequest.max_claims` carries `MAX_CLAIMS_PER_TURN`. The live rewriters send `prompts.extract_system(max_claims)` with the same user message as a rewrite and expect `{"claims":[{"quote","standalone_claim"}]}`. `anthropic_text.parse_claim_items` accepts that object, a bare list, a fenced reply, or prose around the JSON; plain text becomes one item with `quote=None`; broken JSON becomes no items. `pipeline.select_claims` then keeps items whose quote passes `quote_verbatim`, dedupes by normalized claim, applies the cap, and falls back to one claim when nothing survives. No wire change: each claim is an ordinary `fact_check` `alert.card` with its own `alert_id`, `quote`, and `standalone_claim`, sharing the turn's `utterance_id` and time range. Anthropic's extract `max_tokens` is `256 + 192 * max_claims`.
 
 A missing key or model id raises `ProviderNotConfigured` and names the variable. The factory falls back to a passthrough rewriter when the rewrite key or model is missing. `parse_escalation_text` accepts a JSON object in the model text and keeps the fast verdict, marked escalated, when the text is not JSON. The escalated result always keeps the fast result's `sources`.
 

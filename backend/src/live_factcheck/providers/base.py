@@ -66,6 +66,20 @@ class RewriteRequest(BaseModel):
     utterance_id: str
     text: str
     window_text: str
+    # Upper bound on claims `ClaimRewriter.extract` may return for this turn.
+    max_claims: int = Field(default=1, ge=1)
+
+
+class ClaimItem(BaseModel):
+    """One checkable claim extracted from a turn.
+
+    `quote` is what the model says the speaker literally said. The pipeline keeps
+    the item only if `quote_verbatim(quote, turn)` holds. `quote` is None when the
+    rewriter returned plain text (the single-claim path).
+    """
+
+    quote: str | None = None
+    standalone_claim: str
 
 
 class FactCheckRequest(BaseModel):
@@ -143,6 +157,17 @@ class ClaimRewriter(ABC):
     @abstractmethod
     async def rewrite(self, request: RewriteRequest) -> str:
         """Return a standalone claim. Pronouns are resolved from the window."""
+
+    async def extract(self, request: RewriteRequest) -> list[ClaimItem]:
+        """Return up to `request.max_claims` atomic checkable claims from the turn.
+
+        This is what the pipeline calls. The default wraps `rewrite` as one claim
+        with no quote, which is the single-claim behavior. Live chat rewriters
+        override it with one call that returns a JSON list.
+        """
+
+        text = await self.rewrite(request)
+        return [ClaimItem(standalone_claim=text)] if text.strip() else []
 
 
 class FactChecker(ABC):

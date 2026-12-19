@@ -25,6 +25,7 @@ from live_factcheck.protocol import (
     TranscriptDelta,
 )
 from live_factcheck.providers.base import (
+    ClaimItem,
     ClaimRewriter,
     ContradictionJudge,
     ContradictionRequest,
@@ -90,6 +91,56 @@ class FactJob:
     started: float = field(default_factory=time.perf_counter)
 
 
+@dataclass(frozen=True)
+class SelectedClaim:
+    """One claim of a turn that will be fact-checked: its card quote and its rewrite."""
+
+    quote: str
+    standalone_claim: str
+    normalized: str
+
+
+def select_claims(
+    items: list[ClaimItem],
+    turn_text: str,
+    *,
+    claim_span: str | None,
+    max_claims: int,
+) -> list[SelectedClaim]:
+    """Apply the quote guard, dedupe, and the cap to a rewriter's claim list.
+
+    An item is kept only if its quote passes `quote_verbatim` against the turn and its
+    rewrite normalizes to something new for this turn. If no item survives (plain-text
+    rewrite, invalid JSON, every quote paraphrased, empty list), the turn falls back to
+    the single-claim behavior: the first usable rewrite or else the raw turn, quoted by
+    the triage span when it is verbatim and by the whole turn otherwise.
+    """
+
+    cap = max(1, max_claims)
+    selected: list[SelectedClaim] = []
+    seen: set[str] = set()
+    for item in items:
+        if len(selected) >= cap:
+            break
+        if item.quote is None or not quote_verbatim(item.quote, turn_text):
+            continue
+        normalized = normalize_claim(item.standalone_claim)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        selected.append(SelectedClaim(item.quote.strip(), item.standalone_claim.strip(), normalized))
+    if selected:
+        return selected
+
+    standalone = next((item.standalone_claim.strip() for item in items if item.standalone_claim.strip()), "")
+    standalone = standalone or turn_text
+    normalized = normalize_claim(standalone)
+    if not normalized:
+        return []
+    quote = claim_span if claim_span and quote_verbatim(claim_span, turn_text) else turn_text
+    return [SelectedClaim(quote, standalone, normalized)]
+
+
 @dataclass
 class TurnStart:
     """Result of the serial phase: frames to send now, and the slow work to schedule."""
@@ -125,6 +176,11 @@ class Pipeline:
         #   _pairs_judging: claim pairs a judge call is already deciding.
         self._inflight: dict[str, asyncio.Future[FactCheckResult | None]] = {}
         self._pairs_judging: set[tuple[str, str]] = set()
+        # Bounds per-claim checks across all turns. The session's own slots bound turns;
+        # one multi-claim turn fans out here, so the number of searches and escalations
+        # in flight stays at `factcheck_concurrency` however many claims a turn holds.
+        # A claim never waits for a turn slot, so the two cannot deadlock.
+        self._claim_slots = asyncio.Semaphore(max(1, settings.factcheck_concurrency))
 
     async def iter_fixture(
         self,
@@ -160,7 +216,7 @@ class Pipeline:
 
         turn = await self.begin_utterance(session_id, event, services)
         if turn.fact is not None:
-            await self.run_fact_check(turn.fact, services, turn.messages.append)
+            await self.run_fact_check(turn.fact, services, turn.messages.append, concurrent=False)
         return turn.messages
 
     async def begin_utterance(
@@ -367,81 +423,118 @@ class Pipeline:
                 )
             )
 
-    async def run_fact_check(self, job: FactJob, services: LaneServices, out: Sink) -> None:
-        """Slow phase: rewrite, cache, search and escalation, fact card, claim store, contradiction.
+    async def run_fact_check(
+        self,
+        job: FactJob,
+        services: LaneServices,
+        out: Sink,
+        *,
+        concurrent: bool = True,
+    ) -> None:
+        """Slow phase: claim extraction, then one fact-check per claim.
 
-        Safe to run for several turns at once. Each frame goes to `out` as soon as it is
-        ready, so the fact card does not wait for the contradiction search. The order of
-        steps is the replay order; what changed is that each `await` is a point where
-        another turn may run, so the steps that need to be atomic are kept free of awaits
-        (cache lookup + in-flight claim, claim store + neighbor retrieval).
+        One rewriter call returns up to `max_claims_per_turn` claims (see `select_claims`).
+        Each claim then runs `_run_claim` on its own: cache, search and escalation, fact
+        card, claim store, contradiction. Live mode runs the claims of a turn at the same
+        time, bounded by `_claim_slots`; replay (`concurrent=False`) runs them in order so
+        the frames are deterministic.
         """
 
         session_id, utterance, decision = job.session_id, job.utterance, job.decision
-        standalone = utterance.text
+        cap = max(1, self.settings.max_claims_per_turn)
+        items: list[ClaimItem] = []
         try:
-            rewritten = await services.rewriter.rewrite(
+            items = await services.rewriter.extract(
                 RewriteRequest(
                     utterance_id=utterance.utterance_id,
                     text=utterance.text,
                     window_text=job.window_text,
+                    max_claims=cap,
                 )
             )
-            if rewritten.strip():
-                standalone = rewritten.strip()
         except _LANE_ERRORS as exc:
             self._degrade(session_id, "rewrite", exc, out)
 
-        normalized = normalize_claim(standalone)
-        if not normalized:
+        claims = select_claims(items, utterance.text, claim_span=decision.claim_span, max_claims=cap)
+        if not concurrent or len(claims) <= 1:
+            for index, claim in enumerate(claims):
+                await self._run_claim(job, index, claim, services, out)
             return
-        result = await self._verdict(session_id, utterance, normalized, standalone, decision, services, out)
-
-        quote = utterance.text
-        if decision.claim_span and quote_verbatim(decision.claim_span, utterance.text):
-            quote = decision.claim_span
-        if result is not None and result.confidence >= self.settings.factcheck_min_confidence:
-            out(
-                self._card(
-                    session_id=session_id,
-                    lane="fact_check",
-                    kind="fact_check",
-                    utterance=utterance,
-                    quote=quote,
-                    label=result.verdict,
-                    verdict=result.verdict,
-                    confidence=result.confidence,
-                    explanation=result.explanation,
-                    sources=result.sources,
-                    escalated=result.escalated,
-                    standalone_claim=standalone,
-                    latency_ms=max(0, int((time.perf_counter() - job.started) * 1000)),
-                )
-            )
-
-        embedding = await services.embedder.embed(normalized)
-        # No await from here to `nearest`: the claim is stored and its neighbors are read
-        # in one step. Of two claims that finish together, the second to store sees the
-        # first, so the pair is searched at least once. `add_claim` resolves speaker
-        # aliases, so a merge that landed while this job ran puts the claim under the
-        # canonical id; one that lands later moves the stored row.
-        claim = StoredClaim(
-            claim_id=f"{session_id}:{utterance.utterance_id}",
-            session_id=session_id,
-            speaker_id=utterance.speaker_id,
-            normalized_claim=normalized,
-            verbatim_quote=quote,
-            start_ms=utterance.start_ms,
-            end_ms=utterance.end_ms,
-            utterance_id=utterance.utterance_id,
-            embedding=embedding,
+        results = await asyncio.gather(
+            *(self._run_claim(job, index, claim, services, out) for index, claim in enumerate(claims)),
+            return_exceptions=True,
         )
-        self.ledger.add_claim(claim)
-        stored = self.ledger.get_claim(claim.claim_id)
-        if stored is not None:
-            await self._contradictions(
-                session_id, stored, services, out, speaker_label=lambda: utterance.speaker_label
+        # Siblings ran to the end; an unexpected error in one is still reported by the caller.
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+
+    async def _run_claim(
+        self,
+        job: FactJob,
+        index: int,
+        selected: SelectedClaim,
+        services: LaneServices,
+        out: Sink,
+    ) -> None:
+        """One claim: verdict, fact card, claim store, contradiction search.
+
+        Safe to run for several claims and turns at once. Each frame goes to `out` as
+        soon as it is ready, so the fact card does not wait for the contradiction search.
+        Each `await` is a point where another claim may run, so the steps that need to be
+        atomic are kept free of awaits (cache lookup + in-flight claim, claim store +
+        neighbor retrieval).
+        """
+
+        session_id, utterance, decision = job.session_id, job.utterance, job.decision
+        async with self._claim_slots:
+            normalized, standalone, quote = selected.normalized, selected.standalone_claim, selected.quote
+            result = await self._verdict(session_id, utterance, normalized, standalone, decision, services, out)
+
+            if result is not None and result.confidence >= self.settings.factcheck_min_confidence:
+                out(
+                    self._card(
+                        session_id=session_id,
+                        lane="fact_check",
+                        kind="fact_check",
+                        utterance=utterance,
+                        quote=quote,
+                        label=result.verdict,
+                        verdict=result.verdict,
+                        confidence=result.confidence,
+                        explanation=result.explanation,
+                        sources=result.sources,
+                        escalated=result.escalated,
+                        standalone_claim=standalone,
+                        latency_ms=max(0, int((time.perf_counter() - job.started) * 1000)),
+                    )
+                )
+
+            embedding = await services.embedder.embed(normalized)
+            # No await from here to `nearest`: the claim is stored and its neighbors are read
+            # in one step. Of two claims that finish together, the second to store sees the
+            # first, so the pair is searched at least once. `add_claim` resolves speaker
+            # aliases, so a merge that landed while this job ran puts the claim under the
+            # canonical id; one that lands later moves the stored row. The first claim of a
+            # turn keeps the historical id `session:utterance`; later ones add `#n`.
+            suffix = "" if index == 0 else f"#{index + 1}"
+            claim = StoredClaim(
+                claim_id=f"{session_id}:{utterance.utterance_id}{suffix}",
+                session_id=session_id,
+                speaker_id=utterance.speaker_id,
+                normalized_claim=normalized,
+                verbatim_quote=quote,
+                start_ms=utterance.start_ms,
+                end_ms=utterance.end_ms,
+                utterance_id=utterance.utterance_id,
+                embedding=embedding,
             )
+            self.ledger.add_claim(claim)
+            stored = self.ledger.get_claim(claim.claim_id)
+            if stored is not None:
+                await self._contradictions(
+                    session_id, stored, services, out, speaker_label=lambda: utterance.speaker_label
+                )
 
     async def _verdict(
         self,
@@ -562,6 +655,12 @@ class Pipeline:
             return
         for _score, prior in neighbors:
             if prior.normalized_claim == claim.normalized_claim:
+                continue
+            # Claims split from one turn share its words and are near each other by
+            # construction. A speaker contradicting themselves inside one sentence is
+            # not what this lane is for, and judging every sibling pair would cost a
+            # judge call per pair on every multi-claim turn.
+            if prior.utterance_id == claim.utterance_id:
                 continue
             pair = _pair(claim.claim_id, prior.claim_id)
             # Another job may be judging this very pair (a claim that finished while a

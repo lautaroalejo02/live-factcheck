@@ -20,6 +20,26 @@ REWRITE_SYSTEM = (
     "Si el turno no tiene una afirmación factual, devolvé una cadena vacía."
 )
 
+EXTRACT_SYSTEM = (
+    "Separá el turno actual en afirmaciones factuales atómicas y chequeables, una por hecho. "
+    "Ignorá opiniones, promesas, juicios de valor, preguntas, chistes, ironía, hipótesis y citas de terceros. "
+    + RIO_PLATENSE_NOTE
+    + " Respondé con un solo objeto JSON, sin markdown ni preámbulo: "
+    '{"claims":[{"quote":"...","standalone_claim":"..."}]}. '
+    "quote es un fragmento copiado letra por letra del turno actual, sin cambiar mayúsculas, palabras ni puntuación, "
+    "de al menos doce caracteres. "
+    "standalone_claim es esa afirmación reescrita como una oración autocontenida: resolvé pronombres y elipsis "
+    "con la ventana y repetí el sujeto si el hablante lo omitió, en el mismo español del hablante. "
+    "Devolvé como máximo {max_claims} afirmaciones, las más importantes primero, sin repetir el mismo hecho. "
+    'Si el turno no tiene una afirmación factual, devolvé {"claims":[]}.'
+)
+
+
+def extract_system(max_claims: int) -> str:
+    # str.replace, not str.format: the prompt contains literal JSON braces.
+    return EXTRACT_SYSTEM.replace("{max_claims}", str(max(1, max_claims)))
+
+
 ESCALATION_SYSTEM = (
     "Estás revisando un chequeo rápido de una afirmación dicha en voz alta. "
     + RIO_PLATENSE_NOTE
