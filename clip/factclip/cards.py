@@ -484,7 +484,9 @@ def advisories(cards: CardsFile) -> list[str]:
     notes: list[str] = []
     included = cards.included()
     for card in included:
-        if len(card.quote) > QUOTE_SOFT_LIMIT:
+        if len(card.quote) > QUOTE_SOFT_LIMIT and cards.cut is None:
+            # With a cut the screen shows the claim headline and the heard words; the full quote
+            # belongs in the caption. Without one, a long quote means a long clip.
             notes.append(f"{card.id}: quote is {len(card.quote)} characters; trim it to the words that matter")
         if not card.sources:
             notes.append(f"{card.id}: no sources; a final render is refused (a draft shows \"Falta la fuente\")")

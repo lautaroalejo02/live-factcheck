@@ -823,4 +823,8 @@ def spoken_period(period: str) -> str:
 
 
 def spoken_value(text: str) -> str:
-    return text.replace(NNBSP + "%", " por ciento").replace(NBSP + "%", " por ciento").replace("%", " por ciento")
+    """For a narration script: "8,3 % (3.er trim. 2026)" -> "8,3 por ciento en el tercer trimestre de 2026"."""
+
+    text = text.replace(NNBSP + "%", " por ciento").replace(NBSP + "%", " por ciento").replace("%", " por ciento")
+    text = re.sub(r"\s*\(([^)]*)\)", lambda m: " en " + spoken_period(m.group(1)), text)
+    return " ".join(text.split())

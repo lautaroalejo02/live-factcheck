@@ -114,7 +114,7 @@ def test_findings_after_the_speech_run_back_to_back_without_mid_video_stills():
     final = timeline.beats[-1]
     assert final.final and final.v == findings[-1].end and timeline.end_card == (final.v, timeline.total_frames)
     lines = describe_length(timeline)
-    assert any(line.startswith("total ") and "frozen stills" in line for line in lines)
+    assert any(line.startswith("total ") and "mid-video stills 0.0 s" in line for line in lines)
 
 
 def test_reading_rule_is_configurable():

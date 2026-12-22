@@ -118,6 +118,21 @@ def test_cut_starts_at_a_clause_when_the_sentence_would_put_the_verdict_past_ten
     assert any("past the 10 s target" in reason for reason in cut.reasons)
 
 
+def test_cut_may_drop_the_quotes_lead_in_but_never_its_core():
+    # A slow speaker: from the sentence start the verdict would land past 10 s.
+    claim = timed(CLAIM, 1600, per_word=440, uid="t1")
+    cards = CardsFile.model_validate({
+        "video": {"width": 1280, "height": 720, "duration_ms": claim["end_ms"] + 3000},
+        "context": {"speaker": "Ana Pérez"},
+        "cards": [unemployment_card(start_ms=1600, end_ms=claim["end_ms"])],
+        "transcript": [timed("el trabajo.", 0, uid="t0"), claim],
+    })
+    cut = propose_cut(cards)
+    durante = next(w for w in claim["words"] if w["text"] == "durante")
+    assert durante["start_ms"] - 200 <= cut.in_ms <= durante["start_ms"]  # "Pese a lo que dicen los críticos," goes
+    assert any("lead-in" in reason and "críticos" in reason for reason in cut.reasons)
+
+
 def test_cut_view_shifts_every_clock_and_mutes_after_the_out_point():
     cards = sample()
     cards.editorial.cover_ms = 8000

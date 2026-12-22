@@ -254,12 +254,22 @@ def print_review(cards: CardsFile, video: Path | None = None) -> None:
         if card.include:
             from factclip import editorial
 
+            ba = editorial.before_after(card)
             shown = editorial.pair(card)
-            if shown:
+            if ba:
+                print(f"  video fact:  {ba['before']['period']}: {ba['before']['value']} / "
+                      f"{ba['after']['period']}: {ba['after']['value']}  (before/after)")
+            elif shown:
                 print(f"  video fact:  {shown['unit']} / Dijo {shown['said']} / El dato {shown['data']}")
             else:
                 print(f"  video fact:  {' / '.join(editorial.fact_lines(card.explanation))}")
-            print(f"  source line: {editorial.credit(card) or 'MISSING (final render refused; a draft shows Falta la fuente)'}")
+            problem = editorial.before_after_problem(card)
+            if problem:
+                print(f"  before/after: {problem}")
+            context = editorial.context_line(card)
+            if context:
+                print(f"  context:     {context}  (later data, never the basis of the verdict; empty `context_beat.text` turns it off)")
+            print(f"  source line: {editorial.credit_line(card) or 'MISSING (final render refused; a draft shows Falta la fuente)'}")
         if card.confidence is not None:
             print(f"  pipeline:    confidence {card.confidence:.2f}, escalated {card.escalated}")
         if card.evidence_dates:

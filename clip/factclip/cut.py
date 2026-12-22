@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass
 
 from factclip.cards import Card, CardsFile, Cut
+from factclip import editorial
 from factclip.editorial import lead_card
 from factclip.transcript import Turn
 
@@ -83,6 +84,27 @@ def quote_span(words: list[W], card: Card) -> tuple[int, int] | None:
     if not inside:
         return None
     return inside[0], inside[-1]
+
+
+def _core_start(words: list[W], q0: int, q1: int, cards: CardsFile) -> int:
+    """First word of the claim's core inside the quote: where the claim headline starts
+    (the last place its words occur in order). The quote's start when there is none."""
+
+    head = editorial.tokens(editorial.headline(cards))
+    if not head:
+        return q0
+    said = [editorial.tokens(w.text) for w in words]
+    for i in range(q1, q0 - 1, -1):
+        if head[0] not in said[i]:
+            continue
+        k, j = 1, i + 1
+        while k < len(head) and j <= q1:
+            if head[k] in said[j]:
+                k += 1
+            j += 1
+        if k == len(head):
+            return i
+    return q0
 
 
 def _starts_with_qualifier(words: list[W], index: int) -> str:
@@ -169,7 +191,13 @@ def propose_cut(cards: CardsFile) -> Cut | None:
     sentence = q0
     while sentence > 0 and not _sentence_break(words[sentence - 1], words[sentence]):
         sentence -= 1
-    candidates = [i for i in range(sentence, q0 + 1) if i == sentence or _clause_break(words[i - 1], words[i])]
+    # A clause inside the quote may open the video too, never past the clause with the claim's
+    # core (where the headline starts): "Pese a lo que dicen los críticos," can go, "no aumentó" cannot.
+    core = _core_start(words, q0, q1, cards)
+    latest = core
+    while latest > q0 and not _clause_break(words[latest - 1], words[latest]):
+        latest -= 1
+    candidates = [i for i in range(sentence, latest + 1) if i == sentence or _clause_break(words[i - 1], words[i])]
 
     def in_for(index: int) -> int:
         start = words[index].start - PRE_ROLL_MS
@@ -186,6 +214,9 @@ def propose_cut(cards: CardsFile) -> Cut | None:
     if dropped_before:
         why_in += f"; cut before it: \"{dropped_before}\""
     reasons.insert(0, why_in)
+    if chosen > q0:
+        reasons.append(f"in: starts inside the quote, after its lead-in \"{_snippet(words, q0, chosen, tail=True)}\"; "
+                       "the export caption keeps the full quote")
     if chosen != sentence:
         reasons.append(f"in: starting at the sentence (\"{_snippet(words, sentence, q0 + 1)}\") would put the verdict at "
                        f"{(verdict_ms - in_for(sentence)) / 1000:.1f} s, past the {VERDICT_TARGET_MS / 1000:.0f} s target; "
@@ -249,7 +280,7 @@ def cut_view(cards: CardsFile, fps: int = FPS) -> tuple[CardsFile, CutFrames]:
         }))
     shifted = []
     for card in cards.cards:
-        inside = card.start_ms >= shift - 200 and card.start_ms < stop
+        inside = card.end_ms > shift + 200 and card.start_ms < stop  # it overlaps what is heard
         update = {"start_ms": at(card.start_ms), "end_ms": max(at(card.start_ms) + 400, at(card.end_ms))}
         if not inside:
             update["include"] = False
@@ -270,4 +301,4 @@ def outside_cut(cards: CardsFile) -> list[Card]:
         return []
     start = frames.in_frame * 1000 / FPS
     stop = start + frames.speech_end * 1000 / FPS
-    return [card for card in cards.included() if not (start - 200 <= card.start_ms < stop)]
+    return [card for card in cards.included() if not (card.end_ms > start + 200 and card.start_ms < stop)]
