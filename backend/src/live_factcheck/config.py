@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     elevenlabs_model: str = "scribe_v3_live"
     # Default demo language. Empty omits language_code and leaves detection to the vendor.
     elevenlabs_language: str = "es"
+    # Batch speech-to-text model for the offline clip tool (`clip/`). The API reference
+    # lists no enum; its examples use scribe_v2.
+    elevenlabs_batch_model: str = "scribe_v2"
     # Empty picks the provider default (pplx-embed-v2-context-0.6b, or
     # sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 for local).
     embedding_model: str = ""

@@ -1,0 +1,26 @@
+[project]
+name = "live-factcheck-clip"
+version = "0.1.0"
+description = "Offline tool: fact-check a short local video clip and render a vertical debunk video."
+requires-python = ">=3.11"
+dependencies = [
+  "live-factcheck",
+]
+
+[project.scripts]
+factclip = "factclip.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["factclip*"]
+
+[tool.setuptools.package-data]
+factclip = ["scene/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

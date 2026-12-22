@@ -14,6 +14,7 @@ The offline path is the one to run first. **Reproducir ejemplo** in the widget (
 | [AGENTS.md](AGENTS.md) | Commands, replay mode, secrets, file ownership |
 | `backend/` | Python 3.11+ service |
 | `extension/` | Manifest V3: floating overlay over an offscreen engine, side panel as fallback |
+| [clip/](clip/README.md) | Offline tool: fact-check a local video clip and render a reviewed 9:16 debunk video |
 
 ## Backend
 

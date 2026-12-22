@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<title>factclip scene</title>
+<!--
+  Overlay layer for one vertical video. Render loads this page in headless Chrome,
+  calls `__scene.init(data)` once with the timeline from timeline.py, then
+  `__scene.setTime(ms)` before each captured frame. The page is transparent where
+  the source video shows through; ffmpeg composites it over the video.
+
+  Rules that keep frames deterministic: no CSS transitions or animations, no
+  timers, no network. Every style is a pure function of the time passed in.
+  Tokens and verdict shapes follow design/FLOATING.md.
+-->
+<style>
+:root{
+  --shell:#101624;--card:#1b2436;--dock:#151e31;--line:#354159;
+  --ink:#f6f8ff;--text:#d5def2;--quiet:#adb9d2;--sel:#729bff;--link:#a6c4ff;--action:#315bdf;
+  --font:system-ui,-apple-system,"SF Pro Display","Segoe UI",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1080px;height:1920px;background:transparent;overflow:hidden}
+body{font-family:var(--font);color:var(--ink);-webkit-font-smoothing:antialiased;position:relative}
+.abs{position:absolute}
+svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;flex:none}
+
+/* Background around the video in stack mode, with a hole where the video is. */
+#bg{inset:0;background:
+  radial-gradient(ellipse 900px 520px at 50% 108%,#1d3a8a55,transparent 70%),
+  radial-gradient(ellipse 700px 400px at 0% 0%,#315bdf33,transparent 70%),
+  linear-gradient(180deg,#0b1122,#0e1630 55%,#0b1020);
+  -webkit-mask-repeat:no-repeat;-webkit-mask-composite:xor;mask-composite:exclude}
+#grain{inset:0;opacity:.5;background-image:radial-gradient(#adcfff22 1px,transparent 1.2px);background-size:9px 9px}
+
+/* Fill mode: soft darkening behind the text areas so they read on any picture. */
+.scrim{left:0;width:1080px}
+
+/* Disclosure label. */
+#header{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.pill{display:inline-flex;align-items:center;gap:12px;background:var(--shell);border:1.5px solid #ffffff38;
+  border-radius:40px;padding:10px 22px 10px 14px;font-size:28px;font-weight:650;color:var(--text);
+  box-shadow:0 6px 24px #0007;letter-spacing:-.01em}
+.pill svg{width:34px;height:34px;color:var(--sel);stroke-width:3.4}
+.pill b{color:var(--ink);font-weight:750}
+.draft{background:#502139;color:#ffbcd0;border-color:#ff9fb966;font-weight:800;letter-spacing:.04em;padding:10px 22px}
+
+/* Live caption. */
+#caption{display:flex;flex-direction:column}
+#caption.bottom{justify-content:flex-end}
+#capbox{align-self:flex-start;background:#101624ee;border:1.5px solid #ffffff26;border-radius:22px;
+  padding:12px 24px 14px;font-size:44px;line-height:1.24;font-weight:760;letter-spacing:-.018em;
+  box-shadow:0 10px 30px #0008;max-width:100%}
+#capbox .l{display:block;white-space:nowrap}
+#capbox span{color:#ffffffa8}
+#capbox span.said{color:var(--ink)}
+#capbox span.now{color:#9dbdff}
+
+/* Cards. */
+.card{left:0;top:0;background:var(--shell);border:1.5px solid #ffffff38;border-radius:30px;
+  box-shadow:0 18px 50px #000a,0 4px 12px #0005;transform-origin:50% 0}
+.card.clamped{overflow:hidden}
+.card .in{padding:26px 30px 28px;display:flex;flex-direction:column;gap:18px}
+.who{display:flex;align-items:center;gap:12px;color:var(--link);font-size:26px;font-weight:700}
+.who:before{content:"";width:14px;height:14px;border-radius:4px;background:currentColor}
+.who em{font-style:normal;color:var(--quiet);font-weight:600;margin-left:auto;font-size:24px}
+.quote{font-weight:720;letter-spacing:-.024em;line-height:1.22;color:var(--ink)}
+.quote:before{content:"“";color:var(--sel)}
+.quote:after{content:"”";color:var(--sel)}
+.details{display:flex;flex-direction:column;gap:16px;border-top:1.5px solid var(--line);padding-top:20px}
+.stamp{align-self:flex-start;display:inline-flex;align-items:center;gap:14px;border-radius:16px;
+  padding:10px 22px 10px 14px;font-size:42px;font-weight:850;letter-spacing:.035em;text-transform:uppercase;
+  transform-origin:30% 50%;border:3px solid currentColor;box-shadow:0 8px 26px #0008}
+.stamp svg{width:50px;height:50px;stroke-width:2.4}
+.expl{color:var(--text);line-height:1.3;font-weight:520}
+.src{display:flex;align-items:center;gap:10px;color:var(--link);font-size:30px;font-weight:650;flex-wrap:wrap}
+.src svg{width:30px;height:30px}
+.src span{color:var(--quiet);font-weight:600}
+.v-supported{color:#74f2cf;background:#103e39}
+.v-refuted{color:#ff9fb9;background:#502139}
+.v-misleading{color:#dab4ff;background:#422a62}
+.v-uncertain{color:#edf3ff;background:#323e55}
+
+.chip{left:0;top:0;height:84px;background:var(--dock);border:1.5px solid #ffffff2a;border-radius:22px;
+  display:flex;align-items:center;gap:16px;padding:0 20px 0 12px;box-shadow:0 8px 24px #0008;overflow:hidden}
+.mini{display:inline-flex;align-items:center;gap:8px;border-radius:12px;padding:6px 12px 6px 8px;
+  font-size:24px;font-weight:850;letter-spacing:.04em;text-transform:uppercase;flex:none}
+.mini svg{width:30px;height:30px}
+.row .mini{font-size:28px;padding:8px 14px 8px 10px}
+.row .mini svg{width:36px;height:36px}
+.chip p{font-size:29px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:560}
+
+/* End card. */
+#end{inset:0;background:#0b1020f2}
+#endin{display:flex;flex-direction:column;gap:24px;align-items:stretch}
+#endin>.pill{align-self:flex-start}
+#endin h1{font-size:74px;letter-spacing:-.03em;line-height:1.05;font-weight:820}
+#endin h2{font-size:34px;color:var(--quiet);font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-top:12px}
+.row{display:flex;align-items:center;gap:18px;background:var(--card);border:1.5px solid #ffffff14;border-radius:20px;padding:14px 18px}
+.row p{font-size:34px;color:var(--text);line-height:1.25;font-weight:560}
+.srcrow{font-size:42px;font-weight:700;color:var(--ink);display:flex;gap:14px;align-items:baseline;flex-wrap:wrap}
+.srcrow span{font-size:30px;color:var(--quiet);font-weight:600}
+.srcrow:before{content:"";width:12px;height:12px;border-radius:3px;background:var(--sel);align-self:center}
+.note{font-size:30px;color:var(--quiet);line-height:1.35;margin-top:10px}
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 32 32"><path d="M3 14v5m6-12v18m6-22v11m0 7 5 5 10-17"/></symbol>
+  <symbol id="v-supported" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></symbol>
+  <symbol id="v-refuted" viewBox="0 0 24 24"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8zM9 9l6 6m0-6-6 6"/></symbol>
+  <symbol id="v-misleading" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path fill="currentColor" d="M12 2a10 10 0 0 0 0 20Z"/></symbol>
+  <symbol id="v-uncertain" viewBox="0 0 24 24"><path d="M12 1 23 12 12 23 1 12zM9.5 9a2.5 2.5 0 1 1 4 2L12 12.5v1m0 3h.01"/></symbol>
+  <symbol id="book" viewBox="0 0 24 24"><path d="M4 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4zM20 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z"/></symbol>
+</svg>
+<div id="root"></div>
+<script>
+(() => {
+  "use strict";
+  const clamp = (x) => Math.max(0, Math.min(1, x));
+  const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
+  const easeInOut = (x) => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+  const lerp = (a, b, p) => a + (b - a) * p;
+  const el = (tag, cls, parent) => { const n = document.createElement(tag); if (cls) n.className = cls; if (parent) parent.appendChild(n); return n; };
+  const text = (tag, cls, value, parent) => { const n = el(tag, cls, parent); n.textContent = value; return n; };
+  const icon = (id, parent) => {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", id === "mark" ? "0 0 32 32" : "0 0 24 24");
+    const use = document.createElementNS(ns, "use");
+    use.setAttribute("href", "#" + id);
+    svg.appendChild(use);
+    parent.appendChild(svg);
+    return svg;
+  };
+  const place = (node, box) => Object.assign(node.style, { left: box.x + "px", top: box.y + "px", width: box.w + "px", height: box.h + "px" });
+
+  let S = null;
+  const cards = [];
+  let capbox = null, capPages = [], capNodes = [], endNode = null, endIn = null;
+  const CHIP_H = 84, GAP = 18;
+
+  function buildBackground(root) {
+    const L = S.layout;
+    if (L.mode === "stack") {
+      const bg = el("div", "abs", root); bg.id = "bg";
+      const v = L.video;
+      const mask = `linear-gradient(#000,#000) 0 0/100% 100% no-repeat, linear-gradient(#000,#000) ${v.x}px ${v.y}px/${v.w}px ${v.h}px no-repeat`;
+      // Set the shorthand first: it resets mask-composite, which must cut the hole.
+      bg.style.webkitMask = mask; bg.style.mask = mask;
+      bg.style.webkitMaskComposite = "xor"; bg.style.maskComposite = "exclude";
+      const grain = el("div", "abs", bg); grain.id = "grain";
+    } else {
+      const top = el("div", "abs scrim", root);
+      Object.assign(top.style, { top: "0px", height: "360px", background: "linear-gradient(#0009,transparent)" });
+      const bottom = el("div", "abs scrim", root);
+      Object.assign(bottom.style, { top: "1080px", height: "840px", background: "linear-gradient(transparent,#000a 60%,#000c)" });
+    }
+  }
+
+  function buildHeader(root) {
+    const header = el("div", "abs", root); header.id = "header";
+    const box = S.layout.header;
+    Object.assign(header.style, { left: box.x + "px", top: (box.y + 16) + "px", width: box.w + "px" });
+    const pill = el("div", "pill", header);
+    icon("mark", pill);
+    const label = el("span", "", pill);
+    text("b", "", "Chequeo automático", label);
+    if (S.reviewed && !S.draft) label.appendChild(document.createTextNode(" · con revisión humana"));
+    if (S.draft) text("div", "pill draft", "BORRADOR · SIN REVISIÓN", header);
+  }
+
+  function buildCaption(root) {
+    const box = S.layout.caption;
+    const wrap = el("div", "abs", root); wrap.id = "caption";
+    if (S.layout.mode === "fill") wrap.classList.add("bottom");
+    place(wrap, box);
+    capbox = el("div", "", wrap); capbox.id = "capbox";
+    capPages = S.captions;
+  }
+
+  function verdictBadge(card, cls, parent) {
+    const badge = el("div", cls + " v-" + card.verdict, parent);
+    icon("v-" + card.verdict, badge);
+    text("span", "", card.label, badge);
+    return badge;
+  }
+
+  function buildCard(card, index, root) {
+    const box = S.layout.cards;
+    const node = el("div", "card abs", root);
+    node.style.width = box.w + "px";
+    const inner = el("div", "in", node);
+    const head = el("div", "", inner);
+    if (card.speaker) {
+      const who = text("div", "who", card.speaker, head);
+      void who;
+    }
+    const quote = text("div", "quote", card.quote, head);
+    const details = el("div", "details", inner);
+    const stamp = verdictBadge(card, "stamp", details);
+    const expl = text("div", "expl", card.explanation, details);
+    let src = null;
+    if (card.sources.length) {
+      src = el("div", "src", details);
+      icon("book", src);
+      text("span", "", "Fuente" + (card.sources.length > 1 ? "s" : ""), src);
+      src.appendChild(document.createTextNode(card.sources.join(" · ")));
+    }
+
+    const chip = el("div", "chip abs", root);
+    chip.style.width = box.w + "px";
+    verdictBadge(card, "mini", chip);
+    text("p", "", card.claim, chip);
+
+    // Fit the type so the full card fits the room it has while it is active.
+    const room = box.h - (index > 0 ? S.max_chips * (CHIP_H + GAP) : 0);
+    let q = 52, e = 36;
+    const apply = () => { quote.style.fontSize = q + "px"; expl.style.fontSize = e + "px"; };
+    apply();
+    while (node.scrollHeight > room && q > 32) { q -= 2; e = Math.max(27, e - 1); apply(); }
+    if (node.scrollHeight > room) { node.style.maxHeight = room + "px"; node.classList.add("clamped"); }
+    const fullH = Math.min(node.scrollHeight, room);
+    const top = node.getBoundingClientRect().top;
+    const headH = Math.min(head.getBoundingClientRect().bottom - top + 28, fullH);
+    cards.push({ data: card, node, details, stamp, expl, src, chip, fullH, headH });
+  }
+
+  function buildEnd(root) {
+    endNode = el("div", "abs", root); endNode.id = "end";
+    endIn = el("div", "abs", endNode); endIn.id = "endin";
+    const safe = S.layout.safe;
+    Object.assign(endIn.style, { left: safe.x + "px", top: (safe.y + 20) + "px", width: safe.w + "px" });
+    const pill = el("div", "pill", endIn);
+    icon("mark", pill);
+    const label = el("span", "", pill);
+    text("b", "", "Chequeo automático", label);
+    if (S.draft) text("div", "pill draft", "BORRADOR · SIN REVISIÓN", endIn);
+    text("h1", "", S.cards.length ? "Lo que chequeamos" : "Sin chequeos en este clip", endIn);
+    for (const card of S.cards) {
+      const row = el("div", "row", endIn);
+      verdictBadge(card, "mini", row).classList.add("chipmini");
+      text("p", "", card.claim, row);
+    }
+    if (S.sources.length) {
+      text("h2", "", "Fuentes", endIn);
+      for (const source of S.sources) {
+        const row = text("div", "srcrow", source.name, endIn);
+        if (source.host) text("span", "", source.host, row);
+      }
+    }
+    const note = S.reviewed && !S.draft
+      ? "Chequeo hecho con herramientas automáticas y revisado por una persona antes de publicar. Las etiquetas resumen la evidencia encontrada; no son un fallo."
+      : "Chequeo automático sin revisión humana. Puede tener errores.";
+    text("p", "note", note, endIn);
+    // Shrink the end card if it does not fit the safe area.
+    let scale = 1;
+    const avail = safe.h - 20;
+    if (endIn.scrollHeight > avail) scale = avail / endIn.scrollHeight;
+    endIn.style.transformOrigin = "0 0";
+    endIn.dataset.scale = String(scale);
+  }
+
+  function init(data) {
+    S = data;
+    const root = document.getElementById("root");
+    root.innerHTML = "";
+    cards.length = 0;
+    buildBackground(root);
+    buildCaption(root);
+    S.cards.forEach((card, index) => buildCard(card, index, root));
+    buildHeader(root);
+    buildEnd(root);
+    setTime(0);
+    return { cards: cards.map((c) => ({ id: c.data.id, fullH: c.fullH, headH: c.headH })) };
+  }
+
+  function setCaption(t) {
+    const inEnd = t >= S.end_start_ms;
+    const page = inEnd ? null : capPages.find((p) => p.start <= t && t < p.end);
+    if (!page) { capbox.style.visibility = "hidden"; capbox.dataset.page = ""; return; }
+    capbox.style.visibility = "visible";
+    const key = String(page.start);
+    if (capbox.dataset.page !== key) {
+      capbox.dataset.page = key;
+      capbox.innerHTML = "";
+      capNodes = [];
+      for (const line of page.lines) {
+        const l = el("span", "l", capbox);
+        line.forEach((word, i) => {
+          if (i) l.appendChild(document.createTextNode(" "));
+          const w = text("span", "", word.text, l);
+          capNodes.push({ w, word });
+        });
+      }
+    }
+    let current = -1;
+    capNodes.forEach((item, i) => { if (item.word.start <= t) current = i; });
+    capNodes.forEach((item, i) => { item.w.className = i < current ? "said" : i === current ? "now" : ""; });
+  }
+
+  function setTime(t) {
+    const A = S.anim;
+    const L = S.layout;
+    const box = L.cards;
+    setCaption(t);
+
+    // Per-card state, then stack positions from each element's current extent.
+    const fulls = [], chips = [];
+    for (const c of cards) {
+      const d = c.data;
+      const pIn = easeOut((t - d.appear) / A.quote_in);
+      const pOut = t >= d.compact_at ? easeInOut((t - d.compact_at) / A.compact) : 0;
+      const visible = t >= d.appear && pOut < 1;
+      const grow = easeInOut((t - d.verdict_at) / A.grow);
+      const height = t >= d.verdict_at ? lerp(c.headH, c.fullH, grow) : c.headH;
+      c.node.style.display = visible ? "block" : "none";
+      if (visible) {
+        c.node.style.height = height + "px";
+        c.node.style.opacity = String(pIn * (1 - pOut));
+        c.node.style.transform = `translateY(${(1 - pIn) * 36}px) scale(${1 - 0.05 * pOut})`;
+        fulls.push({ c, extent: (1 - pOut) * (height + GAP), height });
+      }
+      const s = clamp((t - d.verdict_at - A.stamp_delay) / A.stamp);
+      c.details.style.visibility = t >= d.verdict_at ? "visible" : "hidden";
+      c.stamp.style.opacity = String(t >= d.verdict_at + A.stamp_delay ? clamp(s * 3) : 0);
+      const pop = easeOut(s);
+      c.stamp.style.transform = `scale(${lerp(1.9, 1, pop)}) rotate(${lerp(-9, -2, pop)}deg)`;
+      const dp = easeOut((t - d.verdict_at - A.details_delay) / A.details_in);
+      for (const n of [c.expl, c.src]) {
+        if (!n) continue;
+        n.style.opacity = String(dp);
+        n.style.transform = `translateY(${(1 - dp) * 14}px)`;
+      }
+      const chipIn = t >= d.compact_at ? easeInOut((t - d.compact_at) / A.compact) : 0;
+      const chipOut = t >= d.exit_at ? easeInOut((t - d.exit_at) / A.exit) : 0;
+      const presence = chipIn * (1 - chipOut);
+      const chipVisible = t >= d.compact_at && chipOut < 1 && t < S.end_start_ms + A.end_in;
+      c.chip.style.display = chipVisible ? "flex" : "none";
+      if (chipVisible) {
+        c.chip.style.opacity = String(presence);
+        chips.push({ c, extent: presence * (CHIP_H + GAP) });
+      }
+    }
+    if (L.anchor === "top") {
+      let y = box.y;
+      for (const item of chips) { item.c.chip.style.top = y + "px"; y += item.extent; }
+      for (const item of fulls) { item.c.node.style.top = y + "px"; y += item.extent; }
+    } else {
+      let y = box.y + box.h;
+      for (const item of fulls.slice().reverse()) { item.c.node.style.top = (y - item.height) + "px"; y -= item.extent; }
+      for (const item of chips.slice().reverse()) { item.c.chip.style.top = (y - CHIP_H) + "px"; y -= item.extent; }
+    }
+
+    const pe = t >= S.end_start_ms ? easeOut((t - S.end_start_ms) / A.end_in) : 0;
+    endNode.style.display = pe > 0 ? "block" : "none";
+    endNode.style.opacity = String(pe);
+    // The end card is translucent over the held frame; the live layer fades out under it.
+    document.getElementById("header").style.opacity = String(1 - pe);
+    const scale = Number(endIn.dataset.scale || 1);
+    endIn.style.transform = `translateY(${(1 - pe) * 40}px) scale(${scale})`;
+    return t;
+  }
+
+  window.__scene = { init, setTime };
+})();
+</script>
+</body>
+</html>

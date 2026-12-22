@@ -1,0 +1,218 @@
+"""Stage 1: video (or transcript) in, `cards.json` out.
+
+The turns go through the backend's real replay path, `Pipeline.iter_fixture`:
+rolling buffer, triage, claim extraction with the quote guard, cache, fact-check,
+escalation policy and contradiction retrieval. Only fact-check cards are kept for
+the video. Every card rule of the live pipeline therefore holds here too (no fast
+`supported` without escalation, verbatim quotes, the noise gate, confidence floors).
+
+Providers:
+- `mock`: the replay mocks, answering from `gold` blocks in the transcript. No key.
+- `live`: `build_live_lanes(settings)`, the same lanes the live socket uses,
+  configured from the environment / `.env` exactly as the backend is.
+- `auto` (default): `live` when `TRIAGE_PROVIDER` is not `mock`, else `mock`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from live_factcheck.config import Settings
+from live_factcheck.fixtures import Fixture, FixtureUtterance
+from live_factcheck.ledger import Ledger
+from live_factcheck.pipeline import LaneServices, Pipeline, services_for_fixture
+from live_factcheck.protocol import AlertCard, ErrorMessage
+from live_factcheck.providers.elevenlabs_batch import ElevenLabsBatchTranscriber
+from live_factcheck.providers.factory import build_live_lanes
+from live_factcheck.providers.mock import UtteranceGold
+from live_factcheck.session import services_from_lanes
+
+from factclip.cards import Card, CardsFile, Source, VideoInfo, source_name
+from factclip.media import MediaInfo, extract_audio, probe
+from factclip.transcript import Transcript, Turn, locate_quote, transcript_from_batch
+
+
+@dataclass
+class AnalyzeResult:
+    cards: CardsFile
+    transcript: Transcript
+    warnings: list[str] = field(default_factory=list)
+
+
+def choose_providers(settings: Settings, mode: str) -> str:
+    if mode in {"mock", "live"}:
+        return mode
+    return "mock" if settings.triage_provider == "mock" else "live"
+
+
+def fixture_from_transcript(transcript: Transcript) -> Fixture:
+    events = [
+        FixtureUtterance(
+            kind="utterance",
+            utterance_id=turn.utterance_id,
+            speaker_id=turn.speaker_id,
+            speaker_label=transcript.speakers.get(turn.speaker_id) or turn.speaker_id,
+            start_ms=turn.start_ms,
+            end_ms=turn.end_ms,
+            text=turn.text,
+            is_final=True,
+            gold=turn.gold or UtteranceGold(),
+        )
+        for turn in transcript.turns
+    ]
+    return Fixture(id="clip", title=transcript.source or "clip", language=transcript.language, events=events)
+
+
+def services_for(transcript: Transcript, settings: Settings, providers: str) -> LaneServices:
+    if providers == "mock":
+        return services_for_fixture(fixture_from_transcript(transcript))
+    return services_from_lanes(build_live_lanes(settings))
+
+
+def card_from_alert(alert: AlertCard, turns: dict[str, Turn], index: int) -> Card:
+    turn = turns.get(alert.utterance_id)
+    start_ms, end_ms = (alert.start_ms, alert.end_ms)
+    if turn is not None:
+        start_ms, end_ms = locate_quote(turn, alert.quote)
+    if end_ms - start_ms < 400:
+        end_ms = start_ms + 400
+    sources = [Source(name=source_name(link.url, link.title), url=link.url, title=link.title) for link in alert.sources]
+    return Card(
+        id=f"c{index}",
+        include=True,
+        reviewed=False,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        speaker_id=alert.speaker_id,
+        quote=alert.quote,
+        claim=alert.standalone_claim or "",
+        verdict=alert.verdict if alert.verdict in {"refuted", "misleading", "supported", "uncertain"} else "uncertain",  # type: ignore[arg-type]
+        explanation=alert.explanation,
+        sources=sources,
+        confidence=round(alert.confidence, 3),
+        escalated=alert.escalated,
+        utterance_id=alert.utterance_id,
+    )
+
+
+async def run_pipeline(
+    transcript: Transcript,
+    settings: Settings,
+    services: LaneServices,
+    *,
+    ledger_path: str = ":memory:",
+) -> tuple[list[AlertCard], list[str]]:
+    """Feed every turn through the replay path. Returns fact-check cards and lane warnings."""
+
+    ledger = Ledger(ledger_path)
+    try:
+        pipeline = Pipeline(settings, ledger)
+        alerts: list[AlertCard] = []
+        warnings: list[str] = []
+        session_id = f"clip-{uuid.uuid4().hex[:8]}"
+        async for message in pipeline.iter_fixture(session_id, fixture_from_transcript(transcript), services):
+            if isinstance(message, AlertCard) and message.lane == "fact_check":
+                alerts.append(message)
+            elif isinstance(message, ErrorMessage):
+                warnings.append(f"{message.code}: {message.message}")
+        return alerts, warnings
+    finally:
+        ledger.close()
+
+
+def build_cards(
+    transcript: Transcript,
+    alerts: list[AlertCard],
+    media: MediaInfo,
+    *,
+    video_path: str,
+    providers: dict[str, str],
+    warnings: list[str],
+) -> CardsFile:
+    turns = {turn.utterance_id: turn for turn in transcript.turns}
+    cards = [card_from_alert(alert, turns, index) for index, alert in enumerate(alerts, start=1)]
+    width, height = media.display_size
+    # Gold is test data for the mock providers; it does not belong in the review file.
+    clean_turns = [turn.model_copy(update={"gold": None}) for turn in transcript.turns]
+    return CardsFile(
+        video=VideoInfo(path=video_path, width=width, height=height, duration_ms=media.duration_ms),
+        language=transcript.language,
+        generated_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        providers=providers,
+        speakers={turn.speaker_id: transcript.speakers.get(turn.speaker_id, "") for turn in transcript.turns},
+        cards=cards,
+        transcript=clean_turns,
+        warnings=warnings,
+    )
+
+
+async def transcribe(video: Path, settings: Settings) -> Transcript:
+    with tempfile.TemporaryDirectory(prefix="factclip-") as tmp:
+        audio = extract_audio(video, Path(tmp) / "audio.wav")
+        transcriber = ElevenLabsBatchTranscriber(
+            settings.elevenlabs_api_key,
+            settings.elevenlabs_batch_model,
+            settings.elevenlabs_language,
+        )
+        batch = await transcriber.transcribe(audio)
+    return transcript_from_batch(batch, source=str(video), language=settings.elevenlabs_language or "es")
+
+
+def provider_summary(settings: Settings, providers: str, asr: str) -> dict[str, str]:
+    if providers == "mock":
+        lanes = {"lanes": "mock (gold answers from the transcript)"}
+    else:
+        lanes = {
+            "triage": settings.triage_provider,
+            "factcheck": "perplexity",
+            "chat": settings.chat_provider,
+            "embedding": settings.embedding_provider,
+            "contradiction": settings.contradiction_provider,
+        }
+    return {"asr": asr, **lanes}
+
+
+async def analyze(
+    video: Path,
+    *,
+    settings: Settings,
+    transcript: Transcript | None = None,
+    providers: str = "auto",
+    ledger_path: str = ":memory:",
+) -> AnalyzeResult:
+    media = probe(video)
+    if transcript is None:
+        transcript = await transcribe(video, settings)
+        asr = f"elevenlabs batch ({settings.elevenlabs_batch_model})"
+    else:
+        asr = f"transcript file ({transcript.source or 'given'})"
+    if transcript.duration_ms is None:
+        transcript = transcript.model_copy(update={"duration_ms": media.duration_ms})
+    chosen = choose_providers(settings, providers)
+    warnings: list[str] = []
+    if chosen == "mock" and not transcript.has_gold():
+        warnings.append("mock providers answer only from `gold` blocks; this transcript has none, so no card was made")
+    late = [turn.utterance_id for turn in transcript.turns if turn.start_ms >= media.duration_ms]
+    if late:
+        warnings.append(f"turns start after the video ends: {', '.join(late)}")
+    services = services_for(transcript, settings, chosen)
+    alerts, lane_warnings = await run_pipeline(transcript, settings, services, ledger_path=ledger_path)
+    warnings.extend(lane_warnings)
+    cards = build_cards(
+        transcript,
+        [alert for alert in alerts if alert.start_ms < media.duration_ms],
+        media,
+        video_path=str(video),
+        providers=provider_summary(settings, chosen, asr),
+        warnings=warnings,
+    )
+    return AnalyzeResult(cards=cards, transcript=transcript, warnings=warnings)
+
+
+def analyze_sync(*args, **kwargs) -> AnalyzeResult:
+    return asyncio.run(analyze(*args, **kwargs))
