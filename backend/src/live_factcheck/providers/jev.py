@@ -185,7 +185,7 @@ class JevEvidenceJudge(EvidenceJudge):
     def parse_response(self, payload: dict[str, object]) -> FactCheckResult:
         return parse_evidence_answers(
             payload,
-            explanation="Etiqueta rápida de Jev sobre los resultados de búsqueda. Falta la revisión del modelo de razonamiento.",
+            explanation="Veredicto preliminar según las fuentes encontradas. Todavía no pasó la revisión en profundidad.",
         )
 
     async def judge(self, request: FactCheckRequest, snippets: str) -> FactCheckResult:

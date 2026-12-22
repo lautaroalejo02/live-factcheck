@@ -141,8 +141,8 @@ class DeciderEvidenceJudge(EvidenceJudge):
         return parse_evidence_answers(
             payload,
             explanation=(
-                "Etiqueta rápida de Decider sobre los resultados de búsqueda. "
-                "Falta la revisión del modelo de razonamiento."
+                "Veredicto preliminar según las fuentes encontradas. "
+                "Todavía no pasó la revisión en profundidad."
             ),
         )
 
