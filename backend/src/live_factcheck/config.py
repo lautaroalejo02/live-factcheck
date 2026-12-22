@@ -81,6 +81,14 @@ class Settings(BaseSettings):
     # search returned none of them. Capped by the timeout below, in seconds.
     source_priority_second_search: bool = True
     source_priority_second_search_timeout_s: float = 1.0
+    # Primary-source resolution (providers/primary_source.py): after the verdict, name who
+    # produced the decisive figure and look for their own document with one search restricted
+    # to that institution's domain. Slow path only: the live socket never runs it (its wire has
+    # no field for it), and the clip tool turns it on for its own copy of the settings.
+    primary_source_resolution: bool = False
+    # Chat model for the identification call. Empty uses ESCALATION_MODEL, then REWRITE_MODEL.
+    primary_source_model: str = ""
+    primary_source_search_timeout_s: float = 5.0
     # anthropic | openai | perplexity. All three are first-class. Default is Anthropic.
     chat_provider: str = "anthropic"
     # Operator-set snapshot ids. The scaffold does not guess vendor aliases.
