@@ -149,3 +149,24 @@ PERIOD_NO_DATE_NOTE = (
 
 def period_rules(context: StatementContext) -> str:
     return PERIOD_RULES if context.date else PERIOD_RULES + PERIOD_NO_DATE_NOTE
+
+# Primary-source identification (providers/primary_source.py). Runs after the verdict,
+# on the slow path only. The reply is validated against the evidence text, so a value
+# the model makes up is dropped, never shown.
+PRIMARY_SOURCE_SYSTEM = (
+    "Tenés un chequeo ya resuelto: la afirmación, la explicación del veredicto y los fragmentos de las fuentes "
+    "que se usaron. Tu tarea es identificar quién PRODUJO el dato decisivo de la explicación: el organismo o la "
+    "institución que midió, registró o publicó la cifra o el documento original (por ejemplo el INDEC con la "
+    "Encuesta Permanente de Hogares, el BCRA, el Boletín Oficial, el Banco Mundial). Un verificador (Chequeado, "
+    "AFP Factual), un medio o un blog que cita el dato NO es quien lo produjo: es un intermediario. La prensa, "
+    "las noticias y los discursos del gobierno tampoco son la fuente primaria de un dato. "
+    "Respondé con un solo objeto JSON, sin markdown ni preámbulo: "
+    '{"institution":"...","document":"...","period":"...","figure":"..."}. '
+    "institution: el nombre corto del productor tal como aparece en los fragmentos (\"INDEC\", \"BCRA\"); vacío si "
+    "los fragmentos no dicen quién produjo el dato. document: el título del informe, encuesta o norma copiado tal "
+    "cual de los fragmentos; vacío si no aparece escrito. period: el período del dato exactamente como lo dicen "
+    "los fragmentos (\"tercer trimestre de 2025\", \"junio de 2026\"), sin achicarlo a un año si dicen un "
+    "trimestre o un mes; vacío si no lo dicen. figure: la cifra decisiva tal como aparece en los fragmentos "
+    "(\"6,6%\"); vacío si no hay. No inventes nada: cada valor tiene que estar escrito en los fragmentos. "
+    "Nunca escribas una URL."
+)
