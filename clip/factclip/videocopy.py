@@ -69,7 +69,8 @@ COPY_SYSTEM = (
     "compare: solo si la explicación o las fuentes de la tarjeta traen las dos cifras, la que dijo el orador y la "
     "del dato, en la misma unidad, lugar y período: "
     '{"said":2,"data":4.8,"unit":"%","period":"2024","source":"nombre exacto de una de sus fuentes"}; '
-    "si falta algo, null. "
+    "si falta algo, null. Si das compare, las barras ya muestran las dos cifras: dejá la explanation en "
+    "hasta 90 caracteres. "
     "hook_question: la afirmación de la tarjeta marcada como principal, como una pregunta corta de hasta 45 "
     "caracteres con signos de apertura y cierre, por ejemplo \"¿No aumentó el desempleo?\". Es una pregunta "
     "editorial, no una cita: sin comillas y sin cifras que el orador no haya dicho."
