@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 
 GAP_S = 0.45
-LEAD_S = 0.6
+LEAD_S = 1.8  # a clean lead-in carries the full hook (design/TIKTOK-V2.md)
 TAIL_S = 1.2
 
 INDEC = {"title": "INDEC, índice de precios al consumidor", "url": "https://www.indec.gob.ar/indec/web/Nivel4-Tema-3-5-31"}

@@ -63,9 +63,9 @@ class FakeChat:
 GOOD = {
     "hook_question": "¿No aumentó el desempleo?",
     "cards": [
-        {"id": "c1", "explanation": "Subió: pasó de 6,2 % a 7,6 % entre fines de 2023 y el primer trimestre de 2024, según el INDEC.",
-         "topic": "Desempleo", "compare": {"said": 6, "data": 7.6, "unit": "%", "period": "1.er trimestre 2024", "source": "INDEC"}},
-        {"id": "c2", "explanation": "Coincide con el INDEC: la inflación de marzo de 2025 fue de 3,7 %.", "topic": "Inflación de marzo",
+        {"id": "c1", "explanation": "Subió de 6,2 % a 7,6 % en 2024.",
+         "topic": "Desempleo", "compare": {"said": 6, "data": 7.6, "unit": "%", "period": "2024", "source": "INDEC"}},
+        {"id": "c2", "explanation": "Fue de 3,7 % en marzo de 2025.", "topic": "Inflación de marzo",
          "compare": None},
     ],
 }
@@ -77,10 +77,11 @@ def test_model_copy_is_used_when_every_figure_is_in_the_evidence():
     report = asyncio.run(write_video_copy(cards, chat))
     assert len(chat.calls) == 1  # one call per clip
     system, user = chat.calls[0]
-    assert "rioplatense" in system and "140 caracteres" in system
+    assert "rioplatense" in system and "42 caracteres" in system and "9 palabras" in system
+    assert "36 caracteres" in system and "22 caracteres" in system and "5 caracteres" in system
     assert LONG in user and '"principal": true' in user
     c1, c2 = cards.cards
-    assert c1.explanation.startswith("Subió") and len(c1.explanation) <= COPY_LIMIT
+    assert c1.explanation == "Subió de 6,2 % a 7,6 % en 2024." and len(c1.explanation) <= COPY_LIMIT
     assert c1.pipeline_explanation == LONG  # the reviewer keeps the full check
     assert c1.topic == "Desempleo"
     assert c1.compare is not None and (c1.compare.said, c1.compare.data, c1.compare.source) == (6, 7.6, "INDEC")
@@ -92,19 +93,16 @@ def test_model_copy_is_used_when_every_figure_is_in_the_evidence():
 
 def test_an_invented_figure_falls_back_to_the_original_cut_at_a_sentence():
     reply = json.loads(json.dumps(GOOD))
-    reply["cards"][0]["explanation"] = "Subió al 8,1 % según el INDEC."  # 8,1 is not in the evidence
-    reply["cards"][1]["explanation"] = "Coincide: fue de 3,7 %, la mitad que en 2024, según el INDEC."  # "mitad", 2024
+    reply["cards"][0]["explanation"] = "Subió al 8,1 %."  # 8,1 is not in the evidence
+    reply["cards"][1]["explanation"] = "Fue 3,7 %, la mitad que en 2024."  # "mitad", 2024
     cards = cards_file()
     report = asyncio.run(write_video_copy(cards, FakeChat(reply)))
     c1, c2 = cards.cards
     assert "8,1" in report.fallback_cards["c1"]
-    assert c1.explanation == (
-        "Según datos del INDEC, la tasa de desocupación pasó de 6,2 % en el cuarto trimestre de 2023 "
-        "a 7,6 % en el primer trimestre de 2024."
-    )
+    assert c1.explanation == "La tasa de desocupación pasó…"  # the source line carries "Según datos del INDEC"
     assert "[" not in c1.explanation and len(c1.explanation) <= COPY_LIMIT
-    assert c1.copy_note.startswith("template: model copy rejected")
-    assert c2.explanation == "El INDEC informó una inflación mensual de 3,7 % para marzo de 2025."
+    assert c1.copy_note.startswith("template: model copy rejected") and "check it keeps the qualifier" in c1.copy_note
+    assert c2.explanation == "El INDEC informó una inflación mensual…"
     assert "mitad" in report.fallback_cards["c2"] or "2024" in report.fallback_cards["c2"]
     # The topic and compare of a card are checked on their own.
     assert c1.topic == "Desempleo"
@@ -152,7 +150,7 @@ def test_no_chat_provider_means_template_copy_and_no_call():
     cards = cards_file()
     report = asyncio.run(write_video_copy(cards, None))
     assert report.origin.startswith("template (no chat provider")
-    assert cards.cards[1].explanation == "El INDEC informó una inflación mensual de 3,7 % para marzo de 2025."
+    assert cards.cards[1].explanation == "El INDEC informó una inflación mensual…"
     assert chat_client_for(Settings()) is None  # pytest has every key empty
 
 
@@ -171,7 +169,11 @@ def test_text_helpers():
     assert unbacked("fue la mitad", "fue de 3 %") == ["mitad"]
     assert unbacked("doscientos mil empleos", "doscientos mil empleos en 2025") == []
     text, mid = fit_sentences(LONG)
-    assert text.endswith("2024.") and not mid and len(text) <= COPY_LIMIT
+    assert mid and len(text) <= COPY_LIMIT and not text.startswith("Según")
+    text, mid = fit_sentences("Se entregaron 320 casas. El resto sigue en obra según el registro.")
+    assert (text, mid) == ("Se entregaron 320 casas.", False)
+    text, mid = fit_sentences("Según el registro, se entregaron 320 casas.")
+    assert (text, mid) == ("Se entregaron 320 casas.", False)
     one = "Una sola oración muy larga " + "con muchas palabras, " * 10 + "que nunca termina."
     text, mid = fit_sentences(one)
     assert mid and text.endswith("…") and len(text) <= COPY_LIMIT
@@ -222,3 +224,29 @@ def test_compare_said_can_come_from_a_figure_spoken_in_words():
     cards.cards[0].quote = "No aumentó el desempleo, bajó al seis por ciento."
     asyncio.run(write_video_copy(cards, FakeChat(GOOD)))
     assert cards.cards[0].compare is not None and cards.cards[0].compare.said == 6
+
+
+def test_model_copy_over_the_design_limits_is_rejected():
+    reply = json.loads(json.dumps(GOOD))
+    reply["cards"][0]["explanation"] = "Subió: pasó de 6,2 % a 7,6 % entre fines de 2023 y 2024."  # 57 characters
+    reply["cards"][1]["topic"] = "La inflación del mes de marzo"  # 6 words
+    reply["cards"][0]["compare"] = {"said": 6, "data": 7.6, "unit": "%", "period": "1.er trimestre 2024", "source": "INDEC"}
+    reply["hook_question"] = "¿Es verdad que no aumentó el desempleo en el país?"
+    cards = cards_file()
+    report = asyncio.run(write_video_copy(cards, FakeChat(reply)))
+    c1, c2 = cards.cards
+    assert "limit 42" in report.fallback_cards["c1"]
+    assert c2.topic == "" and "topic rejected" in c2.copy_note
+    assert c1.compare is None and "period" in c1.copy_note
+    assert cards.editorial.hook_question == "" and any("limit 36" in w for w in report.warnings)
+
+
+def test_compare_figures_longer_than_five_characters_fall_back_to_prose():
+    from factclip.videocopy import parse_compare
+
+    cards = cards_file()
+    card = cards.cards[0]
+    card.quote = "Creamos 200.000 empleos."
+    card.pipeline_explanation = "El registro marca 120.000 empleos [1]."
+    compare, problem = parse_compare({"said": 200000, "data": 120000, "unit": "empleos", "source": "INDEC"}, card)
+    assert compare is None and "over 5 characters" in problem

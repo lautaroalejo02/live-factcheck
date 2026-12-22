@@ -1,321 +1,340 @@
-"""Layout, schedule, captions, cues and the ffmpeg graph, without ffmpeg or Chrome."""
+"""Framing, schedule, captions, cues and the ffmpeg graph, without ffmpeg or Chrome.
+
+The one- and three-claim cases rebuild the frame scores of design/TIKTOK-V2.md
+from word timings, so the schedule is checked against the prototype's numbers.
+"""
 
 import pytest
 
-from factclip.cards import Card, CardsFile
-from factclip.render import audio_graph, link_sequence, progress_source, video_graph
+from factclip.cards import Card, CardsFile, Framing
 from factclip.media import MediaInfo
+from factclip.render import audio_graph, check_ready, RenderRefused, link_sequence, place_filter, video_graph
 from factclip.timeline import (
     AIR_FRAMES,
     CANVAS_H,
     CANVAS_W,
-    CUE_LEVELS,
-    END_PAGE_FRAMES,
-    HOLD_FRAMES,
-    HOOK_FRAMES,
-    PANEL_FADE,
-    QUOTE_MIN_FRAMES,
-    READ_MIN_FRAMES,
+    FACE_SAFE,
     SAFE,
     STYLES,
-    WINDOW,
+    VERDICT_TO_FACT,
+    VERDICT_TO_FACT_SINGLE,
     build_timeline,
-    caption_pages,
     group_words,
-    layout_for,
-    plan_hold,
-    read_frames,
-    schedule,
-    words_of,
+    placement_for,
 )
 from factclip.timemap import TimeMap
 from factclip.transcript import Turn
 
 
-def card(cid, start, end, verdict="refuted", explanation="porque no es así.", **extra):
-    return Card(id=cid, start_ms=start, end_ms=end, quote=f"cita {cid} bastante larga", verdict=verdict,
-                explanation=explanation, **extra)
+def ms(frame: int) -> int:
+    """A millisecond time that snaps up to exactly `frame` at 30 fps."""
+
+    return frame * 1000 // 30
 
 
-def turn(uid, start, words, step=300, speaker="speaker_1"):
-    return Turn(utterance_id=uid, speaker_id=speaker, start_ms=start, end_ms=start + step * len(words), text=" ".join(words))
+def speech(uid, words, end, speaker="speaker_1"):
+    """A turn from [(frame, text), ...]; each word ends where the next starts, the last at `end`."""
+
+    items = []
+    for i, (frame, text) in enumerate(words):
+        stop = words[i + 1][0] if i + 1 < len(words) else end
+        items.append({"text": text, "start_ms": ms(frame), "end_ms": ms(stop)})
+    return Turn(utterance_id=uid, speaker_id=speaker, start_ms=items[0]["start_ms"], end_ms=items[-1]["end_ms"],
+                text=" ".join(t for _, t in words), words=items)
 
 
-def cards_file(cards, turns, duration=20000, size=(720, 1280), **extra):
+def card(cid, start, end, verdict="refuted", explanation="Se entregaron 320 casas.", **extra):
+    extra.setdefault("sources", [{"name": "Registro de Obras"}])
+    return Card(id=cid, start_ms=ms(start), end_ms=ms(end), quote=f"cita {cid}", verdict=verdict,
+                explanation=explanation, reviewed=True, **extra)
+
+
+def cards_file(cards, turns, frames=750, size=(1280, 720), **extra):
     return CardsFile.model_validate(
-        {"video": {"width": size[0], "height": size[1], "duration_ms": duration},
+        {"video": {"width": size[0], "height": size[1], "duration_ms": ms(frames) + 1},
          "cards": [c.model_dump() for c in cards], "transcript": [t.model_dump() for t in turns], **extra}
     )
 
 
-# ---- layout ----
-
-@pytest.mark.parametrize("size", [(1080, 1920), (720, 1280), (1080, 1350), (600, 1300)])
-def test_vertical_sources_fill_the_frame(size):
-    layout = layout_for(*size)
-    v = layout.video
-    assert layout.mode == "fill"
-    assert v.x <= 0 and v.y <= 0 and v.right >= CANVAS_W and v.bottom >= CANVAS_H
+HOUSES = [(525, "En"), (535, "junio"), (546, "entregamos"), (569, "800"), (586, "casas.")]
 
 
-@pytest.mark.parametrize("size", [(1920, 1080), (1280, 720), (1080, 1080), (1440, 1080), (2560, 1080)])
-def test_other_sources_are_contained_in_the_window(size):
-    layout = layout_for(*size)
-    v = layout.video
-    assert layout.mode == "stack"
-    assert WINDOW.x <= v.x and WINDOW.y <= v.y and v.right <= WINDOW.right and v.bottom <= WINDOW.bottom
-    assert v.w % 2 == 0 and v.h % 2 == 0
-    assert abs(v.w / v.h - size[0] / size[1]) < 0.02
+def single_claim():
+    intro = speech("t0", [(51, "Cuando"), (67, "arrancamos,"), (95, "la"), (103, "gente")], 115)
+    quote = speech("t1", HOUSES, 602)
+    compare = {"said": 800, "data": 320, "unit": "casas", "source": "Registro de Obras", "period": "junio 2026"}
+    return cards_file([card("c1", 525, 602, compare=compare, topic="Casas entregadas")], [intro, quote])
 
 
-def test_sixteen_by_nine_fills_the_window():
-    v = layout_for(1920, 1080).video
-    assert (v.x, v.y, v.w, v.h) == (0, 300, 1080, 608)
+def three_claims():
+    turns = [
+        speech("t1", [(45, "En"), (55, "junio"), (66, "entregamos"), (89, "800"), (106, "casas.")], 128),
+        speech("t2", [(276, "Inauguramos"), (309, "seis"), (325, "escuelas.")], 359),
+        speech("t3", [(507, "Sumamos"), (528, "40"), (542, "colectivos"), (566, "nuevos.")], 590),
+    ]
+    cards = [
+        card("c1", 45, 128, topic="Casas entregadas"),
+        card("c2", 276, 359, verdict="supported", explanation="Se inauguraron seis escuelas.", topic="Escuelas nuevas"),
+        card("c3", 507, 590, verdict="misleading", explanation="La mitad eran usados.", topic="Colectivos nuevos"),
+    ]
+    return cards_file(cards, turns)
 
 
-def test_safe_area_matches_the_spec():
-    assert (SAFE.x, SAFE.y, SAFE.right, SAFE.bottom) == (60, 170, 930, 1540)
-    assert SAFE.bottom == CANVAS_H - 380 and SAFE.right == CANVAS_W - 150
+# ---- framing ----
+
+def test_horizontal_crop_fills_and_aims_the_eyes():
+    p = placement_for(1280, 720)
+    assert p.scale == pytest.approx(1920 / 720)
+    assert (p.w, p.h) == (3414, 1920)
+    assert (p.x, p.y) == (-1206, 0)  # dead center: source window starts at 452.5
+    assert p.canvas_to_source(0, 0)[0] == pytest.approx(452.2, abs=0.5)
+    assert not p.blur and p.x % 2 == 0 and p.y % 2 == 0
+    spec = placement_for(1280, 720, Framing(focus_x=672 / 1280, focus_y=207 / 720))
+    assert -spec.x / spec.scale == pytest.approx(484.5, abs=0.5)  # the spec's example
+    assert spec.eye[0] == pytest.approx(500, abs=1)
 
 
-# ---- hold and schedule ----
-
-def test_lead_card_gets_one_hold_in_a_clean_pause():
-    c1 = card("a", 1000, 3000)
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200), turn("t2", 4500, ["dos", "tres"])]
-    tm = plan_hold([c1], words_of(turns, 10000), 300)
-    assert tm.hold_at == 90 + AIR_FRAMES  # speech ends on frame 90, plus four frames of air
-    assert tm.hold_frames == HOLD_FRAMES
+def test_vertical_source_keeps_every_pixel():
+    p = placement_for(720, 1280, Framing(focus_x=0.5, focus_y=380 / 1280))
+    assert (p.scale, p.w, p.h, p.x, p.y) == (1.5, 1080, 1920, 0, 0)
+    assert p.eye == pytest.approx((540, 570))
 
 
-def test_no_hold_when_speech_runs_through_the_boundary():
-    c1 = card("a", 1000, 3000)
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200), turn("t2", 3100, ["sigue", "hablando", "sin", "parar"])]
-    tm = plan_hold([c1], words_of(turns, 10000), 300)
-    assert tm.hold_at is None
+@pytest.mark.parametrize("size", [(1280, 720), (1920, 1080), (720, 1280), (1080, 1350), (1080, 1080), (2560, 1080)])
+@pytest.mark.parametrize("focus", [0.0, 0.3, 0.5, 1.0])
+def test_fill_always_covers_the_canvas(size, focus):
+    p = placement_for(*size, Framing(focus_x=focus))
+    assert p.x <= 0 and p.y <= 0 and p.x + p.w >= CANVAS_W and p.y + p.h >= CANVAS_H
 
 
-def test_no_hold_when_disabled_or_without_cards():
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200)]
-    assert plan_hold([card("a", 1000, 3000)], words_of(turns, 10000), 300, enabled=False).hold_at is None
-    assert plan_hold([], words_of(turns, 10000), 300).hold_at is None
+def test_focus_moves_the_window_and_clamps_at_the_edges():
+    left, right = placement_for(1280, 720, Framing(focus_x=0.0)), placement_for(1280, 720, Framing(focus_x=1.0))
+    assert left.x == 0 and right.x == CANVAS_W - right.w
+    assert placement_for(1280, 720, Framing(focus_x=0.4)).x > placement_for(1280, 720).x
 
 
-def test_schedule_stamps_after_speech_and_reading_time():
-    tm = TimeMap(30, 600)
-    (slot,), end = schedule([card("a", 1000, 3000)], tm)
-    assert slot.appear == 30
-    assert slot.hit == 90 + AIR_FRAMES
-    assert slot.ready == slot.hit + read_frames(card("a", 1000, 3000))
-    assert slot.leave == end == 600
+def test_fit_and_contain_keep_more_of_a_wide_shot_over_a_blurred_fill():
+    fit = placement_for(1280, 720, Framing(mode="fit"))
+    assert fit.blur and fit.h == 1320 and 0 <= fit.y <= CANVAS_H - fit.h  # short axis stays inside
+    assert fit.x <= 0 and fit.x + fit.w >= CANVAS_W
+    contain = placement_for(1280, 720, Framing(mode="contain"))
+    assert contain.blur and (contain.w, contain.h) == (1080, 608) and (contain.x, contain.y) == (0, 326)
+    assert "gblur" in place_filter(fit) and "gblur" not in place_filter(placement_for(1280, 720))
 
 
-def test_short_quote_still_reads_for_36_frames():
-    (slot,), _ = schedule([card("a", 1000, 1500)], TimeMap(30, 600))
-    assert slot.hit == 30 + QUOTE_MIN_FRAMES
+def test_safe_areas_match_the_spec():
+    assert (SAFE.x, SAFE.y, SAFE.right, SAFE.bottom) == (60, 180, 900, 1500)
+    assert (FACE_SAFE.x, FACE_SAFE.y, FACE_SAFE.right, FACE_SAFE.bottom) == (100, 260, 880, 800)
 
 
-def test_reading_budget_is_75_frames_or_12_per_word():
-    assert read_frames(card("a", 0, 1000, explanation="corto")) == 6 + READ_MIN_FRAMES
-    long = " ".join(["palabra"] * 10)
-    assert read_frames(card("a", 0, 1000, explanation=long)) == 6 + 120
+# ---- schedule: the prototype's frame scores ----
+
+def test_single_claim_matches_the_frame_score():
+    tl = build_timeline(single_claim())
+    (beat,) = tl.beats
+    assert (beat.v, beat.d, beat.end) == (606, 654, 750)  # V, D, hold through 749
+    assert beat.d - beat.v == VERDICT_TO_FACT_SINGLE
+    assert tl.timemap.inserted == 0 and tl.total_frames == 750  # a clean gap: no still
+    assert tl.hook["end"] == 51 and not tl.hook["compact"]
+    assert [line["text"] for line in tl.hook["lines"]] == ["¿De verdad", "800", "casas?"]
+    quote = [p for p in tl.captions if p.start >= 525]
+    assert [[w.text for w in p.words] for p in quote] == [["En", "junio"], ["entregamos"], ["800", "casas."]]
+    assert [p.start for p in quote] == [525, 546, 569]
+    assert quote[-1].end == 606  # the last caption stays through V - 1
+    assert [w.hl for w in quote[0].words] == [525, 535] and [w.hl for w in quote[-1].words] == [569, 586]
+    assert tl.end_card == (654, 750)
+    assert tl.cards[0]["pair"] == {"unit": "CASAS", "said": "800", "data": "320"}
+    assert tl.cards[0]["credit"] == "Fuente: Registro de Obras · junio 2026"
 
 
-def test_next_card_waits_for_the_previous_finding_and_never_stamps_early():
-    tm = TimeMap(30, 900)
-    a, b = schedule([card("a", 1000, 3000), card("b", 3200, 5000)], tm)[0]
-    assert b.appear == a.ready + PANEL_FADE
-    assert b.hit >= b.appear + QUOTE_MIN_FRAMES
-    assert b.hit >= 150 + AIR_FRAMES  # never before its own speech ends
-    assert a.leave == b.appear
+def test_three_claims_match_the_frame_score():
+    tl = build_timeline(three_claims())
+    assert [(b.v, b.d) for b in tl.beats] == [(132, 174), (363, 405), (594, 636)]
+    assert all(b.d - b.v == VERDICT_TO_FACT for b in tl.beats)
+    assert tl.timemap.inserted == 0 and tl.total_frames == 750
+    # Evidence stays until the 70 ms handle before the next excerpt (the prototype cuts at 276 and 507).
+    assert [b.end for b in tl.beats] == [273, 504, 750]
+    assert tl.hook["end"] == 45 and not tl.hook["compact"]
+    assert [c.frame for c in tl.cues] == [5, 136, 136, 179, 367, 367, 410, 598, 598, 641]
+    assert tl.cards[0]["pair"] is None and tl.cards[0]["fact"] == ["Se entregaron", "320 casas."]
+    assert tl.cards[1]["word"] == ["VERDADERO"] and tl.cards[2]["word"] == ["ENGAÑOSO"]
 
 
-def test_tail_extends_until_the_last_finding_is_read():
-    tm = TimeMap(30, 120)  # 4 s clip
-    (slot,), end = schedule([card("a", 1000, 3500)], tm)
-    assert end == slot.ready + PANEL_FADE > tm.output_frames
+def test_no_caption_or_hook_inside_a_beat_and_random_access_on_both_sides_of_every_cut():
+    for data in (single_claim(), three_claims()):
+        tl = build_timeline(data)
+        for beat in tl.beats:
+            for page in tl.captions:
+                assert page.end <= beat.v or page.start >= beat.end
+            assert tl.hook["end"] <= beat.v
+        frames = sorted({f for b in tl.beats for f in (b.v - 1, b.v, b.d - 1, b.d, b.end - 1, b.end) if 0 <= f < tl.total_frames})
+        again = build_timeline(data)
+        assert [tl.timemap.source_frame(f) for f in reversed(frames)] == [again.timemap.source_frame(f) for f in reversed(frames)]
 
 
-def test_hold_shifts_later_cards_once():
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200), turn("t2", 5000, ["dos", "tres", "cuatro"])]
-    data = cards_file([card("a", 1000, 3000), card("b", 5000, 5900)], turns, duration=20000)
+def test_a_short_gap_gets_a_still_and_shifts_later_words_once():
+    turns = [speech("t1", [(30, "Entregamos"), (60, "800"), (80, "casas.")], 100),
+             speech("t2", [(124, "Y"), (130, "además"), (160, "más.")], 190, speaker="speaker_0")]
+    tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=300))
+    beat, reprise = tl.beats  # speech follows, so the finding returns as the end card
+    assert reprise.reprise and beat.v == 104 and not beat.delayed
+    gap = tl.timemap.inserts[0]
+    assert gap.at == 104 and gap.still == 103  # the neutral frame V - 1
+    length = VERDICT_TO_FACT_SINGLE + 90
+    played = 124 - 104 - 3  # until the 70 ms handle before the next word
+    assert gap.frames == length - played
+    assert beat.end == beat.v + length
+    later = next(p for p in tl.captions if p.words[0].text == "Y")
+    assert later.start == 124 + gap.frames  # mapped once through the time map
+    assert tl.total_frames == 300 + gap.frames + tl.timemap.inserts[-1].frames
+
+
+def test_speech_through_the_boundary_delays_the_finding_to_the_next_clean_gap():
+    turns = [speech("t1", [(30, "Entregamos"), (60, "800"), (80, "casas.")], 100),
+             speech("t2", [(101, "No,"), (120, "eso"), (140, "no")], 160, speaker="speaker_0"),
+             speech("t3", [(260, "Sigo.")], 280)]
+    data = cards_file([card("c1", 30, 100, excerpt="800 casas en junio", topic="Casas entregadas")], turns, frames=400)
     tl = build_timeline(data)
-    tm = tl.timemap
-    assert tm.hold_at == 94
-    a, b = tl.slots
-    assert a.hit == tm.hold_at  # the stamp sits on the insertion boundary
-    assert b.appear >= 150 + HOLD_FRAMES  # 5000 ms is frame 150 on the source clock
-    assert tl.cover_source_frame == tm.hold_at - 1
-    assert tl.punch_at == a.hit
+    beat = tl.beats[0]
+    assert beat.delayed and beat.boundary == 164  # four frames of air after "no"
+    insert = tl.timemap.inserts[0]
+    assert insert.at == 164 and insert.still == 103  # its own claim's neutral still
+    assert insert.frames == VERDICT_TO_FACT_SINGLE + 90
+    assert tl.cards[0]["subject"] == "800 casas en junio"
+    assert any(p.words[0].text == "No," and p.end <= beat.v for p in tl.captions)  # nothing said is hidden
 
 
-def test_low_motion_has_no_hold_and_no_punch():
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200)]
-    tl = build_timeline(cards_file([card("a", 1000, 3000)], turns), low_motion=True)
-    assert tl.timemap.hold_at is None and tl.punch_at is None
+def test_delayed_finding_without_an_excerpt_warns():
+    turns = [speech("t1", [(30, "Entregamos")], 100), speech("t2", [(101, "No")], 160, speaker="speaker_0")]
+    tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=400))
+    assert any("excerpt" in warning for warning in tl.warnings)
 
 
-def test_editorial_switches_freeze_and_punch():
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200)]
-    tl = build_timeline(cards_file([card("a", 1000, 3000)], turns, editorial={"punch": False}))
-    assert tl.timemap.hold_at is not None and tl.punch_at is None
-    tl = build_timeline(cards_file([card("a", 1000, 3000)], turns, editorial={"freeze": False}))
-    assert tl.timemap.hold_at is None
+def test_speech_after_the_last_finding_brings_it_back_as_the_end_card():
+    turns = [speech("t1", [(30, "Entregamos")], 100), speech("t2", [(400, "Gracias"), (420, "a")], 450)]
+    tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=500))
+    first, reprise = tl.beats
+    assert reprise.reprise and reprise.v == 500 + tl.timemap.inserts[0].frames if tl.timemap.inserts[0].at < 500 else True
+    assert reprise.end == tl.total_frames and tl.end_card == (reprise.v, reprise.end)
+    assert tl.timemap.inserts[-1].at == 500 and tl.timemap.inserts[-1].still == 499
+    assert not any(c.frame >= reprise.v for c in tl.cues)  # the end card adds no new cue
+
+
+def test_freeze_false_waits_for_a_gap_long_enough_instead_of_a_still():
+    turns = [speech("t1", [(30, "Entregamos")], 100), speech("t2", [(130, "Otra"), (150, "cosa.")], 170)]
+    tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=600, editorial={"freeze": False}))
+    assert tl.timemap.inserted == 0
+    assert tl.beats[0].boundary == 174 and tl.beats[0].delayed
+
+
+def test_compact_hook_when_speech_starts_at_once():
+    turns = [speech("t1", [(3, "Entregamos"), (30, "800"), (50, "casas.")], 80)]
+    tl = build_timeline(cards_file([card("c1", 3, 80)], turns, frames=400))
+    assert tl.hook["compact"] and tl.hook["end"] == 45
+    assert not any(c.kind == "hook" for c in tl.cues)  # muted: it would land on a word
+
+
+def test_no_hook_when_disabled_and_no_beats_without_cards():
+    turns = [speech("t1", [(60, "Entregamos")], 100)]
+    assert build_timeline(cards_file([card("c1", 60, 100)], turns, editorial={"hook": False})).hook is None
+    empty = build_timeline(cards_file([], turns))
+    assert empty.hook is None and empty.beats == [] and empty.end_card is None
 
 
 # ---- captions ----
 
-def test_caption_pages_group_two_to_five_words_and_follow_word_times():
-    words = "la inflación interanual está en el dos por ciento, la más baja de la historia.".split()
-    turns = [turn("t1", 1000, words)]
-    pages = caption_pages(turns, TimeMap(30, 600), 20000)
-    texts = [" ".join(w.text for w in p.words) for p in pages]
-    assert texts[-1].endswith("historia.")
-    assert all(2 <= len(p.words) <= 6 for p in pages)
-    assert not any(t.split()[-1] in {"la", "de", "el", "en"} for t in texts[:-1])
-    for page in pages:
-        starts = [w.start for w in page.words]
-        assert starts == sorted(starts) and page.start == starts[0]
-    first = pages[0].words[0]
-    assert first.start == 30  # 1000 ms snaps to frame 30
-    for left, right in zip(pages, pages[1:]):
-        assert left.end <= right.start
-
-
-def test_quantities_stay_with_their_unit():
+def test_pages_are_one_to_three_words_and_keep_quantities():
     texts = "dijo que entregamos 800 viviendas nuevas en total".split()
-    pages = group_words(texts, [False] * len(texts))
-    joined = [" ".join(texts[i] for i in page) for page in pages]
-    assert any("800 viviendas" in page for page in joined)
+    pages = [" ".join(texts[i] for i in page) for page in group_words(texts, [False] * len(texts))]
+    assert any("800 viviendas" in page for page in pages)
+    assert all(len(page.split()) <= 3 for page in pages)
+    assert all(len(page) <= 15 or "800" in page for page in pages)
+    texts = "la inflación interanual está en el dos por ciento, la más baja".split()
+    pages = [[texts[i] for i in page] for page in group_words(texts, [False] * len(texts))]
+    assert ["dos", "por", "ciento,"] in pages
+    texts = "subió un 10 % el precio de la nafta".split()
+    pages = [[texts[i] for i in page] for page in group_words(texts, [False] * len(texts))]
+    assert ["un", "10", "%"] in pages and not any(page[-1] in {"la", "de", "el"} for page in pages[:-1])
+    texts = "dijo que dimos todo".split()
+    assert group_words(texts, [False, False, True, False]) == [[0, 1], [2, 3]]  # a pause breaks the page
 
 
-def test_caption_pages_break_on_pauses():
-    turns = [Turn(utterance_id="t1", start_ms=0, end_ms=4000, text="uno dos tres cuatro", words=[
-        {"text": "uno", "start_ms": 0, "end_ms": 300}, {"text": "dos", "start_ms": 300, "end_ms": 600},
-        {"text": "tres", "start_ms": 2000, "end_ms": 2300}, {"text": "cuatro", "start_ms": 2300, "end_ms": 2600}])]
-    pages = caption_pages(turns, TimeMap(30, 300), 10000)
-    assert [[w.text for w in p.words] for p in pages] == [["uno", "dos"], ["tres", "cuatro"]]
+def test_highlight_changes_at_most_three_times_a_second():
+    words = [(100 + 6 * i, f"w{i}") for i in range(12)]
+    tl = build_timeline(cards_file([], [speech("t1", words, 200)], frames=300))
+    pages = tl.captions
+    turns = {p.start for p in pages}  # a new page is unavoidable: it follows speech
+    onsets = sorted({w.hl for p in pages for w in p.words} | turns)
+    pulses = [o for o in onsets if o not in turns]
+    assert pulses  # some words still pulse
+    for pulse in pulses:  # a pulse never makes a fourth change within a second
+        assert len([o for o in onsets if pulse - 30 < o <= pulse]) <= 3
+    assert all(b.hl - a.hl >= 5 for p in pages for a, b in zip(p.words, p.words[1:]) if b.hl != a.hl)
 
 
-def test_words_after_the_hold_shift_by_the_hold_exactly_once():
-    turns = [Turn(utterance_id="t1", start_ms=0, end_ms=6000, text="antes después", words=[
-        {"text": "antes", "start_ms": 1000, "end_ms": 1300}, {"text": "después", "start_ms": 5000, "end_ms": 5300}])]
-    tm = TimeMap(30, 600, hold_at=100, hold_frames=12)
-    pages = caption_pages(turns, tm, 20000)
-    starts = {w.text: w.start for p in pages for w in p.words}
-    assert starts == {"antes": 30, "después": 150 + 12}
+# ---- scene data, labels and gates ----
+
+def test_verdict_words_labels_and_shapes():
+    turns = [speech("t1", [(30, "a")], 100), speech("t2", [(300, "b")], 330), speech("t3", [(600, "c")], 630)]
+    cards = [card("c1", 30, 100, verdict="uncertain"), card("c2", 300, 330, verdict="misleading", label="exagerado"),
+             card("c3", 600, 630, verdict="supported")]
+    tl = build_timeline(cards_file(cards, turns, frames=900))
+    assert [c["word"] for c in tl.cards] == [["NO SE PUEDE", "SABER"], ["EXAGERADO"], ["VERDADERO"]]
+    assert [c["shape"] for c in tl.cards] == [3, 1, 2]  # EXAGERADO keeps the misleading triangle
 
 
-# ---- scene data ----
-
-def test_scene_data_carries_bars_only_for_complete_comparisons():
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200)]
-    good = card("a", 1000, 3000, compare={"said": 800, "data": 320, "unit": "viviendas", "source": "Registro"},
-                sources=[{"name": "Registro"}])
-    bad = card("b", 6000, 7000, compare={"said": 800, "unit": "viviendas"})
-    tl = build_timeline(cards_file([good, bad], turns))
-    a, b = tl.cards
-    assert a["bars"] == {"said": "800", "data": "320", "labels": ["Dijo", "Registro"], "ratio": [1.0, 0.4]}
-    assert a["source"] == "Fuente · Registro"
-    assert b["bars"] is None and b["source"] == "Sin fuente citada"
-    assert a["kicker"].startswith("01  /  02")
-    assert a["quote"].startswith("“") and a["quote"].endswith("”")
-
-
-def test_hook_is_compact_when_speech_starts_inside_it():
-    early = build_timeline(cards_file([card("a", 500, 3000)], [turn("t1", 500, ["uno"] * 10, step=250)]))
-    late = build_timeline(cards_file([card("a", 2500, 4000)], [turn("t1", 2500, ["uno"] * 5)]))
-    assert early.hook["compact"] is True and late.hook["compact"] is False
-    assert early.hook["above"] is True  # its quote panel is on screen at frame 15
-    talk_first = build_timeline(cards_file([card("a", 3000, 4000)], [turn("t1", 500, ["uno"] * 12, step=300)]))
-    assert talk_first.hook["compact"] is True and talk_first.hook["above"] is False
-    assert late.hook["end"] == HOOK_FRAMES
-
-
-def test_no_hook_and_empty_recap_without_cards():
-    tl = build_timeline(cards_file([], [turn("t1", 500, ["uno"] * 5)]))
-    assert tl.hook is None
-    assert tl.end["heading"] == "Sin chequeos en este clip"
-    assert tl.total_frames == tl.end_start + END_PAGE_FRAMES
-
-
-def test_recap_paginates_past_four_findings():
-    cards = [card(f"c{i}", 1000 + i * 4000, 3000 + i * 4000, sources=[{"name": f"Fuente {i}"}]) for i in range(5)]
-    tl = build_timeline(cards_file(cards, [turn("t1", 1000, ["uno"] * 5)], duration=30000))
-    pages = tl.end["pages"]
-    assert len(pages) == 2
-    assert [len(p["rows"]) for p in pages] == [4, 1]
-    assert [len(p["sources"]) for p in pages] == [3, 2]
-    assert pages[1]["start"] == pages[0]["start"] + END_PAGE_FRAMES
+def test_unsourced_cards_are_refused_for_a_final_render_but_drafted():
+    data = cards_file([card("c1", 30, 100, sources=[])], [speech("t1", [(30, "a")], 100)])
+    with pytest.raises(RenderRefused, match="without a source"):
+        check_ready(data, draft=False)
+    check_ready(data, draft=True)
+    assert build_timeline(data, draft=True).cards[0]["credit"] is None  # the scene shows "Falta la fuente"
 
 
 @pytest.mark.parametrize("style", STYLES)
 def test_styles_reach_the_scene(style):
-    tl = build_timeline(cards_file([card("a", 1000, 3000)], [turn("t1", 1000, ["uno"] * 5)]), style=style)
+    tl = build_timeline(single_claim(), style=style)
     assert tl.to_scene()["style"] == STYLES.index(style)
-    assert progress_source(tl).startswith("color=")
 
 
 def test_unknown_style_is_refused():
     with pytest.raises(ValueError):
-        build_timeline(cards_file([], [turn("t1", 0, ["uno"])]), style="neón")
+        build_timeline(single_claim(), style="neón")
 
 
-# ---- cues ----
-
-def test_cues_follow_the_motion_score():
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200), turn("t2", 5000, ["dos", "tres"])]
-    lead = card("a", 1000, 3000, compare={"said": 2, "data": 4.8, "unit": "%", "source": "INDEC"}, sources=[{"name": "INDEC"}])
-    tl = build_timeline(cards_file([lead, card("b", 5000, 5600)], turns))
-    a, b = tl.slots
-    cues = {(c.kind, c.frame): c.level_db for c in tl.cues}
-    assert cues[("whoosh", 0)] == CUE_LEVELS["whoosh"]
-    assert cues[("whoosh", a.hit - 3)] == CUE_LEVELS["whoosh"]
-    assert cues[("impact", a.hit + 4)] == CUE_LEVELS["impact_hold"]
-    assert cues[("impact", b.hit + 4)] == CUE_LEVELS["impact"]
-    assert ("tick_low", a.hit + 11) in cues and ("tick_high", a.hit + 24) in cues
-    assert ("chime", tl.end_start + 19) in cues
+def test_low_motion_keeps_beats_stills_and_captions():
+    assert build_timeline(single_claim(), low_motion=True).beats == build_timeline(single_claim()).beats
 
 
-def test_repeated_cues_within_30_frames_are_skipped():
-    from factclip.timeline import Slot, plan_cues
+# ---- ffmpeg graphs ----
 
-    slots = [Slot("a", 0, 100, 200), Slot("b", 0, 120, 300)]
-    cues = plan_cues(slots, [False, False], None, False, 400, 600)
-    assert [c.frame for c in cues if c.kind == "impact"] == [104]
+def _with_still():
+    turns = [speech("t1", [(30, "Entregamos"), (60, "800"), (80, "casas.")], 100), speech("t2", [(124, "Y")], 140)]
+    return build_timeline(cards_file([card("c1", 30, 100)], turns, frames=300))
 
 
-# ---- ffmpeg graph ----
-
-def test_video_graph_inserts_the_hold_and_the_punch():
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200)]
-    tl = build_timeline(cards_file([card("a", 1000, 3000)], turns))
+def test_video_graph_cuts_the_time_map_into_segments():
+    tl = _with_still()
     graph = ";".join(video_graph(tl))
-    h = tl.timemap.hold_at
-    assert f"trim=end_frame={h},tpad=stop_mode=clone:stop={HOLD_FRAMES}" in graph
-    assert f"trim=start_frame={h},setpts=PTS-STARTPTS" in graph
-    assert f"trim=start_frame={h}:end_frame={h + 23}" in graph and "zoompan" in graph
-    assert f"trim=end_frame={tl.total_frames}[canvas]" in graph
-    assert "overlay=0:0:eof_action=repeat" in graph
+    still = tl.timemap.inserts[0]
+    assert "scale=3414:1920:flags=lanczos,setsar=1,crop=1080:1920:1206:0" in graph
+    assert f"trim=start_frame=0:end_frame={still.at}" in graph
+    assert f"trim=start_frame={still.still}:end_frame={still.still + 1},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop={still.frames - 1}" in graph
+    assert f"concat=n={len(tl.timemap.segments())}:v=1:a=0" in graph and f"trim=end_frame={tl.total_frames}[canvas]" in graph
 
 
-def test_stack_graph_places_the_window():
-    tl = build_timeline(cards_file([], [turn("t1", 0, ["uno"])], size=(1280, 720)))
-    graph = ";".join(video_graph(tl))
-    assert "scale=1080:608" in graph and "overlay=0:300:eof_action=repeat" in graph
-    assert "zoompan" not in graph and "tpad" not in graph
-
-
-def test_audio_graph_inserts_silence_at_the_split_sample():
-    turns = [turn("t1", 1000, ["uno"] * 10, step=200)]
-    tl = build_timeline(cards_file([card("a", 1000, 3000)], turns))
-    media = MediaInfo(width=720, height=1280, duration_ms=20000, fps=30, has_audio=True)
+def test_audio_graph_keeps_sync_with_silence_under_each_still():
+    tl = _with_still()
+    media = MediaInfo(width=1280, height=720, duration_ms=10000, fps=30, has_audio=True)
     graph = ";".join(audio_graph(tl, media, -3.5, "2:a", None))
-    split = tl.timemap.hold_at * 1600
-    assert f"atrim=end_sample={split}" in graph and f"atrim=start_sample={split}" in graph
-    assert f"atrim=end_sample={HOLD_FRAMES * 1600}[gap]" in graph
+    still = tl.timemap.inserts[0]
+    assert f"atrim=start_sample=0:end_sample={still.at * 1600}" in graph
+    assert f"anullsrc=r=48000:cl=stereo,atrim=end_sample={still.frames * 1600}" in graph
+    assert f"atrim=start_sample={still.at * 1600}:end_sample={300 * 1600}" in graph
+    assert f"apad=whole_len={still.at * 1600},afade=t=out" in graph  # every run padded to its exact length
+    assert "afade=t=in:d=0.003" in graph
+    assert f"apad=whole_len={tl.total_frames * 1600}[speech]" in graph
     assert "volume=-3.50dB" in graph and "amix=inputs=2:normalize=0" in graph
-    assert f"apad=whole_len={tl.total_frames * 1600}" in graph
 
 
 def test_link_sequence_repeats_the_last_capture(tmp_path):
@@ -329,7 +348,42 @@ def test_link_sequence_repeats_the_last_capture(tmp_path):
     assert [link.resolve().name for link in links] == ["f000000.png"] * 3 + ["f000003.png"] * 3
 
 
-def test_numbers_keep_their_unit_on_one_line():
-    from factclip.timeline import _tidy
+def test_timemap_drives_every_clock():
+    tl = _with_still()
+    assert isinstance(tl.timemap, TimeMap) and tl.total_frames == tl.timemap.output_frames
+    assert tl.beats[0].v == tl.timemap.insert_start(0) and AIR_FRAMES == 4
 
-    assert _tidy("bajó al  2 % anual") == "bajó al 2\u00a0% anual"
+
+def _have_chrome() -> bool:
+    from factclip.chrome import ChromeError, find_chrome
+
+    try:
+        find_chrome()
+    except ChromeError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not _have_chrome(), reason="needs Chrome")
+def test_scene_frames_are_pure_functions_of_the_frame_index(tmp_path):
+    import json
+
+    from factclip.chrome import Chrome
+    from factclip.render import scene_path
+
+    tl = build_timeline(single_claim(), draft=True)
+    scene = json.dumps(tl.to_scene(), ensure_ascii=False)
+    probes = [30, 560, 606, 612, 654, 700]
+    shots = {}
+    with Chrome(CANVAS_W, CANVAS_H) as chrome:
+        chrome.open(scene_path())
+        chrome.evaluate(f"window.__scene.init({scene})")
+        for order, frames in (("fwd", probes), ("rev", list(reversed(probes)))):
+            for frame in frames:
+                chrome.evaluate(f"window.__scene.render({frame})")
+                path = tmp_path / f"{order}-{frame}.png"
+                chrome.screenshot(path)
+                shots[(order, frame)] = path.read_bytes()
+    for frame in probes:
+        assert shots[("fwd", frame)] == shots[("rev", frame)], frame
+    assert len({shots[("fwd", f)] for f in probes}) == len(probes)  # every beat looks different

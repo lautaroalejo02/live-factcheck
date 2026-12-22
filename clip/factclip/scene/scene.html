@@ -4,19 +4,22 @@
 <meta charset="utf-8">
 <title>factclip scene</title>
 <!--
-  Overlay for one vertical video, after design/tiktok-motion.html ("En foco").
-  Render loads this page in headless Chrome, calls `__scene.init(data)` once with
-  the timeline from timeline.py (all times are integer output frames), then
+  Overlay for one vertical video, after design/tiktok-v2.html ("Al dato").
+  Render loads this page in headless Chrome, awaits `__scene.init(data)` once with
+  the timeline from timeline.py (all times are integer output frames), then calls
   `__scene.render(frame)` before each captured frame. The canvas is transparent
-  where the source video shows through; ffmpeg composites it over the video and
-  draws the continuous progress fill itself.
+  where the source video shows through; ffmpeg composites it over the placed and
+  timed source.
 
-  Deterministic: no timers, transitions or network. Every pixel is a pure function
-  of the frame index. `__scene.changes()` replays every frame into a recording
-  context and returns the frames whose draw list differs from the frame before,
-  so render captures exactly the frames that can change.
+  Deterministic: no timers, transitions or network. The fonts are bundled files
+  next to this page (Anton and Inter, SIL Open Font License 1.1, see fonts/).
+  Every pixel is a pure function of the frame index. `__scene.changes()` replays
+  every frame into a recording context and returns the frames whose draw list
+  differs from the frame before, so render captures exactly the frames that change.
 -->
 <style>
+@font-face{font-family:"Anton";src:url("fonts/Anton-Regular.ttf") format("truetype");font-weight:400;font-style:normal}
+@font-face{font-family:"Inter";src:url("fonts/InterVariable.ttf") format("truetype");font-weight:100 900;font-style:normal}
 html,body{margin:0;width:1080px;height:1920px;background:transparent;overflow:hidden}
 canvas{display:block;width:1080px;height:1920px}
 </style>
@@ -28,358 +31,213 @@ canvas{display:block;width:1080px;height:1920px}
 "use strict";
 const real = document.querySelector("canvas").getContext("2d");
 let c = real;
-const FONT = 'system-ui,-apple-system,"Segoe UI",sans-serif';
-const ink = "#f6f8ff", shell = "#101624", muted = "#adb9d2", line = "#354159", dock = "#151e31";
-const STYLES = [["#a6c4ff", "#315bdf"], ["#59edc4", "#126058"], ["#dab4ff", "#523383"]];
-const V_INK = ["#ff9fb9", "#dab4ff", "#74f2cf", "#edf3ff"];
-const V_FILL = ["#502139", "#422a62", "#103e39", "#323e55"];
-const SHAPES = [
-  "M-19 -45H19L45 -19V19L19 45H-19L-45 19V-19ZM-15 -15L15 15M15 -15L-15 15",
-  "M0 -44A44 44 0 1 1 -0.1 -44Z",
-  "M0 -44A44 44 0 1 1 -0.1 -44ZM-23 1L-6 18L24 -16",
-  "M0 -46L46 0L0 46L-46 0Z",
-];
-const PANEL_MAX_BOTTOM = 1460, PANEL_TOP = 1070, PANEL_MIN_TOP = 1050;
+const DISPLAY = 'Anton,Impact,"Arial Black",system-ui,sans-serif';
+const TEXT = 'Inter,system-ui,-apple-system,"Segoe UI",sans-serif';
+const ink = "#141512", paper = "#fffdf5", lime = "#c1ff80", peach = "#ffd0af";
+// Series: pulso (lime master), indice (paper accents, lime underline), noche (peach, darker middle).
+const ACCENT = [lime, paper, peach];
+const MIDDLE_SHADE = [4 / 15, 4 / 15, 0.40];
+// refuted, misleading, supported, uncertain: same in every series.
+const GROUND = ["#ff715e", "#ffb674", "#72efbd", paper];
 
-let S = null, LM = false, warnings = [];
-const clamp = (x) => Math.min(1, Math.max(0, x));
-const out = (x) => 1 - (1 - clamp(x)) ** 3;
-// E(a,n) from the motion score. Low motion: a short linear dissolve instead.
-const ease = (f, a, n) => (LM ? clamp((f - a + 1) / 4) : out((f - a) / n));
-const move = (v) => (LM ? 0 : v);
+let S = null, LM = false, warnings = [], gradient = null;
+// Display sizes in the design are Impact's. Another face is scaled so its capitals have
+// Impact's height (0.791 em), which keeps every ink bound where the design puts it.
+const CAP = 0.791;
+let DK = 1;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+// E(t,n) = 1 - (1 - clamp(t/n))^3
+const ease = (t, n) => 1 - (1 - clamp(t / n)) ** 3;
+const accent = () => ACCENT[S.style];
 
 // ---- text ----
 const widths = new Map();
-function font(size, weight) { return weight + " " + size + "px " + FONT; }
-function measure(s, size, weight) {
-  const key = size + "|" + weight + "|" + s;
+function fontOf(size, display) { return display ? "400 " + (size * DK).toFixed(2) + "px " + DISPLAY : "850 " + size + "px " + TEXT; }
+function measure(s, size, display = false) {
+  const key = size + "|" + display + "|" + s;
   let w = widths.get(key);
-  if (w === undefined) { real.font = font(size, weight); w = real.measureText(s).width; widths.set(key, w); }
+  if (w === undefined) { real.font = fontOf(size, display); w = real.measureText(s).width; widths.set(key, w); }
   return w;
 }
-function wrap(s, size, weight, width) {
-  const words = s.split(" ").filter(Boolean), lines = [];
-  let cur = "";
-  for (const w of words) {
-    const next = cur ? cur + " " + w : w;
-    if (cur && measure(next, size, weight) > width) { lines.push(cur); cur = w; } else cur = next;
-  }
-  if (cur) lines.push(cur);
-  return lines;
+function inkDescent(s, size, display) {
+  real.font = fontOf(size, display); real.textBaseline = "middle";
+  const m = real.measureText(s);
+  return { descent: m.actualBoundingBoxDescent, width: m.actualBoundingBoxLeft + m.actualBoundingBoxRight };
 }
-// Largest size in [min, size] whose wrap fits `maxLines` lines of `width`.
-function fit(s, size, min, weight, width, maxLines, what) {
-  for (let z = size; z >= min; z -= 1) {
-    const lines = wrap(s, z, weight, width);
-    if (lines.length <= maxLines && lines.every((l) => measure(l, z, weight) <= width)) return { size: z, lines };
-  }
-  if (what) warnings.push(what + " does not fit " + maxLines + " line(s) at " + min + " px; edit the copy");
-  return { size: min, lines: wrap(s, min, weight, width) };
+// Centered text; a width limit condenses it (canvas fillText), as the design intends.
+function type(s, x, y, size, color, width, display = false, stroke = 0) {
+  if (!s) return;
+  c.font = fontOf(size, display); c.textAlign = "center"; c.textBaseline = "middle";
+  if (stroke) { c.lineWidth = stroke; c.strokeStyle = ink; c.strokeText(s, x, y, width); }
+  c.fillStyle = color; c.fillText(s, x, y, width);
 }
-function type(s, x, y, size, color = ink, weight = 800, max = 810, align = "left") {
-  c.font = font(size, weight); c.textAlign = align; c.fillStyle = color; c.fillText(s, x, y, max);
+// Called at init for every fixed string: how much a width limit condenses it.
+function check(what, s, size, width, display = false, floor = display ? 0.62 : 0.85) {
+  if (!s) return;
+  const w = measure(s, size, display);
+  if (w > width / floor) warnings.push(what + " is condensed to " + Math.round((100 * width) / w) + "% to fit " + width + " px: " + JSON.stringify(s));
 }
 
 // ---- primitives (as in the prototype) ----
+function group(x, y, k, fn) { c.save(); c.translate(x, y); c.scale(k, k); fn(); c.restore(); }
 function box(x, y, w, h, color, r = 0) { c.fillStyle = color; c.beginPath(); c.roundRect(x, y, w, h, r); c.fill(); }
-function path(d, color, w = 0) {
+function path(d, color, width = 0) {
   const p = new Path2D(d); p.__d = d;
-  if (w) { c.lineWidth = w; c.strokeStyle = color; c.stroke(p); } else { c.fillStyle = color; c.fill(p); }
+  if (width) { c.lineWidth = width; c.strokeStyle = color; c.stroke(p); } else { c.fillStyle = color; c.fill(p); }
 }
-function group(x, y, scale, alpha, draw) {
-  c.save(); c.translate(x, y); c.scale(scale, scale); c.globalAlpha *= clamp(alpha); draw(); c.restore();
-}
-function shape(i, x, y, r, color) {
-  group(x, y, r / 50, 1, () => {
-    path(SHAPES[i], color, 8);
-    if (i === 1) path("M0 -44A44 44 0 0 0 0 44Z", color);
-    if (i === 3) type("?", 0, 19, 55, color, 900, 50, "center");
-  });
-}
-
-// ---- layout precomputed at init ----
-// Explanation geometry for `n` lines at `size`: where the text starts, its line
-// height, the source baseline and the verdict panel height (prototype metrics).
-function textGeometry(bars, size, n) {
-  if (bars) {
-    // One line keeps the prototype rows (185, 241); two lines tighten the rows to stay under 410.
-    const two = n > 1, elh = Math.round(size * 1.2), eTop = two ? 286 : 304;
-    const srcY = eTop + (n - 1) * elh + (two ? 46 : 53);
-    return { eTop, elh, srcY, barY: two ? [178, 228] : [185, 241], h: srcY + (two ? 27 : 31) };
-  }
-  const elh = Math.round(size * 1.21), eTop = Math.round(150 + size * 1.17);
-  const srcY = eTop + (n - 1) * elh + Math.round(70 + (size - 36) * 2.3);
-  return { eTop, elh, srcY, h: srcY + 31 };
-}
-// The explanation must fit between the caption lane and the disclosure. Largest size
-// whose wrap fits both the width and that height; else pages of the same size,
-// shown one after the other during the reading time ("a second evidence page").
-function layoutExplanation(card, room) {
-  const bars = !!card.bars, weight = bars ? 720 : 750, width = bars ? 798 : 795;
-  const sizes = bars ? [39, 38, 37, 36] : [47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36];
-  const maxLines = bars ? 2 : 3;
-  for (const z of sizes) {
-    const lines = wrap(card.explanation, z, weight, width);
-    if (lines.length > maxLines || !lines.every((l) => measure(l, z, weight) <= width)) continue;
-    const g = textGeometry(bars, z, lines.length);
-    if (g.h <= room) return { size: z, pages: [lines], g };
-  }
-  // Paginate: the largest size at which a full page still fits the room.
-  let z = sizes[sizes.length - 1], per = maxLines;
-  for (const size of sizes) { if (textGeometry(bars, size, maxLines).h <= room) { z = size; break; } }
-  while (per > 1 && textGeometry(bars, z, per).h > room) per -= 1;
-  // Pages end at a sentence when one fits; a sentence longer than a page is cut by lines.
-  const pages = [];
-  let cur = "";
-  const chunk = (text) => {
-    const lines = wrap(text, z, weight, width);
-    for (let i = 0; i < lines.length; i += per) pages.push(lines.slice(i, i + per));
-  };
-  for (const sentence of card.explanation.split(/(?<=[.!?…])\s+/).filter(Boolean)) {
-    const candidate = cur ? cur + " " + sentence : sentence;
-    if (wrap(candidate, z, weight, width).length <= per) { cur = candidate; continue; }
-    if (cur) pages.push(wrap(cur, z, weight, width));
-    cur = "";
-    if (wrap(sentence, z, weight, width).length <= per) cur = sentence; else chunk(sentence);
-  }
-  if (cur) pages.push(wrap(cur, z, weight, width));
-  warnings.push(card.id + " explanation shown in " + pages.length + " pages; shorter copy reads better");
-  return { size: z, pages, g: textGeometry(bars, z, per) };
-}
-function layoutCard(card) {
-  const q = fit(card.quote, 56, 44, 850, 798, 3, card.id + " quote");
-  const qlh = Math.round(q.size * 1.13);
-  card.q = q; card.qlh = qlh;
-  card.quoteH = 151 + (q.lines.length - 1) * qlh + 61;
-  card.s = fit(card.source, 32, 26, 700, 708, 1, card.id + " source");  // room for a page marker
-  const e = layoutExplanation(card, PANEL_MAX_BOTTOM - PANEL_MIN_TOP);
-  card.e = { size: e.size, lines: e.pages[0] }; card.pages = e.pages;
-  card.elh = e.g.elh; card.eTop = e.g.eTop; card.srcY = e.g.srcY; card.verdictH = e.g.h;
-  if (e.g.barY) card.barY = e.g.barY;
-  const tallest = Math.max(card.quoteH, card.verdictH);
-  card.top = Math.max(PANEL_MIN_TOP, Math.min(PANEL_TOP, PANEL_MAX_BOTTOM - tallest));
-  if (card.top + tallest > PANEL_MAX_BOTTOM) warnings.push(card.id + " evidence panel runs into the disclosure; shorten the explanation");
-  card.t = fit(card.topic, 43, 32, 770, 790 - measure("00   /   ", 43, 770), 1, card.id + " topic");
-}
-// Which explanation page is up at frame f: equal shares of the reading window.
-function pageAt(card, f) {
-  const n = card.pages.length;
-  if (n < 2) return 0;
-  const start = card.hit + 6, end = Math.max(start + n, card.leave - 7);
-  return Math.max(0, Math.min(n - 1, Math.floor(((f - start) * n) / (end - start))));
-}
+function oval(x, y, a, b, color) { c.fillStyle = color; c.beginPath(); c.ellipse(x, y, a, b, 0, 0, Math.PI * 2); c.fill(); }
 
 // ---- layers ----
-function background() {
-  if (!S.wide) return;
-  const v = S.video;
-  c.save(); c.beginPath(); c.rect(0, 0, 1080, 1920); c.rect(v.x, v.y, v.w, v.h); c.clip("evenodd");
-  box(0, 0, 1080, 1920, shell);
-  for (let j = 0; j < 26; j++) box(j * 46, 0, 2, 1920, "#293655");
-  c.restore();
-  box(0, 908, 1080, 8, base());
-  box(0, 1468, 1080, 452, dock);
-}
-const accent = () => STYLES[S.style][0];
-const base = () => STYLES[S.style][1];
+function shade() { c.fillStyle = gradient; c.fillRect(0, 0, 1080, 1920); }
 
-function hook(f, cover) {
-  const H = S.hook; if (!H) return;
-  const compact = H.compact && !cover;
-  const scale = compact ? 0.7 : 1, h = cover ? 524 : 434;
-  const y = cover ? 818 : compact ? (H.above ? 905 - Math.round(h * scale) : 1060) : 905;
-  const p = cover ? 1 : 1 - ease(f, H.clear, H.end - H.clear);
-  group(60, y, scale, p, () => {
-    const W = 870 / scale;
-    box(0, 0, W, h, shell, 30 / scale);
-    if (H.kicker) type(H.kicker, 36, 62, 32, accent(), 780, W - 72);
-    if (H.number) {
-      const pre = fit(H.pre, 106, 64, 900, W - 64, 1, "");
-      type(pre.lines.join(" "), 32, 178, pre.size, ink, 900, W - 64);
-      let nz = 152; while (nz > 90 && measure(H.number, nz, 950) > 440) nz -= 2;
-      const bw = Math.max(320, Math.round(measure(H.number, nz, 950) + 60));
-      const k = cover || LM ? 1 : 0.78 + 0.27 * ease(f, 0, 6) - 0.05 * ease(f, 6, 4);
-      group(37 + bw / 2, 300, k, 1, () => {
-        box(-bw / 2, -99, bw, 184, base(), 19);
-        type(H.number, 0, 55, nz, ink, 950, bw - 22, "center");
-      });
-      if (H.post) {
-        const px = 37 + bw + 23, room = W - 36 - px;
-        const post = fit(H.post, 92, 48, 900, room, 1, "");
-        type(post.lines.join(" "), px, 336, post.size, ink, 900, room);
-      }
-    } else {
-      const q = fit(H.pre, 106, 60, 900, W - 64, 3, "hook question");
-      const lh = Math.round(q.size * 1.04);
-      const first = q.lines.length === 1 ? 260 : q.lines.length === 2 ? 210 : 165;
-      q.lines.forEach((l, j) => type(l, 32, first + j * lh, q.size, ink, 900, W - 64));
-    }
-    if (cover) stamp(S.cards[0], 335, 449, 12);
-  });
-}
-
-function caption(f) {
-  const page = S.captions.find((p) => f >= p.start && f < p.end); if (!page) return false;
-  const words = page.words, wd = words.map((w) => measure(w.text, 62, 850) + 38);
-  const total = wd.reduce((a, b) => a + b, 0);
-  let active = -1;
-  words.forEach((w, j) => { if (w.start <= f) active = j; });
-  group(495, 984, Math.min(1, 850 / (total + 28)), 1, () => {
-    let x = -total / 2; box(x - 14, -58, total + 28, 116, shell, 25);
-    words.forEach((w, j) => {
-      const isActive = j === active;
-      const next = j + 1 < words.length ? words[j + 1].start : page.end;
-      const age = f - w.start;
-      const pop = isActive && next - w.start >= 5 && !LM;
-      const k = pop ? 1 + 0.075 * (ease(age, 0, 2) - ease(age, 2, 3)) : 1;
-      group(x + wd[j] / 2, 0, k, 1, () => {
-        if (isActive) box(-wd[j] / 2, -45, wd[j], 90, accent(), 16);
-        type(w.text, 0, 22, 62, isActive ? shell : j > active ? muted : ink, 850, 800, "center");
-      });
-      x += wd[j];
-    });
-  });
-  return true;
-}
-
-function stamp(card, x, y, age) {
-  const i = card.shape, fg = V_INK[i], bg = V_FILL[i];
-  const k = LM ? 1 : 1.18 - 0.22 * ease(age, 0, 4) + 0.04 * ease(age, 4, 4);
-  const alpha = LM ? clamp((age + 1) / 4) : clamp((age + 1) / 3);
-  group(x, y, k, alpha, () => {
-    if (!LM) c.rotate(-0.055 * (1 - ease(age, 0, 7)));
-    box(-290, -56, 580, 112, fg, 20); box(-285, -51, 570, 102, bg, 16);
-    shape(i, -222, 0, 38, fg); type(card.label.toUpperCase(), -158, 22, 62, fg, 950, 420);
-  });
-}
-
-function evidence(card, f) {
-  const age = f - card.hit, intro = ease(f, card.appear, 8), leave = ease(f, card.leave - 7, 7);
-  group(60, card.top + move(30 * (1 - intro)), 1, intro * (1 - leave), () => {
-    const h = age < 0 ? card.quoteH : card.quoteH + (card.verdictH - card.quoteH) * ease(age, 0, 6);
-    box(0, 0, 870, h, shell, 30); box(0, 32, 9, h - 64, age < 0 ? accent() : V_INK[card.shape], 5);
-    if (age < 0) {
-      type(card.kicker, 36, 65, 30, accent(), 800, 798);
-      card.q.lines.forEach((l, j) => type(l, 34, 151 + j * card.qlh, card.q.size, ink, 850, 798));
-      return;
-    }
-    const p = ease(age, 6, 8);
-    stamp(card, S.style === 1 ? 534 : 336, 77, age);
-    const k = pageAt(card, f), lines = card.pages[k];
-    group(0, move(16 * (1 - p)), 1, p, () => {
-      if (card.bars) {
-        const B = card.bars;
-        [0, 1].forEach((j) => {
-          const y = card.barY[j];
-          let lz = 34; while (lz > 24 && measure(B.labels[j], lz, 650) > 180) lz -= 1;
-          type(B.labels[j], 36, y, lz, muted, 650, 180);
-          box(224, y - 25, 401, 23, line, 10);
-          const grow = LM ? 1 : ease(age, 8 + 3 * j, 13);
-          if (B.ratio[j] > 0) box(224, y - 25, Math.max(10, 401 * B.ratio[j]) * grow, 23, j ? accent() : ink, 10);
-          type(j ? B.data : B.said, 825, y + 5, 50, j ? accent() : ink, 900, 170, "right");
-        });
-        lines.forEach((l, j) => type(l, 36, card.eTop + j * card.elh, card.e.size, ink, 720, 798));
-      } else {
-        lines.forEach((l, j) => type(l, 36, card.eTop + j * card.elh, card.e.size, ink, 750, 795));
-      }
-      type(card.s.lines.join(" "), 36, card.srcY, card.s.size, accent(), 700, 708);
-      if (card.pages.length > 1) type((k + 1) + "/" + card.pages.length, 834, card.srcY, 30, muted, 700, 90, "right");
-    });
-  });
-}
-
-function topicStrip(card) {
-  box(60, 945, 870, 92, shell, 20);
-  const prefix = String(card.n).padStart(2, "0") + "   /   ";
-  type(prefix, 92, 1006, 43, ink, 770, 790);
-  type(card.t.lines.join(" "), 92 + measure(prefix, 43, 770), 1006, card.t.size, ink, 770, 790 - measure(prefix, 43, 770));
-}
-
-function summary(f) {
-  const E = S.end, pages = E.pages;
-  let k = 0; pages.forEach((p, j) => { if (f >= p.start) k = j; });
-  const page = pages[k], age = f - page.start;
-  group(0, 0, 1, ease(f, S.endStart, 7), () => {
-    box(0, 0, 1080, 1920, shell);
-    const head = fit(E.heading, 120, 64, 920, 860, 1, "");
-    type(head.lines.join(" "), 60, 444, head.size, ink, 920, 860);
-    if (pages.length > 1) type((k + 1) + "/" + pages.length, 930, 444, 37, muted, 700, 120, "right");
-    page.rows.forEach((row, j) => {
-      const p = ease(age, 3 + j * 3, 8);
-      group(60, 504 + j * 124 + move(26 * (1 - p)), 1, p, () => {
-        box(0, 0, 870, 110, V_FILL[row.shape], 20); shape(row.shape, 57, 55, 34, V_INK[row.shape]);
-        type(row.label, 115, 70, 41, V_INK[row.shape], 850, 258);
-        const t = row.fit;
-        if (t.lines.length === 1) type(t.lines[0], 393, 69, t.size, ink, 670, 450);
-        else t.lines.forEach((l, i) => type(l, 393, 48 + i * Math.round(t.size * 1.12), t.size, ink, 670, 450));
-      });
-    });
-    if (page.sources.length) {
-      type("FUENTES", 62, 1070, 31, accent());
-      page.sources.forEach((src, i) => {
-        const hw = src.host ? Math.min(355, measure(src.host, 33, 600)) : 0;
-        type(src.name, 62, 1135 + i * 63, 40, ink, 740, 863 - hw - (hw ? 24 : 0));
-        if (src.host) type(src.host, 925, 1135 + i * 63, 33, muted, 600, 355, "right");
-      });
-    }
-    const p = k === 0 ? ease(age, 19, 9) : 1;
-    group(60, 1330 + move(22 * (1 - p)), 1, p, () => {
-      box(0, 0, 870, 108, base(), 22); type(E.cta, 435, 70, 48, ink, 820, 810, "center");
-    });
-  });
-}
-
-function header(f, cover, current) {
-  box(60, 174, 870, 12, line, 6);
-  if (S.progressInScene) box(60, 174, 870 * (cover ? 1 : (f + 1) / S.frames), 12, accent(), 6);
-  box(60, 201, 870, 80, shell, 21);
-  group(83, 214, 1.65, 1, () => path("M3 14v5m6-12v18m6-22v11m0 7 5 5 10-17", accent(), 3.6));
-  const cards = S.cards, pageNo = Math.floor(Math.max(0, current) / 4);
-  const slots = cards.slice(pageNo * 4, pageNo * 4 + 4);
-  const firstX = 868 - (slots.length - 1) * 84;
-  let label = S.series;
-  if (cards.length > 4) {
-    const done = cards.filter((d) => (cover ? d.n === 1 : f >= d.hit + 4)).length;
-    label += "  ·  " + done + "/" + cards.length;
-  }
-  type(label, 158, 253, 33, ink, 850, slots.length ? firstX - 42 - 168 : 760);
-  slots.forEach((d, j) => {
-    const x = firstX + j * 84, done = cover ? d.n === 1 : f >= d.hit + 4;
-    if (done) shape(d.shape, x, 241, cover || LM ? 26 : 26 + 7 * (1 - ease(f, d.hit + 4, 6)), V_INK[d.shape]);
-    else type(String(d.n).padStart(2, "0"), x, 252, 30, d.n - 1 === current ? accent() : muted, 800, 65, "center");
-  });
-}
-
-function disclosure() {
-  if (S.draft) {
-    box(60, 1475, 870, 63, "#502139", 18);
-    type("BORRADOR · SIN REVISIÓN · Chequeo automático", 495, 1518, 31, "#ffbcd0", 800, 826, "center");
+function mark(shape) {
+  if (shape === 0) {
+    path("M-23 -56H23L56 -23V23L23 56H-23L-56 23V-23Z", ink);
+    path("M-20 -20L20 20M20 -20L-20 20", paper, 13);
+  } else if (shape === 2) {
+    oval(0, 0, 56, 56, ink); path("M-29 0L-7 22L31 -21", paper, 14);
+  } else if (shape === 1) {
+    path("M0 -60L63 51H-63Z", ink); box(-6, -18, 12, 36, paper, 5); oval(0, 32, 7, 7, paper);
   } else {
-    box(60, 1475, 870, 63, shell, 18);
-    type(S.reviewed ? "Chequeo automático con revisión humana" : "Chequeo automático", 495, 1518, 33, ink, 680, 826, "center");
+    path("M0 -66L66 0L0 66L-66 0Z", ink); type("?", 0, 0, 76, paper, 70);
   }
+}
+function verdict(card, y, k) {
+  group(480, y, k, () => {
+    box(-399, -115, 814, 242, ink, 14); box(-407, -125, 814, 242, GROUND[card.shape], 14);
+    group(-314, 0, 1, () => mark(card.shape));
+    if (card.word.length > 1) {
+      type(card.word[0], 70, -52, 100, ink, 622, true); type(card.word[1], 70, 47, 112, ink, 622, true);
+    } else type(card.word[0], 70, 0, 205, ink, 622, true);
+  });
+}
+// Draft only: an unsourced card never shows a verdict.
+function missing(y, k) {
+  group(480, y, k, () => {
+    box(-399, -115, 814, 242, ink, 14); box(-407, -125, 814, 242, paper, 14);
+    type("Falta la fuente", 0, 0, 120, ink, 740, true);
+  });
+}
+function credit(card) {
+  if (!card.credit) return;
+  const w = Math.min(824, measure(card.credit, 36) + 40);
+  box(480 - w / 2, 1331, w, 68, ink, 10); type(card.credit, 480, 1364, 36, paper, w - 38);
+}
+function hook(f) {
+  const H = S.hook, [top, mid, bottom] = H.lines;
+  type(top.text, 480, 932, 146, paper, 799, true, 17);
+  const k = LM ? 1 : 0.87 + 0.16 * ease(f, 5) - 0.03 * ease(f - 5, 4);
+  group(480, 1143, k, () => type(mid.text, 0, 0, H.midSize, accent(), 783, true, 22));
+  type(bottom.text, 480, 1350, 146, paper, 775, true, 16);
+}
+// Speech from the first frames: the whole short question in one line above the captions.
+function compactHook() {
+  const [a, b, d] = S.hook.inline, size = 96, gap = measure(" ", size, true);
+  const parts = [[a, paper], [b, accent()], [d, paper]].filter((p) => p[0]);
+  const ws = parts.map((p) => measure(p[0], size, true));
+  const total = ws.reduce((x, y) => x + y, 0) + gap * (parts.length - 1);
+  group(480, 905, Math.min(1, 790 / total), () => {
+    let x = -total / 2;
+    parts.forEach(([s, color], i) => { type(s, x + ws[i] / 2, 0, size, color, ws[i] + 1, true, 13); x += ws[i] + gap; });
+  });
+}
+function caption(page, f) {
+  const words = page.words, wd = words.map((w) => measure(w.text, 106) + 46);
+  const total = wd.reduce((a, b) => a + b, 0);
+  let onset = words[0].hl;
+  for (const w of words) if (w.hl <= f) onset = w.hl;
+  const later = words.map((w) => w.hl).filter((h) => h > onset);
+  const next = later.length ? Math.min(...later) : page.end;
+  const age = f - onset, pop = !LM && next - onset >= 5;
+  const k = pop ? 1 + 0.05 * (ease(age, 2) - ease(age - 2, 3)) : 1;
+  group(480, 1128, Math.min(1, 805 / total), () => {
+    let x = -total / 2, a0 = null, a1 = null;
+    const xs = wd.map((w) => { const left = x; x += w; return left; });
+    words.forEach((w, i) => { if (w.hl === onset) { if (a0 === null) a0 = xs[i]; a1 = xs[i] + wd[i]; } });
+    const mid = (a0 + a1) / 2;
+    group(mid, 0, k, () => box(a0 - mid, -71, a1 - a0, 142, accent(), 16));
+    words.forEach((w, i) => {
+      const active = w.hl === onset, cx = xs[i] + wd[i] / 2;
+      if (active) group(mid, 0, k, () => type(w.text, cx - mid, -3, 106, ink, wd[i] - 44));
+      else type(w.text, cx, -3, 106, paper, wd[i] - 44, false, 15);
+    });
+  });
+}
+function proof(card, t) {
+  const rise = LM ? 0 : 14 * (1 - ease(t, 7));
+  if (card.pair) {
+    const P = card.pair;
+    type(P.unit, 480, 1002, 54, paper, 762, false, 10);
+    [[274, "Dijo", P.said, 170, paper], [677, "El dato", P.data, 214, accent()]].forEach(([x, label, value, size, color], i) => {
+      type(label, x, 1080, 54, paper, 367, false, 10);
+      const k = i && !LM ? 0.82 + 0.21 * ease(t, 5) - 0.03 * ease(t - 5, 4) : 1;
+      group(x, 1212 + rise, k, () => {
+        type(value, 0, 0, size, color, 369, true, 14);
+        if (i && S.style === 1) {
+          const m = inkDescent(value, size, true), w = Math.min(369, m.width);
+          box(-w / 2, m.descent + 12, w, 10, lime, 3);
+        }
+      });
+    });
+  } else {
+    const lines = card.fact;
+    if (lines.length === 1) type(lines[0], 480, 1162 + rise, 135, accent(), 804, true, 15);
+    else lines.forEach((s, i) => type(s, 480, 1090 + 144 * i + rise, 135, i ? accent() : paper, 804, true, 15));
+  }
+}
+function judgment(beat, f) {
+  const card = S.cards[beat.card];
+  if (beat.reprise) {
+    if (!card.credit && S.draft) { missing(874, 0.49); return; }
+    verdict(card, 874, 0.49); credit(card); proof(card, 99); return;
+  }
+  const t = f - beat.v, p = LM ? Number(f >= beat.d) : ease(f - beat.d + 8, 8);
+  if (!card.credit && S.draft) {
+    missing(1127 - 253 * p, 1 - 0.51 * p);
+    return;
+  }
+  if (p === 0) type(card.subject, 480, 906, 68, paper, 794, false, 13);
+  const impact = LM ? 1 : 0.72 + 0.3 * ease(t, 4) - 0.02 * ease(t - 4, 4);
+  verdict(card, 1127 - 253 * p, impact * (1 - 0.51 * p));
+  credit(card);
+  if (f >= beat.d) proof(card, f - beat.d);
+}
+function persistent(cover) {
+  const top = cover ? 762 : 192;
+  if (S.draft) {
+    box(64, top, 540, 62, paper, 8); type("BORRADOR · SIN REVISIÓN", 334, top + 30, 34, ink, 514);
+  } else if (S.flag) {
+    const w = Math.min(560, measure(S.flag, 34) + 44);
+    box(64, top, w, 62, ink, 8); type(S.flag, 64 + w / 2, top + 30, 34, paper, w - 26);
+  }
+  const d = S.reviewed && !S.draft ? "Chequeo automático con revisión humana" : "Chequeo automático";
+  const dw = Math.min(measure(d, 34) + 34, 824);
+  box(480 - dw / 2, 1433, dw, 59, ink, 9); type(d, 480, 1461, 34, paper, dw - 30);
+}
+function coverLayer() {
+  const C = S.cover, card = S.cards[C.card];
+  type(C.lines[0], 480, 899, 107, paper, 795, true, 14);
+  type(C.lines[1], 480, 1019, 128, accent(), 798, true, 16);
+  if (!card.credit && S.draft) missing(1196, 0.86);
+  else { verdict(card, 1196, 0.86); credit(card); }
 }
 
 function draw(f, cover = false) {
   c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1;
   c.clearRect(0, 0, 1080, 1920);
   c.lineJoin = "round"; c.lineCap = "round";
-  let current = -1;
-  S.cards.forEach((d, j) => { if (d.appear <= f) current = j; });
-  if (cover) current = 0;
-  background();
-  if (cover) hook(f, true);
-  else if (f < S.endStart) {
-    if (S.hook && f < S.hook.end) hook(f, false);
-    const captioned = caption(f);
-    const card = S.cards[current];
-    if (card && f < card.leave) {
-      evidence(card, f);
-      if (!captioned && f >= card.hit && f < card.leave - 1) topicStrip(card);
+  shade();
+  if (cover) coverLayer();
+  else {
+    const beat = S.beats.find((b) => f >= b.v && f < b.end);
+    if (beat) judgment(beat, f);
+    else {
+      if (S.hook && f < S.hook.end) { if (S.hook.compact) compactHook(); else hook(f); }
+      const page = S.captions.find((p) => f >= p.start && f < p.end);
+      if (page) caption(page, f);
     }
-  } else summary(f);
-  header(f, cover, current);
-  disclosure();
+  }
+  persistent(cover);
   // Keep one corner pixel (under the platform UI) transparent: Chrome drops the alpha
   // channel from fully opaque captures, and ffmpeg must see one pixel format throughout.
   c.clearRect(0, 0, 1, 1);
@@ -401,10 +259,45 @@ function recorder() {
   return { ctx, log };
 }
 
-function init(data) {
-  S = data; LM = !!S.lowMotion; warnings = [];
-  S.cards.forEach(layoutCard);
-  for (const page of S.end.pages) for (const row of page.rows) row.fit = fit(row.topic, 37, 28, 670, 450, 2, "recap topic “" + row.topic + "”");
+async function init(data) {
+  S = data; LM = !!S.lowMotion; warnings = []; widths.clear();
+  await Promise.all([document.fonts.load('400 100px "Anton"'), document.fonts.load('850 100px "Inter"')]);
+  for (const face of ['400 100px "Anton"', '850 100px "Inter"']) {
+    if (!document.fonts.check(face)) warnings.push("bundled font did not load (" + face + "); using the system fallback");
+  }
+  DK = 1; widths.clear();
+  real.font = fontOf(100, true); real.textBaseline = "alphabetic";
+  const cap = real.measureText("H").actualBoundingBoxAscent;
+  DK = cap > 0 ? (CAP * 100) / cap : 1;
+  widths.clear();
+  const g = real.createLinearGradient(0, 0, 0, 1920);
+  [[0, 4 / 15], [0.34, 0], [0.49, MIDDLE_SHADE[S.style]], [0.71, 11 / 15], [1, 3 / 15]].forEach(([at, a]) => g.addColorStop(at, "rgba(0,0,0," + a + ")"));
+  g.__d = "shade" + S.style; gradient = g;
+  if (S.hook) {
+    const mid = S.hook.lines[1];
+    if (mid.role === "figure") S.hook.midSize = 302;
+    else { let z = 210; while (z > 160 && measure(mid.text, z, true) > 783) z -= 2; S.hook.midSize = z; }
+    check("hook top line", S.hook.lines[0].text, 146, 799, true);
+    check("hook middle line", mid.text, S.hook.midSize, 783, true);
+    check("hook bottom line", S.hook.lines[2].text, 146, 775, true);
+  }
+  S.cards.forEach((card) => {
+    check(card.id + " verdict word", card.word.length > 1 ? card.word[1] : card.word[0], card.word.length > 1 ? 112 : 205, 622, true);
+    check(card.id + " subject", card.subject, 68, 794);
+    if (card.credit) check(card.id + " source line", card.credit, 36, 786, false, 0.999);
+    if (card.pair) {
+      check(card.id + " unit line", card.pair.unit, 54, 762);
+      check(card.id + " said figure", card.pair.said, 170, 369, true);
+      check(card.id + " data figure", card.pair.data, 214, 369, true);
+    }
+    if (card.fact) card.fact.forEach((s, i) => check(card.id + " fact line " + (i + 1), s, 135, 804, true));
+  });
+  for (const page of S.captions) {
+    const total = page.words.reduce((a, w) => a + measure(w.text, 106) + 46, 0);
+    const size = 106 * Math.min(1, 805 / total);
+    if (size < 72) warnings.push("caption \"" + page.words.map((w) => w.text).join(" ") + "\" shrinks to " + Math.round(size) + " px (minimum 72)");
+  }
+  if (S.flag) check("flag", S.flag, 34, 516);
   draw(0);
   return { warnings };
 }

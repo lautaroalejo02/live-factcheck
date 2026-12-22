@@ -1,17 +1,17 @@
 """Stage 3: video + `cards.json` -> vertical 1080x1920 mp4 (+ cover PNG). Never calls an API.
 
-How a video is made:
-1. `timeline.build_timeline` decides the layout, the hold, every card frame, the
-   caption pages and the sound cues, in integer output frames.
+How a video is made ("Al dato", design/TIKTOK-V2.md):
+1. `timeline.build_timeline` decides the placement of the source, every beat, the
+   inserted stills, the caption pages and the sound cues, in integer output frames.
 2. Headless Chrome loads the canvas scene. `__scene.changes()` lists the frames
    whose draw list differs from the frame before; only those are captured, by
    several Chrome processes in parallel. Every other frame repeats a capture.
-3. ffmpeg normalizes the source to 30 fps, inserts the hold (video: the frame
-   before the boundary cloned; audio: silent samples, with 3 ms edge fades),
-   places the source on the canvas, applies the punch-in on the held frame,
-   holds the last frame for the tail, lays the overlay PNGs over it, draws the
-   continuous progress fill, and mixes the synthesized cues under the speech.
-4. The cover is the held frame with the scene's cover composition, as a PNG.
+3. ffmpeg normalizes the source to 30 fps, places it (crop and fill around the
+   reviewer's eye point, or a sharp copy over a blurred fill), cuts it into the
+   time map's segments (played runs and stills), lays the overlay PNGs over it,
+   and builds the audio from the same segments (silence under each still, 3 ms
+   fades at each cut) with the synthesized cues mixed under the speech.
+4. The cover is the lead finding's neutral still with the scene's cover composition.
 """
 
 from __future__ import annotations
@@ -32,13 +32,12 @@ from factclip.cards import CardsFile, load_cards
 from factclip.chrome import Chrome
 from factclip.media import MediaError, MediaInfo, probe, require
 from factclip.sfx import cue_track, write_wav
-from factclip.timeline import CANVAS_H, CANVAS_W, DEFAULT_STYLE, STYLES, Layout, Timeline, build_timeline
+from factclip.timeline import CANVAS_H, CANVAS_W, DEFAULT_STYLE, STYLES, Placement, Timeline, build_timeline
 
-SHELL = "0x101624"
 TARGET_LUFS = -16.0
 LIMIT = 0.84  # about -1.5 dBFS sample peak, which keeps true peak under -1 dBTP
-PUNCH_FRAMES = 23  # 1 + 0.075 E(V,5) - 0.075 E(V+12,10) is back to 1 at V+22
-ACCENTS = {"pulso": (0xA6, 0xC4, 0xFF), "indice": (0x59, 0xED, 0xC4), "noche": (0xDA, 0xB4, 0xFF)}
+FADE_S = 0.003
+DIM = 0.65  # the blurred fill is dimmed 35 % toward black
 
 
 class RenderRefused(RuntimeError):
@@ -62,109 +61,112 @@ def scene_path() -> Path:
 
 
 def check_ready(cards: CardsFile, *, draft: bool) -> None:
+    if draft:
+        return
     pending = cards.unreviewed()
-    if pending and not draft:
+    if pending:
         ids = ", ".join(card.id for card in pending)
         raise RenderRefused(
             f"cards not reviewed: {ids}. Read them (factclip review), fix or drop what is wrong, "
             "set \"reviewed\": true, or render a watermarked draft with --draft."
         )
+    unsourced = cards.unsourced()
+    if unsourced:
+        ids = ", ".join(card.id for card in unsourced)
+        raise RenderRefused(
+            f"cards without a source: {ids}. A public verdict names its source: add one to `sources`, "
+            "drop the card (include: false), or render a draft with --draft (it shows \"Falta la fuente\")."
+        )
 
 
-def place_filter(layout: Layout) -> str:
-    """Scale the source into its box: crop to the canvas (fill) or keep the box size (stack)."""
+def place_filter(placement: Placement, src: str = "src", out: str = "placed") -> str:
+    """Filter chain(s) from `[src]` to `[out]`: the source placed on the 1080x1920 canvas."""
 
-    v = layout.video
-    scaled = f"scale={v.w}:{v.h}:flags=lanczos,setsar=1"
-    if layout.mode == "fill":
-        return f"{scaled},crop={CANVAS_W}:{CANVAS_H}:{-v.x}:{-v.y}"
-    return scaled
-
-
-def video_offset(layout: Layout) -> tuple[int, int]:
-    """Where the placed source sits on the canvas."""
-
-    if layout.mode == "fill":
-        return 0, 0
-    return layout.video.x, layout.video.y
-
-
-def _ease(var: str, start: int, length: int) -> str:
-    return f"(1-pow(1-clip(({var}-{start})/{length},0,1),3))"
+    p = placement
+    sharp = f"scale={p.w}:{p.h}:flags=lanczos,setsar=1"
+    if not p.blur:
+        return f"[{src}]{sharp},crop={CANVAS_W}:{CANVAS_H}:{-p.x}:{-p.y}[{out}]"
+    # Blurred cover copy: computed at quarter size (sigma 11 there is sigma 44 at output).
+    cover = max(CANVAS_W / (p.w / p.scale), CANVAS_H / (p.h / p.scale))
+    cw, ch = max(270, round(p.w / p.scale * cover / 4)), max(480, round(p.h / p.scale * cover / 4))
+    return (
+        f"[{src}]split=2[bgsrc][fgsrc];"
+        f"[bgsrc]scale={cw}:{ch},crop=270:480:(iw-270)/2:(ih-480)/2,gblur=sigma=11,"
+        f"scale={CANVAS_W}:{CANVAS_H}:flags=bicubic,colorchannelmixer=rr={DIM}:gg={DIM}:bb={DIM},setsar=1[bg];"
+        f"[fgsrc]{sharp}[fg];[bg][fg]overlay={p.x}:{p.y}[{out}]"
+    )
 
 
 def video_graph(timeline: Timeline, src: str = "0:v") -> list[str]:
-    """Filter chains from the source video to `[base]` (1080x1920, output clock, tail included).
+    """Filter chains from the source video to `[base]` (1080x1920, output clock, stills included).
 
-    The base is a solid canvas exactly `total_frames` long with the timed source
-    overlaid on it. When the source runs out, overlay repeats its last frame: that
-    is the held tail. (A `tpad` clone tail is cut short when it feeds an overlay.)
+    The placed source is split into the time map's segments: played runs are
+    trimmed, stills are one frame cloned. A solid canvas exactly `total_frames`
+    long carries the concatenation, so the output length never depends on the source.
     """
 
     tm = timeline.timemap
     fps = timeline.fps
-    layout = timeline.layout
-    v = layout.video
-    box_w, box_h = (CANVAS_W, CANVAS_H) if layout.mode == "fill" else (v.w, v.h)
-    chains = [f"[{src}]fps={fps},trim=end_frame={tm.source_frames},setpts=N/({fps}*TB),{place_filter(layout)}[src]"]
-    label = "src"
-    if tm.hold_at is not None:
-        chains.append(
-            f"[src]split=2[pre][post];"
-            f"[pre]trim=end_frame={tm.hold_at},tpad=stop_mode=clone:stop={tm.hold_frames}[held];"
-            f"[post]trim=start_frame={tm.hold_at},setpts=PTS-STARTPTS[rest];"
-            f"[held][rest]concat=n=2:v=1:a=0,setpts=N/({fps}*TB)[timed]"
-        )
+    chains = [f"[{src}]fps={fps},trim=end_frame={tm.source_frames},setpts=N/({fps}*TB)[src]"]
+    chains.append(place_filter(timeline.placement))
+    segments = tm.segments()
+    if len(segments) == 1:
+        label = "placed"
+    else:
+        names = [f"g{i}" for i in range(len(segments))]
+        parts = [f"[placed]split={len(segments)}" + "".join(f"[{n}in]" for n in names)]
+        for name, seg in zip(names, segments):
+            if seg.kind == "play":
+                parts.append(f"[{name}in]trim=start_frame={seg.source}:end_frame={seg.source + seg.frames},setpts=PTS-STARTPTS[{name}]")
+            else:
+                parts.append(
+                    f"[{name}in]trim=start_frame={seg.source}:end_frame={seg.source + 1},setpts=PTS-STARTPTS,"
+                    f"tpad=stop_mode=clone:stop={seg.frames - 1}[{name}]"
+                )
+        parts.append("".join(f"[{n}]" for n in names) + f"concat=n={len(names)}:v=1:a=0,setpts=N/({fps}*TB)[timed]")
+        chains.append(";".join(parts))
         label = "timed"
-    if timeline.punch_at is not None:
-        p = timeline.punch_at
-        zoom = f"1+0.075*({_ease('on', 0, 5)}-{_ease('on', 12, 10)})"
-        chains.append(
-            f"[{label}]split=3[z0][z1][z2];"
-            f"[z0]trim=end_frame={p}[za];"
-            f"[z1]trim=start_frame={p}:end_frame={p + PUNCH_FRAMES},setpts=PTS-STARTPTS,"
-            f"zoompan=z='{zoom}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={box_w}x{box_h}:fps={fps}[zb];"
-            f"[z2]trim=start_frame={p + PUNCH_FRAMES},setpts=PTS-STARTPTS[zc];"
-            f"[za][zb][zc]concat=n=3:v=1:a=0,setpts=N/({fps}*TB)[punched]"
-        )
-        label = "punched"
-    x, y = video_offset(layout)
-    chains.append(f"color=c={SHELL}:s={CANVAS_W}x{CANVAS_H}:r={fps},trim=end_frame={timeline.total_frames}[canvas]")
-    chains.append(f"[canvas][{label}]overlay={x}:{y}:eof_action=repeat,format=yuv420p[base]")
+    chains.append(f"color=c=black:s={CANVAS_W}x{CANVAS_H}:r={fps},trim=end_frame={timeline.total_frames}[canvas]")
+    chains.append(f"[canvas][{label}]overlay=0:0:eof_action=repeat,format=yuv420p[base]")
     return chains
 
 
-def progress_source(timeline: Timeline) -> str:
-    """The continuous progress fill (x60 y174 870x12, round caps), drawn per frame by geq."""
-
-    r, g, b = ACCENTS[timeline.style]
-    fill = f"(870*(N+1)/{timeline.total_frames})"
-    left = "clip(6.5-hypot(max(6-X-0.5,0),Y+0.5-6),0,1)"
-    right = f"clip(6.5-hypot(max(X+0.5-({fill}-6),0),Y+0.5-6),0,1)"
-    return (
-        f"color=c=black:s=870x12:r={timeline.fps},trim=end_frame={timeline.total_frames},format=rgba,"
-        f"geq=r={r}:g={g}:b={b}:a='255*min({left},{right})'[prog]"
-    )
-
-
 def audio_graph(timeline: Timeline, media: MediaInfo, gain_db: float, cue_input: str | None, silence_input: str | None) -> list[str]:
+    """Speech on the output clock: each played run keeps its samples, each still is silence.
+
+    Every run is padded to exactly frames x 1600 samples, so picture and sound stay
+    in step after any number of stills; a 3 ms fade sits on each side of every cut."""
+
     tm = timeline.timemap
-    total_samples = timeline.total_frames * tm.samples_per_frame
+    spf = tm.samples_per_frame
+    total_samples = timeline.total_frames * spf
     chains = []
-    if media.has_audio:
+    segments = tm.segments()
+    if media.has_audio and len(segments) > 1:
         speech = f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain_db:.2f}dB"
-        split = tm.audio_split_sample
-        if split is not None:
-            fade_at = max(0.0, split / 48000 - 0.003)
-            chains.append(
-                f"{speech},asplit=2[s0][s1];"
-                f"[s0]atrim=end_sample={split},afade=t=out:st={fade_at:.6f}:d=0.003[sa];"
-                f"[s1]atrim=start_sample={split},asetpts=PTS-STARTPTS,afade=t=in:d=0.003[sb];"
-                f"anullsrc=r=48000:cl=stereo,atrim=end_sample={tm.audio_inserted_samples}[gap];"
-                f"[sa][gap][sb]concat=n=3:v=0:a=1,apad=whole_len={total_samples}[speech]"
-            )
+        plays = [i for i, seg in enumerate(segments) if seg.kind == "play"]
+        if len(plays) > 1:
+            parts = [f"{speech},asplit={len(plays)}" + "".join(f"[a{i}in]" for i in plays)]
         else:
-            chains.append(f"{speech},apad=whole_len={total_samples}[speech]")
+            parts = [f"{speech}[a{plays[0]}in]"]
+        for i, seg in enumerate(segments):
+            n = seg.frames * spf
+            if seg.kind == "still":
+                parts.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={n}[a{i}]")
+                continue
+            chain = f"[a{i}in]atrim=start_sample={seg.source * spf}:end_sample={(seg.source + seg.frames) * spf},asetpts=PTS-STARTPTS,apad=whole_len={n}"
+            if i > 0:
+                chain += f",afade=t=in:d={FADE_S}"
+            if i + 1 < len(segments):
+                chain += f",afade=t=out:st={n / 48000 - FADE_S:.6f}:d={FADE_S}"
+            parts.append(chain + f"[a{i}]")
+        parts.append("".join(f"[a{i}]" for i in range(len(segments))) + f"concat=n={len(segments)}:v=0:a=1,apad=whole_len={total_samples}[speech]")
+        chains.append(";".join(parts))
+    elif media.has_audio:
+        chains.append(
+            f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain_db:.2f}dB,"
+            f"apad=whole_len={total_samples}[speech]"
+        )
     else:
         chains.append(f"[{silence_input}]atrim=end_sample={total_samples}[speech]")
     if cue_input is not None:
@@ -225,9 +227,7 @@ def ffmpeg_command(
         silence_input = f"{index}:a"
     filters = video_graph(timeline)
     filters.append("[1:v]format=rgba[ov]")
-    filters.append(progress_source(timeline))
-    filters.append("[base][ov]overlay=0:0:eof_action=repeat:format=auto[comp]")
-    filters.append("[comp][prog]overlay=60:174:format=auto,format=yuv420p[v]")
+    filters.append("[base][ov]overlay=0:0:eof_action=repeat:format=auto,format=yuv420p[v]")
     filters += audio_graph(timeline, media, gain_db, cue_input, silence_input)
     command += ["-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]"]
     command += [
@@ -242,15 +242,14 @@ def ffmpeg_command(
 
 
 def cover_command(video: Path, overlay_png: Path, out: Path, timeline: Timeline) -> list[str]:
+    """The lead finding's neutral still (V - 1), placed, with the cover composition over it."""
+
     fps = timeline.fps
     frame = timeline.cover_source_frame
-    layout = timeline.layout
     chain = (
-        f"[0:v]fps={fps},trim=start_frame={frame}:end_frame={frame + 1},setpts=PTS-STARTPTS,"
-        f"{place_filter(layout)}[src];"
-        f"color=c={SHELL}:s={CANVAS_W}x{CANVAS_H}:r={fps},trim=end_frame=1[canvas];"
-        f"[canvas][src]overlay={video_offset(layout)[0]}:{video_offset(layout)[1]}:eof_action=repeat,format=rgba[b];"
-        "[b][1:v]overlay=0:0:format=auto,format=rgb24[v]"
+        f"[0:v]fps={fps},trim=start_frame={frame}:end_frame={frame + 1},setpts=PTS-STARTPTS[src];"
+        + place_filter(timeline.placement)
+        + ";[placed]format=rgba[b];[b][1:v]overlay=0:0:format=auto,format=rgb24[v]"
     )
     return [
         require("ffmpeg"), "-y", "-v", "error", "-i", str(video), "-i", str(overlay_png),
@@ -378,16 +377,22 @@ def render(
     out.parent.mkdir(parents=True, exist_ok=True)
     workers = workers or default_workers()
     tm = timeline.timemap
-    if tm.hold_at is not None:
-        log(f"hold: {tm.hold_frames} frames at output frame {tm.hold_at} ({tm.hold_at / timeline.fps:.2f}s)")
-    else:
-        log("hold: none (no clean pause at the lead verdict, or disabled)")
+    p = timeline.placement
+    log(f"framing: {p.mode}, source scaled to {p.w}x{p.h} at ({p.x},{p.y}); eye point lands at ({p.eye[0]:.0f},{p.eye[1]:.0f})")
+    for beat in timeline.beats:
+        kind = "end card" if beat.reprise else ("delayed finding" if beat.delayed else "finding")
+        still = f", {beat.inserted}-frame still of source frame {beat.still}" if beat.inserted else ", no still"
+        log(f"{beat.id}: {kind} at output frame {beat.v} ({beat.v / timeline.fps:.2f}s){still}")
+    log(f"{tm.source_frames} source frames + {tm.inserted} still frames = {timeline.total_frames} frames")
+    pre_warnings = list(timeline.warnings)
+    for warning in pre_warnings:
+        log(f"warning: {warning}")
 
     with tempfile.TemporaryDirectory(prefix="factclip-frames-") as tmp:
         frames_dir = keep_frames or Path(tmp)
         frames_dir.mkdir(parents=True, exist_ok=True)
         cover_overlay = Path(tmp) / "cover-overlay.png" if cover else None
-        log(f"capturing overlay frames ({timeline.layout.mode} layout, style {style})")
+        log(f"capturing overlay frames (style {style})")
         started = time.monotonic()
         captured, warnings = capture_frames(timeline, frames_dir, workers=workers, cover_png=cover_overlay, log=log)
         capture_s = time.monotonic() - started
@@ -396,12 +401,11 @@ def render(
         sequence = link_sequence(captured, timeline.total_frames, frames_dir, Path(tmp) / "sequence")
         log(f"captured {len(captured)} of {timeline.total_frames} frames in {capture_s:.1f}s; encoding")
         started = time.monotonic()
-        integrated, peak = measure_loudness(video, media, timeline.duration_ms)
+        integrated, _peak = measure_loudness(video, media, timeline.duration_ms)
         gain = speech_gain(integrated)
         cues_wav = None
         if sfx and timeline.cues:
-            reference = peak + gain if peak != float("-inf") else -6.0
-            cues_wav = write_wav(cue_track(timeline.cues, timeline.total_frames, timeline.fps, reference), Path(tmp) / "cues.wav")
+            cues_wav = write_wav(cue_track(timeline.cues, timeline.total_frames, timeline.fps), Path(tmp) / "cues.wav")
         command = ffmpeg_command(video, sequence, out, timeline, media, gain_db=gain, cues_wav=cues_wav, crf=crf, preset=preset)
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode != 0:
@@ -413,4 +417,4 @@ def render(
             if result.returncode != 0:
                 raise MediaError(f"ffmpeg could not write the cover: {result.stderr.strip()[-400:]}")
         encode_s = time.monotonic() - started
-    return RenderStats(timeline.total_frames, len(captured), capture_s, encode_s, out, cover_path, workers, tuple(warnings))
+    return RenderStats(timeline.total_frames, len(captured), capture_s, encode_s, out, cover_path, workers, tuple(pre_warnings + warnings))

@@ -5,8 +5,9 @@ The schema is strict (unknown keys are an error) so a typo such as `verdcit`
 fails loudly instead of being ignored. See `clip/README.md` for the field list.
 
 Render only draws cards with `include: true`. It refuses to run while an
-included card has `reviewed: false`, unless it is told to make a draft, which
-burns "BORRADOR · SIN REVISIÓN" into every frame.
+included card has `reviewed: false` or has no source, unless it is told to make a
+draft, which burns "BORRADOR · SIN REVISIÓN" into every frame (and shows "Falta la
+fuente" in place of an unsourced verdict).
 """
 
 from __future__ import annotations
@@ -26,18 +27,25 @@ CARDS_FORMAT = "factclip-cards@1"
 
 Verdict = Literal["refuted", "misleading", "supported", "uncertain"]
 
-# Burned into the video. Same words as the extension's badges (sidepanel/copy.ts).
-VERDICT_LABELS: dict[str, str] = {
-    "refuted": "Refutado",
-    "misleading": "Engañoso",
-    "supported": "Respaldado",
-    "uncertain": "Incierto",
+# The words burned into the video ("Al dato", design/TIKTOK-V2.md). The wire values stay
+# the same four; only the on-screen vocabulary is local fact-check usage.
+VERDICT_WORDS: dict[str, str] = {
+    "refuted": "FALSO",
+    "misleading": "ENGAÑOSO",
+    "supported": "VERDADERO",
+    "uncertain": "NO SE PUEDE SABER",
+}
+# What a reviewer may put in `label` for each verdict. EXAGERADO is a narrower reading of
+# "misleading" that the enum cannot express; it is never derived from figures or from an
+# external rating, only chosen by a person. The verdict's shape and color do not change.
+ALLOWED_LABELS: dict[str, tuple[str, ...]] = {
+    "refuted": ("FALSO",),
+    "misleading": ("ENGAÑOSO", "EXAGERADO"),
+    "supported": ("VERDADERO",),
+    "uncertain": ("NO SE PUEDE SABER",),
 }
 
-# Above these lengths text still renders (the scene shrinks the type), but it is
-# hard to read on a phone in the few seconds a card is on screen.
 QUOTE_SOFT_LIMIT = 140
-EXPLANATION_SOFT_LIMIT = 150
 MIN_CARD_MS = 400
 
 # Short names for the sources the fact lane ranks first (providers/source_priority.py).
@@ -174,6 +182,13 @@ class Card(_Strict):
     # Optional, reviewed copy for the motion design. Empty means a template default.
     topic: str = ""
     compare: Compare | None = None
+    # The on-screen verdict word, from ALLOWED_LABELS[verdict]. Empty uses VERDICT_WORDS.
+    label: str = ""
+    # Period on the source line ("Fuente: INDEC · junio 2026"). Empty uses compare.period.
+    period: str = ""
+    # Shown instead of the topic when the finding is deferred past other speech, so the
+    # viewer knows which statement it answers ("800 casas en junio"). Empty uses the topic.
+    excerpt: str = ""
     # Informational: what the pipeline produced. Render does not read these.
     pipeline_explanation: str = ""  # the fact-check's full explanation, for the reviewer
     copy_note: str = ""  # how the on-screen explanation/topic/compare were written
@@ -197,7 +212,19 @@ class Card(_Strict):
             raise ValueError(f"card {self.id}: quote is empty")
         if not self.explanation.strip():
             raise ValueError(f"card {self.id}: explanation is empty")
+        if self.label:
+            label = " ".join(self.label.split()).upper()
+            if label not in ALLOWED_LABELS[self.verdict]:
+                allowed = ", ".join(ALLOWED_LABELS[self.verdict])
+                raise ValueError(f"card {self.id}: label {self.label!r} is not allowed for {self.verdict} (allowed: {allowed})")
+            self.label = label
         return self
+
+    @property
+    def word(self) -> str:
+        """The verdict word on screen."""
+
+        return self.label or VERDICT_WORDS[self.verdict]
 
 
 class VideoInfo(_Strict):
@@ -211,21 +238,37 @@ class Editorial(_Strict):
     """Clip-level copy and edit choices. Empty strings fall back to templates
     computed from the reviewed cards (see `factclip.editorial`)."""
 
-    series: str = ""
+    series: str = ""  # short label in the top-left flag (e.g. "EJEMPLO FICTICIO"); empty: none
     hook: bool = True
-    hook_kicker: str = ""
+    hook_kicker: str = ""  # confirmed speaker/date; shown in the flag when short and no series is set
     hook_question: str = ""
+    # Not drawn by the "Al dato" design (the last sourced fact is the end card, and the
+    # design avoids engagement prompts). Kept so files written for version 1 still load.
     cta: str = ""
-    freeze: bool = True
-    punch: bool = True
-    # Pacing (seconds). Each explanation stays up for max(read_min_s, words x
-    # read_s_per_word) after its stamp. When the findings would keep the last frame
-    # held longer than max_overrun_s after the clip ends, every reading time is cut
-    # by the same factor, never below read_floor_s. The recap comes after that.
+    freeze: bool = True  # false: never insert a still; findings wait for a long enough gap or the tail
+    punch: bool = True  # version 1 only; ignored
+    # Pacing (seconds). Each finding's evidence stays up for max(3 s, read_min_s, evidence
+    # words x read_s_per_word). When the inserted stills would add more than max_overrun_s
+    # to the clip, the reading times above the floor are cut by one factor, never below
+    # read_floor_s (and never below 3 s); review warns when that is still too long.
     read_min_s: float = Field(default=2.5, ge=0.5, le=30)
     read_s_per_word: float = Field(default=0.4, ge=0, le=5)
-    max_overrun_s: float = Field(default=6.0, ge=0, le=600)
-    read_floor_s: float = Field(default=1.5, ge=0.5, le=30)
+    max_overrun_s: float = Field(default=15.0, ge=0, le=600)
+    read_floor_s: float = Field(default=3.0, ge=0.5, le=30)
+
+
+class Framing(_Strict):
+    """How the source fills the vertical frame. The tool cannot detect faces: a person
+    sets where the speaker's eyes are, as fractions of the source width and height.
+
+    `fill` (default) crops the source to cover 1080x1920 and puts the eyes at (500, 552).
+    `fit` keeps more of a wide shot: a sharper copy at most 1320 px high over a blurred,
+    dimmed copy. `contain` shows the whole shot at 1080 px wide over the blurred copy.
+    """
+
+    mode: Literal["fill", "fit", "contain"] = "fill"
+    focus_x: float = Field(default=0.5, ge=0, le=1)
+    focus_y: float = Field(default=0.30, ge=0, le=1)
 
 
 class ClipContext(_Strict):
@@ -271,6 +314,7 @@ class CardsFile(_Strict):
     transcript: list[Turn]
     editorial: Editorial = Field(default_factory=Editorial)
     context: ClipContext = Field(default_factory=ClipContext)
+    framing: Framing = Field(default_factory=Framing)
     warnings: list[str] = Field(default_factory=list)
     reference: Reference | None = None
 
@@ -291,6 +335,9 @@ class CardsFile(_Strict):
     def unreviewed(self) -> list[Card]:
         return [card for card in self.included() if not card.reviewed]
 
+    def unsourced(self) -> list[Card]:
+        return [card for card in self.included() if not card.sources]
+
 
 def advisories(cards: CardsFile) -> list[str]:
     """Things a reviewer should look at. Not errors: render still runs."""
@@ -300,10 +347,8 @@ def advisories(cards: CardsFile) -> list[str]:
     for card in included:
         if len(card.quote) > QUOTE_SOFT_LIMIT:
             notes.append(f"{card.id}: quote is {len(card.quote)} characters; trim it to the words that matter")
-        if len(card.explanation) > EXPLANATION_SOFT_LIMIT:
-            notes.append(f"{card.id}: explanation is {len(card.explanation)} characters; aim for under {EXPLANATION_SOFT_LIMIT}")
         if not card.sources:
-            notes.append(f"{card.id}: no sources; the video will show \"Sin fuente citada\" for this card")
+            notes.append(f"{card.id}: no sources; a final render is refused (a draft shows \"Falta la fuente\")")
         if card.end_ms > cards.video.duration_ms:
             notes.append(f"{card.id}: end_ms is past the end of the video")
         transcript_text = " ".join(" ".join(turn.text.split()) for turn in cards.transcript)
@@ -322,6 +367,9 @@ def advisories(cards: CardsFile) -> list[str]:
             )
         elif not ext.clean:
             notes.append(f"{card.id}: {ext.publisher}'s {ext.label!r} only roughly matches {card.verdict}; check the nuance")
+        suggestion = label_suggestion(card)
+        if suggestion:
+            notes.append(suggestion)
     if cards.reference and not cards.reference.matched_card:
         notes.append(
             f"no card matches {cards.reference.publisher}'s checked statement; check the clip contains it "
@@ -337,24 +385,42 @@ def advisories(cards: CardsFile) -> list[str]:
     return notes
 
 
-def motion_advisories(cards: CardsFile) -> list[str]:
-    """Checks for the optional motion-design fields (topic, compare, editorial)."""
+def label_suggestion(card: Card) -> str | None:
+    """A reviewer hint when an external rating names an allowed label the card does not use.
 
-    from factclip.editorial import hook_problem
+    Never applied: the reviewer sets `label` only if they agree with that reading."""
+
+    ext = card.external
+    if ext is None:
+        return None
+    wanted = " ".join(ext.label.split()).upper()
+    if wanted in ALLOWED_LABELS[card.verdict] and wanted != card.word:
+        return (
+            f"{card.id}: {ext.publisher} rated this {ext.label!r}; the video says {card.word}. "
+            f"Set \"label\": \"{wanted}\" only if you agree with that reading"
+        )
+    return None
+
+
+def motion_advisories(cards: CardsFile) -> list[str]:
+    """Checks for the optional motion-design fields (topic, compare, editorial) and the copy limits."""
+
+    from factclip.editorial import copy_problems, hook_problem
 
     notes: list[str] = []
     for card in cards.included():
         if card.compare is not None:
             problem = card.compare.problem()
             if problem:
-                notes.append(f"{card.id}: compare {problem}; the card shows its explanation instead of bars")
+                notes.append(f"{card.id}: compare {problem}; the card shows its explanation instead of figures")
             elif card.sources and card.compare.source.strip().lower() not in {s.name.lower() for s in card.sources}:
-                notes.append(f"{card.id}: compare.source is not one of the card's sources")
+                notes.append(f"{card.id}: compare.source is not one of the card's sources; the card shows its explanation")
         if not card.topic.strip():
-            notes.append(f"{card.id}: no topic; the topic strip and the recap use the shortened claim")
+            notes.append(f"{card.id}: no topic; the subject line uses the shortened claim")
     problem = hook_problem(cards)
     if problem:
         notes.append(problem)
+    notes.extend(copy_problems(cards))
     return notes
 
 
