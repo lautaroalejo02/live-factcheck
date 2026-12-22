@@ -581,7 +581,10 @@ def chat_client_for(settings) -> ChatClient | None:
         if not key:
             return None
         url = perplexity_chat_url(settings.perplexity_base_url, settings.perplexity_chat_path)
-        return _CompletionsChat("perplexity", key, model, url, max_tokens=4096, effort="low")
+        # No reasoning here: on the Orchestrator API reasoning tokens count against
+        # max_tokens, and at "low" a reasoning model spent all 4096 on thinking and
+        # returned empty content. Rewriting copy to a length limit does not need it.
+        return _CompletionsChat("perplexity", key, model, url, max_tokens=4096, effort="none")
     if settings.chat_provider == "openai":
         from live_factcheck.providers.openai_text import OPENAI_URL
 
