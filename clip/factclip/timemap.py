@@ -1,17 +1,23 @@
-"""Source clock <-> output clock, in integer frames. The one place that knows about the hold.
+"""Source clock <-> output clock, in integer frames. The one place that knows about inserted stills.
 
-The motion design freezes picture and sound once, at the lead verdict: source frame
-`hold_at - 1` stays on screen for `hold_frames` extra frames and the source sound
-pauses for the same time, then both resume at source frame `hold_at` with every
-original frame and sample in order. Everything that happens at or after `hold_at`
-on the source clock happens `hold_frames` later on the output clock.
+The "Al dato" design (`design/TIKTOK-V2.md`) shows each finding in a clean gap
+after its claim. When the gap is shorter than the finding needs, a still is
+inserted at a source boundary: one source frame stays on screen for a number of
+output frames and the source sound pauses for the same time (silent samples).
+Then the source resumes at the boundary with every original frame and sample in
+order. A finding deferred to a later gap, or past the end of the clip, gets the
+neutral still of its own claim rather than whatever is on screen at the boundary.
 
-    output f  < hold_at                      -> source f
-    hold_at  <= f < hold_at + hold_frames    -> source hold_at - 1   (the frozen frame)
-    output f >= hold_at + hold_frames        -> source f - hold_frames
+An insert `(at, still, frames)` goes before source frame `at` (`at == source_frames`
+appends it after the last frame). Several inserts may share a boundary; they play
+in list order.
+
+    output frames = source frames + every insert's frames
+    an event at source frame s happens at output frame s + (frames of inserts with at <= s)
 
 Events (word starts, card times) are mapped once with `event_frame`, never twice.
-Frames sample the clock at their start: frame f shows source time f / fps.
+Frames sample the clock at their start: frame f shows source time f / fps. Audio,
+captions, cues and the ffmpeg segment list all come from this one map.
 """
 
 from __future__ import annotations
@@ -23,45 +29,87 @@ AUDIO_RATE = 48000
 
 
 @dataclass(frozen=True)
+class Insert:
+    at: int  # source boundary: shown before source frame `at`
+    still: int  # the source frame on screen
+    frames: int
+
+
+@dataclass(frozen=True)
+class Segment:
+    kind: str  # "play" | "still"
+    source: int  # first source frame played, or the still frame
+    frames: int
+    out: int  # first output frame
+
+
+@dataclass(frozen=True)
 class TimeMap:
     fps: int
     source_frames: int
-    hold_at: int | None = None
-    hold_frames: int = 0
+    inserts: tuple[Insert, ...] = ()
 
     def __post_init__(self) -> None:
         if self.source_frames <= 0:
             raise ValueError("source_frames must be positive")
-        if self.hold_at is None:
-            if self.hold_frames:
-                raise ValueError("hold_frames without hold_at")
-        elif not 1 <= self.hold_at < self.source_frames or self.hold_frames <= 0:
-            raise ValueError("hold must sit inside the source and last at least one frame")
+        last = 0
+        for insert in self.inserts:
+            if not 0 <= insert.at <= self.source_frames:
+                raise ValueError(f"insert boundary {insert.at} is outside the source")
+            if not 0 <= insert.still < self.source_frames:
+                raise ValueError(f"still frame {insert.still} is outside the source")
+            if insert.frames <= 0:
+                raise ValueError("an insert lasts at least one frame")
+            if insert.at < last:
+                raise ValueError("inserts must be in boundary order")
+            last = insert.at
 
     @property
     def inserted(self) -> int:
-        return self.hold_frames if self.hold_at is not None else 0
+        return sum(insert.frames for insert in self.inserts)
 
     @property
     def output_frames(self) -> int:
-        """Frames the source occupies on the output clock (before any end card)."""
+        """Frames of the whole output (the source plus every still)."""
 
         return self.source_frames + self.inserted
+
+    def segments(self) -> list[Segment]:
+        """The output as runs of played source frames and stills, in order."""
+
+        out: list[Segment] = []
+        cursor = position = 0
+        for insert in self.inserts:
+            if insert.at > cursor:
+                out.append(Segment("play", cursor, insert.at - cursor, position))
+                position += insert.at - cursor
+                cursor = insert.at
+            out.append(Segment("still", insert.still, insert.frames, position))
+            position += insert.frames
+        if cursor < self.source_frames:
+            out.append(Segment("play", cursor, self.source_frames - cursor, position))
+        return out
+
+    def insert_start(self, index: int) -> int:
+        """Output frame where insert `index` begins."""
+
+        insert = self.inserts[index]
+        return insert.at + sum(other.frames for other in self.inserts[:index])
 
     def source_frame(self, output_frame: int) -> int:
         """Which source frame is on screen at `output_frame` (clamped to the last one)."""
 
-        f = output_frame
-        if self.hold_at is not None and f >= self.hold_at:
-            f = self.hold_at - 1 if f < self.hold_at + self.hold_frames else f - self.hold_frames
-        return max(0, min(f, self.source_frames - 1))
+        for segment in self.segments():
+            if output_frame < segment.out + segment.frames:
+                if segment.kind == "still":
+                    return segment.source
+                return max(0, segment.source + output_frame - segment.out)
+        return self.source_frames - 1
 
     def event_frame(self, source_frame: int) -> int:
         """Output frame of an event that happens at `source_frame`."""
 
-        if self.hold_at is not None and source_frame >= self.hold_at:
-            return source_frame + self.hold_frames
-        return source_frame
+        return source_frame + sum(insert.frames for insert in self.inserts if insert.at <= source_frame)
 
     def frame_of_ms(self, ms: float) -> int:
         """First source frame that shows time `ms` (snaps up)."""
@@ -76,21 +124,12 @@ class TimeMap:
     def output_ms(self, source_ms: float) -> float:
         """Output time of a source instant (for audio and measurements)."""
 
-        if self.hold_at is not None and source_ms >= self.hold_at * 1000 / self.fps:
-            return source_ms + self.hold_frames * 1000 / self.fps
-        return source_ms
+        shift = sum(insert.frames for insert in self.inserts if insert.at * 1000 / self.fps <= source_ms)
+        return source_ms + shift * 1000 / self.fps
 
-    # Audio: the hold is a run of silent samples inserted at a frame boundary.
+    # Audio: each still is a run of silent samples at a frame boundary.
     @property
     def samples_per_frame(self) -> int:
         if AUDIO_RATE % self.fps:
             raise ValueError("fps must divide 48000")
         return AUDIO_RATE // self.fps
-
-    @property
-    def audio_split_sample(self) -> int | None:
-        return None if self.hold_at is None else self.hold_at * self.samples_per_frame
-
-    @property
-    def audio_inserted_samples(self) -> int:
-        return self.inserted * self.samples_per_frame

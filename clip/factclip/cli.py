@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from factclip.cards import VERDICT_LABELS, CardsFile, advisories, load_cards, save_cards
+from factclip.cards import ALLOWED_LABELS, CardsFile, advisories, label_suggestion, load_cards, save_cards
 from factclip.selection import VIDEO_MIN_CONFIDENCE
 from factclip.transcript import load_transcript, save_transcript
 
@@ -180,12 +180,17 @@ def print_review(cards: CardsFile) -> None:
         if not card.include:
             state = "dropped (include: false)"
         speaker = cards.speakers.get(card.speaker_id) or card.speaker_id
-        print(f"[{card.id}] {_ms(card.start_ms)}-{_ms(card.end_ms)}  {VERDICT_LABELS[card.verdict].upper()}  ({state})")
+        print(f"[{card.id}] {_ms(card.start_ms)}-{_ms(card.end_ms)}  {card.word} ({card.verdict})  ({state})")
         print(f"  speaker:     {speaker}")
         print(f"  quote:       \"{card.quote}\"")
         if card.claim:
             print(f"  claim:       {card.claim}")
         print(f"  on screen:   {card.explanation}  ({len(card.explanation)} chars)")
+        if len(ALLOWED_LABELS[card.verdict]) > 1:
+            print(f"  label:       {card.word}  (allowed for {card.verdict}: {', '.join(ALLOWED_LABELS[card.verdict])})")
+        suggestion = label_suggestion(card)
+        if suggestion:
+            print(f"  SUGGESTION:  {suggestion.split(': ', 1)[1]}")
         if card.pipeline_explanation and card.pipeline_explanation != card.explanation:
             print(f"  full check:  {card.pipeline_explanation}")
         if card.copy_note:
@@ -208,9 +213,20 @@ def print_review(cards: CardsFile) -> None:
             print(f"  {ext.publisher.lower()}:   {ext.label} (~{mapped})  tool: {card.verdict}  -> {agreement}")
         if card.topic:
             print(f"  topic:       {card.topic}")
+        if card.excerpt:
+            print(f"  excerpt:     {card.excerpt}")
         if card.compare is not None:
             c = card.compare
             print(f"  compare:     said {c.said} / data {c.data} {c.unit} ({c.period or 'no period'}; {c.source or 'no source'})")
+        if card.include:
+            from factclip import editorial
+
+            shown = editorial.pair(card)
+            if shown:
+                print(f"  video fact:  {shown['unit']} / Dijo {shown['said']} / El dato {shown['data']}")
+            else:
+                print(f"  video fact:  {' / '.join(editorial.fact_lines(card.explanation))}")
+            print(f"  source line: {editorial.credit(card) or 'MISSING (final render refused; a draft shows Falta la fuente)'}")
         if card.confidence is not None:
             print(f"  pipeline:    confidence {card.confidence:.2f}, escalated {card.escalated}")
         if card.evidence_dates:
@@ -220,6 +236,7 @@ def print_review(cards: CardsFile) -> None:
             print(f"  {label}: {flag}")
         print()
     print_copy(cards)
+    print_framing(cards)
     print_length(cards)
     notes = advisories(cards)
     if notes:
@@ -235,11 +252,52 @@ def print_copy(cards: CardsFile) -> None:
 
     from factclip import editorial
 
-    hook = editorial.hook_question(cards) if cards.editorial.hook and cards.included() else "(no hook)"
+    included = cards.included()
+    question = editorial.hook_question(cards) if included else ""
     print("on-screen copy (edit `editorial` in cards.json; empty fields use these templates):")
-    print(f"  series:      {editorial.series(cards)}")
-    print(f"  hook:        {editorial.hook_kicker(cards) or '(no kicker)'} / {hook}")
-    print(f"  recap:       {editorial.recap_heading(len(cards.included()))} / {editorial.cta(cards)}")
+    print(f"  flag:        {editorial.flag_text(cards) or '(none)'}")
+    if cards.editorial.hook and included:
+        lines = " / ".join(line["text"] for line in editorial.hook_lines(question) if line["text"])
+        print(f"  hook:        {question}  ->  {lines}")
+    else:
+        print("  hook:        (none)")
+    if included:
+        print(f"  cover:       {' / '.join(line for line in editorial.cover_lines(question) if line)}")
+    print()
+
+
+def print_framing(cards: CardsFile) -> None:
+    """Where the crop lands: the tool cannot see faces, so the reviewer checks this."""
+
+    from factclip.timeline import CANVAS_H, CANVAS_W, EYE_TARGET, FACE_SAFE, placement_for
+
+    framing = cards.framing
+    w, h = cards.video.width, cards.video.height
+    p = placement_for(w, h, framing)
+    x0, y0, x1, y1 = p.visible_source(w, h)
+    fx0, fy0 = p.canvas_to_source(FACE_SAFE.x, FACE_SAFE.y)
+    fx1, fy1 = p.canvas_to_source(FACE_SAFE.right, FACE_SAFE.bottom)
+    print("framing (edit `framing` in cards.json; the tool cannot detect faces):")
+    print(f"  mode {framing.mode}, eye point at x {framing.focus_x:.2f}, y {framing.focus_y:.2f} of the source "
+          f"({framing.focus_x * w:.0f}, {framing.focus_y * h:.0f} px)")
+    print(f"  {w}x{h} scaled x{p.scale:.3f} to {p.w}x{p.h}; on screen: source x {x0:.0f}-{x1:.0f}, y {y0:.0f}-{y1:.0f}"
+          + ("  (over a blurred fill)" if p.blur else ""))
+    ex, ey = p.eye
+    notes = []
+    if p.mode != "contain":
+        if abs(ex - EYE_TARGET[0]) > 2:
+            notes.append(f"x is held by the {'left' if ex < EYE_TARGET[0] else 'right'} edge of the source")
+        if abs(ey - EYE_TARGET[1]) > 2:
+            notes.append("y follows the source: it already fills the frame height" if p.h <= CANVAS_H + 1 and p.y == 0
+                         else f"y is held by the {'top' if ey < EYE_TARGET[1] else 'bottom'} edge of the source")
+    target = "; ".join(notes) or "on target"
+    print(f"  the eye point lands at ({ex:.0f}, {ey:.0f}) on the 1080x1920 frame; the target is {EYE_TARGET} ({target})")
+    print(f"  keep the whole head inside source x {max(0, fx0):.0f}-{min(w, fx1):.0f}, y {max(0, fy0):.0f}-{min(h, fy1):.0f} "
+          f"(frame x {FACE_SAFE.x}-{FACE_SAFE.right}, y {FACE_SAFE.y}-{FACE_SAFE.bottom}); "
+          "`factclip review --preview` writes a still with that box")
+    if p.mode == "fill" and (x1 - x0) < w * 0.6:
+        print("  a second person, a sign or an on-screen caption outside that window is cut: "
+              "use \"mode\": \"fit\" or \"contain\" if it matters")
     print()
 
 
@@ -254,6 +312,38 @@ def print_length(cards: CardsFile) -> None:
     print()
 
 
+def write_preview(cards: CardsFile, cards_path: Path, video: Path) -> Path:
+    """A PNG of the lead finding's neutral still as framed, with the face box and the platform zones."""
+
+    import subprocess
+
+    from factclip.media import require
+    from factclip.render import place_filter
+    from factclip.timeline import FACE_SAFE, build_timeline
+
+    timeline = build_timeline(cards, draft=True)
+    out = cards_path.with_name("framing.png")
+    zones = "".join(
+        f",drawbox=x={x}:y={y}:w={bw}:h={bh}:color=red@0.25:t=fill"
+        for x, y, bw, bh in ((0, 0, 1080, 180), (0, 1500, 1080, 420), (0, 180, 60, 1320), (900, 180, 180, 1320))
+    )
+    face = f",drawbox=x={FACE_SAFE.x}:y={FACE_SAFE.y}:w={FACE_SAFE.w}:h={FACE_SAFE.h}:color=lime@0.9:t=6"
+    eye = f",drawbox=x={round(timeline.placement.eye[0]) - 9}:y={round(timeline.placement.eye[1]) - 9}:w=18:h=18:color=yellow:t=fill"
+    frame = timeline.cover_source_frame
+    chain = (
+        f"[0:v]fps={timeline.fps},trim=start_frame={frame}:end_frame={frame + 1},setpts=PTS-STARTPTS[src];"
+        + place_filter(timeline.placement) + f";[placed]format=rgb24{zones}{face}{eye}[v]"
+    )
+    result = subprocess.run(
+        [require("ffmpeg"), "-y", "-v", "error", "-i", str(video), "-filter_complex", chain, "-map", "[v]",
+         "-frames:v", "1", "-update", "1", str(out)],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"could not write the framing preview: {result.stderr.strip()[-300:]}")
+    return out
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     path = Path(args.cards)
     try:
@@ -262,6 +352,12 @@ def cmd_review(args: argparse.Namespace) -> int:
         print(f"{path} is not valid:\n{exc}", file=sys.stderr)
         return 1
     print_review(cards)
+    if getattr(args, "preview", False):
+        video = Path(args.video) if getattr(args, "video", None) else Path(cards.video.path)
+        if not video.is_file():
+            print(f"video not found for the preview: {video} (pass --video)", file=sys.stderr)
+            return 1
+        print(f"wrote {write_preview(cards, path, video)} (green: keep the head inside; red: platform UI)")
     if not args.approve:
         return 0
     pending = cards.unreviewed()
@@ -596,10 +692,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     def motion_options(p: argparse.ArgumentParser) -> None:
         p.add_argument("--style", choices=["pulso", "indice", "noche"], default="pulso",
-                       help="series look: pulso (blue, default), indice (mint, right stamp), noche (violet)")
+                       help="series look: pulso (lime accent, default), indice (paper accents, lime underline), "
+                            "noche (peach accents, darker middle)")
         p.add_argument("--no-sfx", action="store_true", help="do not mix the synthesized sound cues")
         p.add_argument("--no-cover", action="store_true", help="do not export the cover PNG")
-        p.add_argument("--low-motion", action="store_true", help="no hold, scale, rotation or slide; short dissolves")
+        p.add_argument("--low-motion", action="store_true",
+                       help="reduced motion: fixed sizes, no word pop, rise or impact scale; the evidence appears settled")
         p.add_argument("--workers", type=int, help="browsers capturing in parallel (default: half the cores, up to 6)")
 
     p = sub.add_parser("analyze", help="video -> cards.json (+ transcript.json)")
@@ -614,6 +712,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("cards")
     p.add_argument("--approve", action="store_true", help="mark every included card as reviewed after printing")
     p.add_argument("--yes", action="store_true", help="with --approve: do not ask")
+    p.add_argument("--preview", action="store_true",
+                   help="write framing.png next to cards.json: the lead still as cropped, with the face box and platform zones")
+    p.add_argument("--video", help="with --preview: the clip (default: video.path in cards.json)")
     p.set_defaults(func=cmd_review)
 
     p = sub.add_parser("render", help="video + cards.json -> vertical mp4 (no API calls)")
@@ -669,7 +770,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--video", help="the final render (default: final.mp4 next to cards.json)")
     p.add_argument("-o", "--out", default="exports", help="folder that receives one subfolder per video (default: exports/)")
     p.add_argument("--name", help="subfolder name (default: the queue item id, else the workdir name)")
-    p.add_argument("--cover-at", help="cover frame time in the render (seconds or m:ss; default: first verdict)")
+    p.add_argument("--cover-at", help="grab the cover from the render at this time instead of the designed cover "
+                   "(seconds or m:ss; default: the render's .cover.png)")
     p.add_argument("--force", action="store_true", help="replace an existing export folder")
     p.set_defaults(func=cmd_export)
     return parser

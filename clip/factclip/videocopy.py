@@ -1,18 +1,21 @@
 """The last step of analyze: short on-screen copy for every card, written for video.
 
 The fact-check explanation is written for a side panel (220-400 characters,
-citation markers like "[2]"). A phone screen holds about 140 characters for the
-few seconds a finding is up. One model call per clip (the configured chat
-provider, `CHAT_PROVIDER`) rewrites, for each card:
+citation markers like "[2]"). The "Al dato" video (design/TIKTOK-V2.md) shows one
+decisive fact in two large lines. One model call per clip (the configured chat
+provider, `CHAT_PROVIDER`) rewrites, for each card, within the design's limits
+(`factclip.editorial`):
 
-- `explanation`: at most about 140 characters, the decisive fact, the source named
-  in words, no bracket citations. The original goes to `pipeline_explanation`.
-- `topic`: 2 to 4 words.
-- `compare`: the two figures, only when the card's evidence text has both.
+- `explanation`: one fact, at most 9 words and 42 characters, two lines of at most
+  21; no bracket citations (the source line names the publisher). The original
+  goes to `pipeline_explanation`.
+- `topic`: at most 4 words and 22 characters.
+- `compare`: the two figures, only when the card's evidence text has both and each
+  fits in 5 characters as shown.
 
-and, for the clip, the hook question ("¿No aumentó el desempleo?"). The hook
-kicker (who and when) comes from the context the operator confirmed, never from
-the model.
+and, for the clip, the hook question ("¿Entregaron 800 casas?": at most 7 words,
+36 characters, three lines of 15). The hook kicker (who and when) comes from the
+context the operator confirmed, never from the model.
 
 The model may only rephrase. Every figure it writes is checked against the card's
 evidence (its full explanation, claim, quote and source names/titles); a card
@@ -29,13 +32,24 @@ from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from factclip import editorial
 from factclip.cards import Card, CardsFile, Compare
-from factclip.editorial import parse_number
+from factclip.editorial import (
+    FACT_LINE_CHARS,
+    FACT_MAX_CHARS,
+    FACT_MAX_WORDS,
+    HOOK_LINE_CHARS,
+    HOOK_MAX_CHARS,
+    HOOK_MAX_LINES,
+    HOOK_MAX_WORDS,
+    TOPIC_MAX_CHARS,
+    TOPIC_MAX_WORDS,
+    VALUE_MAX_CHARS,
+    balanced_lines,
+    parse_number,
+)
 
-COPY_LIMIT = 140  # what the model is asked for
-COPY_HARD_LIMIT = 160  # above this the model copy is rejected
-HOOK_LIMIT = 60
-TOPIC_MAX_WORDS = 4
+COPY_LIMIT = FACT_MAX_CHARS
 
 _CITATION = re.compile(r"\s*(?:\[\s*\d+(?:\s*[,;–-]\s*\d+)*\s*\]|【[^】]*】)")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
@@ -58,21 +72,26 @@ _WORD = re.compile(r"[a-záéíóúüñ]+", re.IGNORECASE)
 COPY_SYSTEM = (
     "Escribís el texto en pantalla de un video vertical de chequeo (TikTok, Reels) a partir de chequeos que ya "
     "hizo el sistema. No agregás hechos: usás solo lo que dice cada tarjeta en su explicación y en sus fuentes. "
-    "Escribí en español rioplatense, claro y directo, con voseo si hace falta, sin jerga de redacción. "
-    "Respondé con un solo objeto JSON, sin markdown ni preámbulo: "
+    "Escribí en español rioplatense, claro y directo, con palabras de todos los días, sin jerga forzada ni tono "
+    "de indignación. Respondé con un solo objeto JSON, sin markdown ni preámbulo: "
     '{"hook_question":"...","cards":[{"id":"c1","explanation":"...","topic":"...","compare":null}]}. '
-    "Reglas para cada tarjeta. explanation: como máximo 140 caracteres; decí el dato decisivo que sostiene el "
-    "veredicto y nombrá la fuente con palabras (por ejemplo \"según el INDEC\"); sin corchetes ni números de cita "
-    "como [1]; no uses ninguna cifra, fecha o porcentaje que no esté escrito en la explicación o en las fuentes de "
-    "esa misma tarjeta; no cambies el veredicto, no lo repitas como etiqueta y no agregues matices nuevos. "
-    "topic: de 2 a 4 palabras con el tema, por ejemplo \"Desempleo\" o \"Inflación de 2024\". "
+    "Los límites cuentan todos los caracteres visibles, con espacios y signos. "
+    "Reglas para cada tarjeta. explanation: un solo dato decisivo que sostiene el veredicto, como máximo 9 "
+    "palabras y 42 caracteres, que entre en dos renglones de hasta 21 caracteres cada uno, por ejemplo "
+    "\"Se entregaron 320 casas.\"; conservá el período y el alcance del dato (\"en junio\", \"en la "
+    "industria\"); no hace falta nombrar la fuente, la pantalla la muestra aparte; sin corchetes ni números de "
+    "cita como [1]; no uses ninguna cifra, fecha o porcentaje que no esté escrito en la explicación o en las "
+    "fuentes de esa misma tarjeta; no cambies el veredicto, no lo repitas como etiqueta y no agregues matices "
+    "nuevos. Si un matiz imprescindible no entra, escribilo igual: una persona lo revisa. "
+    "topic: el tema en hasta 4 palabras y 22 caracteres, por ejemplo \"Casas entregadas\" o \"Inflación de 2024\". "
     "compare: solo si la explicación o las fuentes de la tarjeta traen las dos cifras, la que dijo el orador y la "
-    "del dato, en la misma unidad, lugar y período: "
+    "del dato, en la misma unidad, lugar, población y período, y cada cifra escrita al estilo argentino (coma "
+    "decimal) ocupa como máximo 5 caracteres: "
     '{"said":2,"data":4.8,"unit":"%","period":"2024","source":"nombre exacto de una de sus fuentes"}; '
-    "si falta algo, null. Si das compare, las barras ya muestran las dos cifras: dejá la explanation en "
-    "hasta 90 caracteres. "
-    "hook_question: la afirmación de la tarjeta marcada como principal, como una pregunta corta de hasta 45 "
-    "caracteres con signos de apertura y cierre, por ejemplo \"¿No aumentó el desempleo?\". Es una pregunta "
+    "period en hasta 12 caracteres; si falta algo o las cifras no son comparables, null. "
+    "hook_question: la afirmación de la tarjeta marcada como principal, como una pregunta corta de hasta 7 "
+    "palabras y 36 caracteres que entre en 3 renglones de hasta 15 caracteres, con signos de apertura y cierre, "
+    "por ejemplo \"¿Entregaron 800 casas?\". Si el orador dijo una cifra, usala tal cual. Es una pregunta "
     "editorial, no una cita: sin comillas y sin cifras que el orador no haya dicho."
 )
 
@@ -205,28 +224,53 @@ def unbacked(text: str, evidence: str) -> list[str]:
     return loose
 
 
+def fits_fact(text: str) -> bool:
+    return (
+        0 < len(text) <= FACT_MAX_CHARS
+        and len(text.split()) <= FACT_MAX_WORDS
+        and balanced_lines(text, 2, FACT_LINE_CHARS) is not None
+    )
+
+
 def fit_sentences(text: str, limit: int = COPY_LIMIT) -> tuple[str, bool]:
-    """The longest run of whole sentences within `limit`; (text, cut mid-sentence)."""
+    """The longest run of whole sentences that fits the fact's limits; (text, cut mid-sentence).
+
+    With the default limit the result also fits two lines of FACT_LINE_CHARS and
+    FACT_MAX_WORDS words. A first sentence that does not fit is cut at a clause
+    mark or a word, with an ellipsis."""
+
+    def fits(candidate: str) -> bool:
+        if limit != COPY_LIMIT:
+            return len(candidate) <= limit
+        return fits_fact(candidate)
 
     clean = strip_citations(text)
-    if len(clean) <= limit:
+    if fits(clean):
         return clean, False
     sentences = [s for s in _SENTENCE_END.split(clean) if s]
     out = ""
     for sentence in sentences:
         candidate = f"{out} {sentence}".strip()
-        if len(candidate) > limit:
+        if not fits(candidate):
             break
         out = candidate
     if out:
         return out, False
     first = sentences[0] if sentences else clean
-    cut = first[: limit - 1]
-    for mark in ("; ", ", ", " — ", " - "):
-        index = cut.rfind(mark)
-        if index >= limit // 2:
-            return cut[:index].rstrip(",;:—- ") + "…", True
-    return cut.rsplit(" ", 1)[0].rstrip(",;:.") + "…", True
+    words = first.split()
+    best = ""
+    for end in range(1, len(words) + 1):
+        candidate = " ".join(words[:end]).rstrip(",;:.—-") + "…"
+        if not fits(candidate):
+            break
+        best = candidate
+    # Prefer ending at the last clause mark when it keeps at least half the text.
+    for mark in (";", ","):
+        head = best[:-1]
+        index = head.rfind(mark)
+        if index >= len(head) // 2:
+            return head[:index].rstrip() + "…", True
+    return best or (first[: limit - 1] + "…"), True
 
 
 def check_explanation(text: str, card: Card) -> str | None:
@@ -234,8 +278,12 @@ def check_explanation(text: str, card: Card) -> str | None:
 
     if not text:
         return "empty explanation"
-    if len(text) > COPY_HARD_LIMIT:
-        return f"explanation is {len(text)} characters"
+    if len(text) > FACT_MAX_CHARS:
+        return f"explanation is {len(text)} characters (limit {FACT_MAX_CHARS})"
+    if len(text.split()) > FACT_MAX_WORDS:
+        return f"explanation is {len(text.split())} words (limit {FACT_MAX_WORDS})"
+    if balanced_lines(text, 2, FACT_LINE_CHARS) is None:
+        return f"explanation does not fit two lines of {FACT_LINE_CHARS} characters"
     loose = unbacked(text, evidence_text(card))
     if loose:
         return f"figures not in the card's evidence: {', '.join(loose)}"
@@ -244,8 +292,8 @@ def check_explanation(text: str, card: Card) -> str | None:
 
 def check_topic(text: str, card: Card) -> str | None:
     words = text.split()
-    if not 1 <= len(words) <= TOPIC_MAX_WORDS or len(text) > 36:
-        return f"topic {text!r} is not 2-4 short words"
+    if not 1 <= len(words) <= TOPIC_MAX_WORDS or len(text) > TOPIC_MAX_CHARS:
+        return f"topic {text!r} is over {TOPIC_MAX_WORDS} words or {TOPIC_MAX_CHARS} characters"
     loose = unbacked(text, evidence_text(card))
     if loose:
         return f"topic has figures not in the evidence: {', '.join(loose)}"
@@ -285,6 +333,12 @@ def parse_compare(raw: object, card: Card) -> tuple[Compare | None, str | None]:
     problem = compare.problem()
     if problem:
         return None, f"compare {problem}"
+    for value in (said, data):
+        shown = editorial.value_text(value, compare.unit)
+        if len(shown) > VALUE_MAX_CHARS:
+            return None, f"compare figure {shown!r} is over {VALUE_MAX_CHARS} characters on screen"
+    if len(compare.period) > editorial.PERIOD_MAX_CHARS:
+        return None, f"compare.period is over {editorial.PERIOD_MAX_CHARS} characters"
     loose = unbacked(compare.period, evidence_text(card))
     if loose:
         return None, f"compare.period has figures not in the evidence: {', '.join(loose)}"
@@ -294,8 +348,16 @@ def parse_compare(raw: object, card: Card) -> tuple[Compare | None, str | None]:
 def check_hook(text: str, lead: Card) -> str | None:
     if not text:
         return "empty hook"
-    if len(text) > HOOK_LIMIT:
-        return f"hook is {len(text)} characters"
+    if len(text) > HOOK_MAX_CHARS:
+        return f"hook is {len(text)} characters (limit {HOOK_MAX_CHARS})"
+    if len(text.split()) > HOOK_MAX_WORDS:
+        return f"hook is {len(text.split())} words (limit {HOOK_MAX_WORDS})"
+    before, figure, after = editorial.split_hook(text)
+    if figure:
+        if max(len(before), len(after)) > HOOK_LINE_CHARS:
+            return f"a hook line is over {HOOK_LINE_CHARS} characters"
+    elif balanced_lines(text, HOOK_MAX_LINES, HOOK_LINE_CHARS) is None:
+        return f"hook does not fit {HOOK_MAX_LINES} lines of {HOOK_LINE_CHARS} characters"
     loose = unbacked(text, lead.quote)
     if loose:
         return f"hook has figures the speaker did not say: {', '.join(loose)}"
