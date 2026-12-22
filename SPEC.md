@@ -96,6 +96,18 @@ Clarity comes from SemEval-2026 Task 6 (CLARITY). Official names are Clear Reply
 6. Show a card when confidence is at least `FACTCHECK_MIN_CONFIDENCE` (0.40). The quote is the spoken words, or a span that passes the verbatim guard. `standalone_claim` is the rewritten sentence, shown apart from the quote. `latency_ms` is how long the fact-check lane took (rewrite, search, escalation), not ASR. The side panel badges it. Fact-check is the default lane. Rhetoric and contradictions are secondary tabs.
 7. Store the normalized claim, the verbatim quote, and an embedding on the speaker ledger. Each claim of a turn is its own row (`session:utterance`, then `session:utterance#2`, `#3`).
 
+### Statement context (optional)
+
+A session may carry who is speaking and when: speaker, role, date of the statement, event, country, when the speaker's term began, and a free note (`StatementContext`, `statement_context.py`). The offline clip tool sets it with `--speaker`, `--speaker-role`, `--date`, `--event`, `--country`, `--term-start` and `--context`; `Pipeline(context=...)` is where the live socket can set the same object later, with no wire change. It is always optional: without it every prompt and request body is what it was before (a test compares them with bodies captured from the earlier code).
+
+With a context:
+
+- Claim extraction resolves "nuestra gestión", "este gobierno", "hoy", "el año pasado" and similar into an explicit subject and date ("Durante la presidencia de <nombre>, iniciada en <inicio>, ..."), only from what the context says. It does not invent a start date: without `--term-start` the claim names the person and role and no start date. The `quote` stays verbatim from the turn.
+- The evidence judge and the escalation step get the statement date and one rule: evidence about another period or another government neither supports nor refutes the claim; data published after the statement date may be cited only as later context, dated, never as what was known when it was said; if the only evidence is from another period the verdict is `uncertain`. Search snippets whose date is after the statement date carry `POSTERIOR A LA DECLARACIÓN` in the judge's input.
+- The claim cache key carries the statement date, so a verdict is never reused for the same sentence said on another day.
+
+This is prompt guidance plus a date tag, not a proof: a model can still read a snippet's period wrongly. The clip tool therefore records each card's evidence dates and flags cards whose period it could not confirm (`clip/README.md`).
+
 ### Source priority
 
 Argentine claims are mostly about numbers that an agency publishes (inflation, poverty, reserves, laws). A news article quoting INDEC is weaker evidence than INDEC, and a blog is weaker still. The fact lane therefore ranks what search returns and tells the judge which snippets are official:

@@ -51,7 +51,7 @@ python -m factclip render clip.mp4 clip-factclip/cards.json    # -> final.mp4 (r
 python -m factclip render clip.mp4 clip-factclip/cards.json --draft   # watermarked preview
 ```
 
-Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Analyze and run also take `--speaker "Nombre"`, `--speaker-role`, `--date` (YYYY-MM-DD or free text) and `--event`, which name the main speaker on the cards and build the hook kicker (with `--item` they default to the queue item's speaker and date), and `--max-cards N` (findings included by default; about three per 45 s otherwise). Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`.
+Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Analyze and run also take the speaker context, `--speaker "Nombre"`, `--speaker-role`, `--date` (YYYY-MM-DD; a free-text date is shown but cannot be checked), `--event`, `--country`, `--term-start` and `--context` (see "Speaker context" below), which name the main speaker on the cards, build the hook kicker and tell the checks whose term and which date are meant (with `--item` they default to the queue item's speaker, date and context sentence); `--max-cards N` (findings included by default; about three per 45 s otherwise) and `--min-confidence X` (cards below it are not included by default; 0.75 unless set). Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`.
 
 ### Try it with no key
 
@@ -75,11 +75,41 @@ The sample is an invented exchange spoken by `say`, in a horizontal (1280x720) a
 4. The turns go through the backend's replay path (`Pipeline.iter_fixture`): rolling buffer, triage, claim extraction with the verbatim quote guard, claim cache, fact-check, escalation, and contradiction retrieval. Every live card rule therefore applies here too. A fast `supported` verdict is not shown without escalation. Quotes must be verbatim. Irony, jokes, hypotheticals, and quotations pass through the noise gate and produce no card. Confidence floors apply. Only fact-check cards go into `cards.json`. Rhetoric and contradiction cards are not rendered.
 5. Each card's time range is narrowed from the whole turn to the words of its quote.
 6. Every verdict is escalated. The live socket escalates only numerical, `supported`, `uncertain` or low-confidence verdicts, to save latency; offline there is no latency budget, so analyze sets `FACTCHECK_ESCALATE_ALL` on its own copy of the settings and every card carries the reasoning model's explanation. A card whose escalation failed keeps the fast lane's placeholder text and is set to `include: false`.
-7. Speaker context (`--speaker`, `--speaker-role`, `--date`, `--event`): the speaker with the most cards (then the most speech) gets the display name, and `editorial.hook_kicker` becomes "Nombre, cargo · evento · 1/3/2025" from those confirmed values only.
-8. Ranking (`factclip/selection.py`). A short video makes one point; generic statements dilute it. Cards are ordered: matched to a published check first, then non-supported verdicts, then specific claims (a figure, a date or period, a measured quantity); generic or doctrinal statements ("abrir la economía permite bienes de mejor calidad a menor precio") last. Generic cards are dropped when a specific one exists, and only the top `--max-cards` (default about three per 45 s, at least one) stay included. Dropped cards stay in `cards.json` with `include: false` and the reason in `selection`; set `include: true` to bring one back.
+7. Speaker context (`--speaker`, `--speaker-role`, `--date`, `--event`, `--country`, `--term-start`, `--context`): the speaker with the most cards (then the most speech) gets the display name, and `editorial.hook_kicker` becomes "Nombre, cargo · evento · 1/3/2025" from those confirmed values only. The same context also goes to the checks in step 4 (see "Speaker context").
+8. Ranking (`factclip/selection.py`). A short video makes one point; generic statements dilute it. A card below the minimum confidence (`--min-confidence`, default 0.75) is dropped first, with "confidence 0.62 is below the 0.75 minimum for video inclusion" in `selection`: a low-confidence verdict is a poor thing to publish as a finding. It does not use up one of the slots. The rest are ordered: matched to a published check first, then non-supported verdicts, then specific claims (a figure, a date or period, a measured quantity); generic or doctrinal statements ("abrir la economía permite bienes de mejor calidad a menor precio") last. Generic cards are dropped when a specific one exists, and only the top `--max-cards` (default about three per 45 s, at least one) stay included. Dropped cards stay in `cards.json` with `include: false` and the reason in `selection`; set `include: true` to bring one back.
 9. Video copy (`factclip/videocopy.py`). The fact-check explanation is written for a side panel (220-400 characters with `[2]` markers). One model call per clip, through `CHAT_PROVIDER` with `ESCALATION_MODEL` (else `REWRITE_MODEL`), writes for every card an on-screen `explanation` of at most about 140 characters that states the decisive fact and names the source in words, a 2-4 word `topic`, and `compare` when the evidence text has both figures; and the clip's `hook_question` ("¿No aumentó el desempleo?"). The original goes to `pipeline_explanation`. The model may only rephrase: every figure it writes (digits or Spanish number words, compared by value) must appear in that card's evidence (full explanation, claim, quote, source names and titles), `compare.said` must be in the quote and `compare.data` in the explanation or source titles, and the hook may only use figures the speaker said. Copy that fails a check, a failed call, or no configured chat provider falls back to the original explanation cut at a sentence boundary, without citation markers; `copy_note` says which. With `--providers mock` no chat call is made. Nothing is marked reviewed.
+10. Period checks (`factclip/period.py`). analyze keeps the dates of the search results each verdict was judged on (`evidence_dates`) and fills `period_flags` with the reasons a card's period could not be confirmed against the statement date: no recorded or no dated evidence, sources dated after the statement, every dated source older than `--term-start`, a claim or explanation that names a month or quarter that had not ended on the statement date (or a later year), and a claim that still says "esa gestión", "este gobierno", "hoy" or "el año pasado". Flags never change a verdict or `include`. `factclip review` prints them as `PERIOD NOT CONFIRMED` under each included card and again under "check before publishing".
 
 Providers: `--providers auto` (the default) uses the live lanes when `TRIAGE_PROVIDER` is not `mock`. They are configured from the environment and the repo `.env`, the same way as the backend (see `.env.example`; the two-key Perplexity + ElevenLabs setup works). With mock providers, cards come only from `gold` blocks in the transcript.
+
+### Speaker context
+
+Asking "¿aumentó la cantidad de personas que buscan trabajo?" without saying whose term or which year finds whatever matches: on a real clip the claim "Durante la gestión del hablante en Argentina..." retrieved a 2015-2019 report about another government and the card came out `supported` on evidence about the wrong period. The context fixes that at the source:
+
+```bash
+python -m factclip analyze clip.mp4 --speaker "Javier Milei" --speaker-role presidente \
+  --date 2026-03-01 --event "Apertura de sesiones 2026" --country Argentina --term-start "diciembre de 2023"
+```
+
+| Option | What it is | Default |
+| --- | --- | --- |
+| `--speaker`, `--speaker-role` | Who speaks, as the kicker will show them. | With `--item`: the item's speaker. |
+| `--date` | When it was said. Use `YYYY-MM-DD` (also read: `1/3/2026`, `1 de marzo de 2026`). Relative dates are resolved against it and the period checks need it. | With `--item`: the item's `said_on`. |
+| `--event` | Where it was said. | With `--item`: the item's context sentence when it is 40 characters or less. |
+| `--country` | Where the speaker holds office. | none |
+| `--term-start` | When the speaker's term or government began, as you want it written ("diciembre de 2023"). Included as given; never guessed. | none |
+| `--context` | A free-text note, sent to the prompts as written. | With `--item`: the item's context sentence when it is longer than 40 characters. |
+| `--min-confidence` | Minimum card confidence (0 to 1) to be included by default. | 0.75 |
+
+An option you pass wins over the item's value (an empty string clears it). The context is printed when analyze starts and saved in `cards.json` (`context`).
+
+What it changes, only when something was given:
+
+- Claim extraction resolves "nuestra gestión", "este gobierno", "hoy", "el año pasado" into an explicit subject and date ("Durante la presidencia de Javier Milei, iniciada en diciembre de 2023, ..."). It does not make up a start date: without `--term-start` the claim names the person and role only. The card's `quote` is still the verbatim words.
+- The evidence judge and the escalation step receive the statement date and are told that evidence about another period or government supports nothing, that data published after the statement may only be cited as later context with its date, and that a claim whose only evidence is from another period is `uncertain`. Search results dated after the statement are tagged `POSTERIOR A LA DECLARACIÓN` in what the judge reads.
+- The on-screen copy step keeps dates in the text and presents later data as later.
+
+Without any of these options analyze behaves as before, and prints a warning that the claims were searched without a period. The live extension is unaffected: it sends no context (`Pipeline(context=...)` is the hook for later; see `ARCHITECTURE.md`).
 
 ### Transcript input (`--transcript`)
 
@@ -155,7 +185,8 @@ This is the checkpoint. The video publicly labels a real person's statement, so 
 | `topic` | Optional. The short subject (about 3 words, "Inflación interanual") shown in the strip under the speaker after the stamp and in the recap row. Empty uses the shortened claim; review flags it. |
 | `compare` | Optional. Reviewed figures for the comparison bars, see below. |
 | `speakers` | Display names. An empty name hides the speaker line. A diarization id is never shown. `--speaker` fills the main speaker's. |
-| `context` | `speaker`, `speaker_role`, `date`, `event` as given to analyze. Informational; the kicker is already written into `editorial.hook_kicker`. |
+| `context` | `speaker`, `speaker_role`, `date`, `event`, `country`, `term_start`, `note` as given to analyze. Informational; the kicker is already written into `editorial.hook_kicker`. |
+| `evidence_dates`, `period_flags` | One date (or `undated`) per search result the verdict was judged on, and why the card's period could not be confirmed against `context.date`. For you; render ignores both. Review prints the flags of every card. |
 | `confidence`, `escalated`, `utterance_id`, `note` | Information from analyze, plus a free note. Render ignores them. |
 | `transcript` | Drives the word-by-word captions, with each word's own `start_ms`. Fix a misheard word here (`text` and the word's `text`). |
 | `editorial` | Optional clip-level copy and edit choices, see below. |
@@ -419,7 +450,7 @@ What the owner would need: a TikTok developer account and app, a privacy policy 
 ## Tests
 
 ```bash
-cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, timeline, analyze (mock), selection, video copy, run, discover, queue, export
+cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, timeline, analyze (mock), selection, context and period checks, video copy, run, discover, queue, export
 cd backend && .venv/bin/python -m pytest              # includes test_elevenlabs_batch.py
 ```
 
@@ -430,6 +461,8 @@ No test calls a vendor or Chequeado. The batch Scribe client is tested over `htt
 - The batch Scribe request follows the API reference as read on 2026-12-21. It has not been run against the live API. The reference gives no list of model ids (its examples use `scribe_v2`) and no maximum duration.
 - Turn segmentation and quote timing come from word timestamps. If diarization merges two people, fix `speaker_id` or the times by hand.
 - Findings are shown one at a time. Back-to-back claims push later panels later; the captions still follow the speech, so a later panel can appear after its words were said. The overrun cap shortens reading times rather than dropping a finding.
+- Period guidance is a prompt and a date tag, not a proof. A judge can still read a source's period wrongly, so a card with confident `supported` and no flags is not verified; the flags only catch what dates and wording show. Evidence dates are the search results' own `date` fields: a source without one, a publication date that differs from the period it describes, and a verdict served from the claim cache (no new evidence recorded) all show up as "not confirmed" or go unnoticed.
+- `--term-start` is free text, and only a date, "mes de año" or a bare year is compared with source dates. Anything else is still given to the prompts but not checked.
 - The ranking is a keyword heuristic (figures, dates, measured quantities, doctrinal verbs). It can misjudge a card; that is why dropped cards stay in the file with the reason.
 - The video-copy check catches invented figures, not invented words: a rephrasing that changes a qualifier passes it. Read the on-screen text against `pipeline_explanation`.
 - The hold needs a pause of about 4 frames plus 70 ms after the lead quote; otherwise there is none. Render cannot see cuts, music or reaction shots: set `editorial.freeze: false` when the boundary lands on one.

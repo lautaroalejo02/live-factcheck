@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from live_factcheck.protocol import SourceLink
+from live_factcheck.statement_context import StatementContext
 from live_factcheck.taxonomy import RETRIEVAL_MIN_COSINE, ClarityLabel, FallacyLabel, NoiseReason, VerdictLabel
 
 
@@ -68,6 +69,8 @@ class RewriteRequest(BaseModel):
     window_text: str
     # Upper bound on claims `ClaimRewriter.extract` may return for this turn.
     max_claims: int = Field(default=1, ge=1)
+    # Who is speaking and when, when the operator gave it. None leaves the prompt as it is.
+    context: StatementContext | None = None
 
 
 class ClaimItem(BaseModel):
@@ -86,6 +89,8 @@ class FactCheckRequest(BaseModel):
     utterance_id: str
     claim: str
     numerical_or_temporal: bool
+    # The statement's date and speaker. The evidence judge weighs sources against it.
+    context: StatementContext | None = None
 
 
 class FactCheckResult(BaseModel):
@@ -104,6 +109,7 @@ class EscalationRequest(BaseModel):
     claim: str
     fast: FactCheckResult
     numerical_or_temporal: bool
+    context: StatementContext | None = None
 
 
 class ContradictionRequest(BaseModel):

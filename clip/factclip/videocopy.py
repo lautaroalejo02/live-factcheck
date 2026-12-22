@@ -77,6 +77,14 @@ COPY_SYSTEM = (
 )
 
 
+# Added to the system prompt only when the clip has a statement date.
+COPY_DATE_RULE = (
+    " Las tarjetas se refieren a una declaración hecha en la fecha de \"contexto.fecha\". Si la explicación fecha "
+    "un dato (mes y año, trimestre), dejá esa fecha en el texto. Un dato posterior a la fecha de la declaración "
+    "se presenta como dato posterior, con su fecha, nunca como lo que se sabía cuando se dijo."
+)
+
+
 class ChatClient(Protocol):
     name: str
 
@@ -308,6 +316,10 @@ def tidy_hook(text: str) -> str:
 # ---------------------------------------------------------------- the step
 
 
+def copy_system(cards: CardsFile) -> str:
+    return COPY_SYSTEM + (COPY_DATE_RULE if cards.context.date.strip() else "")
+
+
 def copy_request(cards: CardsFile, lead_id: str) -> str:
     items = []
     for card in cards.cards:
@@ -323,7 +335,15 @@ def copy_request(cards: CardsFile, lead_id: str) -> str:
             }
         )
     context = cards.context
-    who = {"orador": context.speaker, "cargo": context.speaker_role, "fecha": context.date, "evento": context.event}
+    who = {
+        "orador": context.speaker,
+        "cargo": context.speaker_role,
+        "fecha": context.date,
+        "evento": context.event,
+        "pais": context.country,
+        "inicio_del_mandato": context.term_start,
+        "nota": context.note,
+    }
     return json.dumps({"contexto": {k: v for k, v in who.items() if v}, "tarjetas": items}, ensure_ascii=False, indent=1)
 
 
@@ -365,7 +385,7 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
     reason = "no chat provider configured (CHAT_PROVIDER key and ESCALATION_MODEL)"
     if chat is not None:
         try:
-            reply = await chat.complete(COPY_SYSTEM, copy_request(cards, lead.id if lead else ""))
+            reply = await chat.complete(copy_system(cards), copy_request(cards, lead.id if lead else ""))
         except Exception as exc:  # a vendor failure must not lose the analysis
             reason = f"chat call failed ({type(exc).__name__}: {str(exc)[:120]})"
         else:

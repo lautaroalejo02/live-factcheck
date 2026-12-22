@@ -50,6 +50,7 @@ from live_factcheck.providers.mock import (
     MockRewriter,
     MockTriageProvider,
 )
+from live_factcheck.statement_context import StatementContext, usable
 from live_factcheck.taxonomy import RETRIEVAL_TOP_K
 
 logger = logging.getLogger(__name__)
@@ -162,9 +163,13 @@ def services_for_fixture(fixture: Fixture) -> LaneServices:
 
 
 class Pipeline:
-    def __init__(self, settings: Settings, ledger: Ledger) -> None:
+    def __init__(self, settings: Settings, ledger: Ledger, context: StatementContext | None = None) -> None:
         self.settings = settings
         self.ledger = ledger
+        # Optional speaker context (who, when, where). The offline clip tool passes it; the
+        # live socket can set the same object later without a protocol change. None keeps
+        # every request exactly as it was without the feature.
+        self.context: StatementContext | None = usable(context)
         self.buffer = RollingSpeakerBuffer(window_ms=settings.rolling_window_ms)
         self.emitted_pairs: set[tuple[str, str]] = set()
         self.degraded: set[str] = set()
@@ -450,6 +455,7 @@ class Pipeline:
                     text=utterance.text,
                     window_text=job.window_text,
                     max_claims=cap,
+                    context=self.context,
                 )
             )
         except _LANE_ERRORS as exc:
@@ -563,7 +569,10 @@ class Pipeline:
         at any moment finds either the future or the cached row.
         """
 
-        cached = self.ledger.get_cached(normalized)
+        # With a statement date the verdict depends on it, so the cache key carries it. Without
+        # a context the key is the normalized claim, as before.
+        key = normalized if self.context is None or not self.context.date else f"{normalized} @{self.context.date}"
+        cached = self.ledger.get_cached(key)
         if cached is not None and self.settings.factcheck_escalate_all and not cached.escalated:
             cached = None  # an unreviewed fast verdict is not good enough in escalate-all mode
         if cached is not None:
@@ -574,20 +583,20 @@ class Pipeline:
                 sources=cached.sources,
                 escalated=cached.escalated,
             )
-        pending = self._inflight.get(normalized)
+        pending = self._inflight.get(key)
         if pending is not None:
             # shield: cancelling this waiter must not cancel the owner's future.
             return await asyncio.shield(pending)
 
         future: asyncio.Future[FactCheckResult | None] = asyncio.get_running_loop().create_future()
-        self._inflight[normalized] = future
+        self._inflight[key] = future
         result: FactCheckResult | None = None
         try:
             result = await self._check(session_id, utterance, standalone, decision, services, out)
             if result is not None:
                 self.ledger.put_cache(
                     CachedVerdict(
-                        normalized_claim=normalized,
+                        normalized_claim=key,
                         verdict=result.verdict,
                         confidence=result.confidence,
                         explanation=result.explanation,
@@ -597,7 +606,7 @@ class Pipeline:
                 )
         finally:
             # Also on cancel or error: waiters get what there is (None if the check died).
-            del self._inflight[normalized]
+            del self._inflight[key]
             future.set_result(result)
         return result
 
@@ -616,6 +625,7 @@ class Pipeline:
                     utterance_id=utterance.utterance_id,
                     claim=standalone,
                     numerical_or_temporal=decision.numerical_or_temporal,
+                    context=self.context,
                 )
             )
         except _LANE_ERRORS as exc:
@@ -634,6 +644,7 @@ class Pipeline:
                     claim=standalone,
                     fast=fast,
                     numerical_or_temporal=decision.numerical_or_temporal,
+                    context=self.context,
                 )
             )
         except _LANE_ERRORS as exc:

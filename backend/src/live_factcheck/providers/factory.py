@@ -44,6 +44,7 @@ from live_factcheck.providers.perplexity_search import (
     render_snippets,
 )
 from live_factcheck.providers.source_priority import SourcePolicy
+from live_factcheck.statement_context import usable
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,8 @@ class PerplexityFactChecker(FactChecker):
         ranked = self.policy.rank_results(results, limit=getattr(self.search, "max_results", None))
         payload = {**first, "results": ranked}
         sources = parse_search_results(payload)
-        snippets = render_snippets(payload, self.policy)
+        context = usable(request.context)
+        snippets = render_snippets(payload, self.policy, context.date_on() if context is not None else None)
         judged = await self.judge.judge(request, snippets)
         return judged.model_copy(update={"sources": sources, "evidence": snippets})
 

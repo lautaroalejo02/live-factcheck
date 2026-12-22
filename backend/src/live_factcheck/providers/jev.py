@@ -43,6 +43,8 @@ from live_factcheck.providers.base import (
 )
 from live_factcheck.providers.decision import build_triage_questions, parse_triage_answers, triage_state
 from live_factcheck.providers.http import EVIDENCE_TIMEOUT_S, TRIAGE_TIMEOUT_S, bearer, post_json
+from live_factcheck.providers.prompts import PERIOD_JUDGE_NOTE, context_block
+from live_factcheck.statement_context import StatementContext, usable
 from live_factcheck.taxonomy import VERDICT_LABELS
 
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
@@ -100,26 +102,35 @@ class JevTriageProvider(TriageProvider):
         return self.parse_response(payload)
 
 
-def build_evidence_questions() -> dict[str, object]:
+def build_evidence_questions(context: StatementContext | None = None) -> dict[str, object]:
+    """The `verdict` Choice. With a statement context it also carries the period rules."""
+
+    instructions = (
+        "Given only the retrieved snippets, what is the relationship of the claim "
+        "to that evidence? Do not use outside knowledge."
+    )
+    uncertain = "The snippets are missing, off-topic, or not sufficient."
+    if usable(context) is not None:
+        instructions += PERIOD_JUDGE_NOTE
+        uncertain = "The snippets are missing, off-topic, not sufficient, or cover another period or government."
     return {
         "verdict": {
             "type": "choice",
-            "instructions": (
-                "Given only the retrieved snippets, what is the relationship of the claim "
-                "to that evidence? Do not use outside knowledge."
-            ),
+            "instructions": instructions,
             "criteria": {
                 "supported": "The snippets entail the claim.",
                 "refuted": "The snippets contradict the claim.",
                 "misleading": "The snippets show the claim omits or distorts a material fact.",
-                "uncertain": "The snippets are missing, off-topic, or not sufficient.",
+                "uncertain": uncertain,
             },
         }
     }
 
 
 def evidence_state(request: FactCheckRequest, snippets: str) -> str:
-    return f"Claim:\n{request.claim}\n\nSnippets:\n{snippets or '(no snippets returned)'}"
+    state = f"Claim:\n{request.claim}\n\nSnippets:\n{snippets or '(no snippets returned)'}"
+    context = usable(request.context)
+    return state if context is None else f"{context_block(context)}\n\n{state}"
 
 
 def parse_evidence_answers(payload: dict[str, object], *, explanation: str) -> FactCheckResult:
@@ -179,7 +190,7 @@ class JevEvidenceJudge(EvidenceJudge):
         return {
             "model": self.model,
             "state": evidence_state(request, snippets),
-            "questions": build_evidence_questions(),
+            "questions": build_evidence_questions(request.context),
         }
 
     def parse_response(self, payload: dict[str, object]) -> FactCheckResult:
