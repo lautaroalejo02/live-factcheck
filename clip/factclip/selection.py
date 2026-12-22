@@ -201,6 +201,7 @@ def context_from_item(
     item,
     *,
     speaker: str | None,
+    speaker_short: str | None = None,
     role: str | None,
     date: str | None,
     event: str | None,
@@ -225,6 +226,7 @@ def context_from_item(
             item_note = item.context
     return ClipContext(
         speaker=pick(speaker, item.speaker if item is not None else ""),
+        speaker_short=pick(speaker_short, ""),
         speaker_role=pick(role, ""),
         date=pick(date, item.said_on if item is not None else ""),
         event=pick(event, item_event),

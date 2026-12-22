@@ -18,6 +18,8 @@ from factclip.timeline import (
     STYLES,
     VERDICT_TO_FACT,
     VERDICT_TO_FACT_SINGLE,
+    FINAL_FRAMES,
+    OPEN_FRAMES,
     build_timeline,
     group_words,
     placement_for,
@@ -129,32 +131,32 @@ def test_safe_areas_match_the_spec():
 
 # ---- schedule: the prototype's frame scores ----
 
-def test_single_claim_matches_the_frame_score():
+def test_single_claim_runs_the_finding_after_the_speech_then_the_final_card():
     tl = build_timeline(single_claim())
-    (beat,) = tl.beats
-    assert (beat.v, beat.d, beat.end) == (606, 654, 750)  # V, D, hold through 749
+    beat, final = tl.beats
+    assert (beat.v, beat.d, beat.end) == (606, 654, 744) and beat.tail and not beat.final
     assert beat.d - beat.v == VERDICT_TO_FACT_SINGLE
-    assert tl.timemap.inserted == 0 and tl.total_frames == 750  # a clean gap: no still
-    assert tl.hook["end"] == 51 and not tl.hook["compact"]
-    assert [line["text"] for line in tl.hook["lines"]] == ["¿De verdad", "800", "casas?"]
+    assert final.final and (final.v, final.end) == (744, 744 + FINAL_FRAMES) and tl.end_card == (744, 834)
+    # The source runs out at 750: the rest of the final card holds the last frame, in silence.
+    (hold,) = tl.timemap.inserts
+    assert (hold.at, hold.still, hold.frames) == (750, 749, 84) and tl.total_frames == 834
+    assert tl.opening["large"] and tl.opening["end"] == OPEN_FRAMES and tl.opening["style"] == "claim"
     quote = [p for p in tl.captions if p.start >= 525]
     assert [[w.text for w in p.words] for p in quote] == [["En", "junio"], ["entregamos"], ["800", "casas."]]
     assert [p.start for p in quote] == [525, 546, 569]
     assert quote[-1].end == 606  # the last caption stays through V - 1
     assert [w.hl for w in quote[0].words] == [525, 535] and [w.hl for w in quote[-1].words] == [569, 586]
-    assert tl.end_card == (654, 750)
     assert tl.cards[0]["pair"] == {"unit": "CASAS", "said": "800", "data": "320"}
     assert tl.cards[0]["credit"] == "Fuente: Registro de Obras · junio 2026"
 
 
-def test_three_claims_match_the_frame_score():
+def test_three_claims_keep_their_gaps_and_the_last_opens_the_tail():
     tl = build_timeline(three_claims())
-    assert [(b.v, b.d) for b in tl.beats] == [(132, 174), (363, 405), (594, 636)]
-    assert all(b.d - b.v == VERDICT_TO_FACT for b in tl.beats)
-    assert tl.timemap.inserted == 0 and tl.total_frames == 750
+    assert [(b.v, b.d) for b in tl.beats[:3]] == [(132, 174), (363, 405), (594, 636)]
+    assert all(b.d - b.v == VERDICT_TO_FACT for b in tl.beats[:3])
     # Evidence stays until the 70 ms handle before the next excerpt (the prototype cuts at 276 and 507).
-    assert [b.end for b in tl.beats] == [273, 504, 750]
-    assert tl.hook["end"] == 45 and not tl.hook["compact"]
+    assert [b.end for b in tl.beats[:3]] == [273, 504, 726]
+    assert tl.beats[2].tail and tl.beats[3].final and tl.end_card == (726, 816)
     assert [c.frame for c in tl.cues] == [5, 136, 136, 179, 367, 367, 410, 598, 598, 641]
     assert tl.cards[0]["pair"] is None and tl.cards[0]["fact"] == ["Se entregaron", "320 casas."]
     assert tl.cards[1]["word"] == ["VERDADERO"] and tl.cards[2]["word"] == ["ENGAÑOSO"]
@@ -172,73 +174,83 @@ def test_no_caption_or_hook_inside_a_beat_and_random_access_on_both_sides_of_eve
         assert [tl.timemap.source_frame(f) for f in reversed(frames)] == [again.timemap.source_frame(f) for f in reversed(frames)]
 
 
-def test_a_short_gap_gets_a_still_and_shifts_later_words_once():
+def test_a_short_gap_never_freezes_longer_than_the_cap_and_defers_the_finding():
     turns = [speech("t1", [(30, "Entregamos"), (60, "800"), (80, "casas.")], 100),
              speech("t2", [(124, "Y"), (130, "además"), (160, "más.")], 190, speaker="speaker_0")]
     tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=300))
-    beat, reprise = tl.beats  # speech follows, so the finding returns as the end card
-    assert reprise.reprise and beat.v == 104 and not beat.delayed
-    gap = tl.timemap.inserts[0]
-    assert gap.at == 104 and gap.still == 103  # the neutral frame V - 1
-    length = VERDICT_TO_FACT_SINGLE + 90
-    played = 124 - 104 - 3  # until the 70 ms handle before the next word
-    assert gap.frames == length - played
-    assert beat.end == beat.v + length
+    beat, final = tl.beats
+    assert beat.tail and beat.delayed and beat.v == 300 and final.final
+    # No mid-video still: the only insert is the hold after the source runs out.
+    assert [i.at for i in tl.timemap.inserts] == [300]
+    assert tl.pacing.stills == 0 and tl.pacing.deferred == ["c1"]
     later = next(p for p in tl.captions if p.words[0].text == "Y")
-    assert later.start == 124 + gap.frames  # mapped once through the time map
-    assert tl.total_frames == 300 + gap.frames + tl.timemap.inserts[-1].frames
+    assert later.start == 124  # nothing moved
 
 
-def test_speech_through_the_boundary_delays_the_finding_to_the_next_clean_gap():
+def test_a_gap_that_fits_with_a_short_still_takes_it():
+    length = VERDICT_TO_FACT_SINGLE + 90
+    gap_end = 104 + length - 10  # the beat needs a still of about 10 frames
+    turns = [speech("t1", [(30, "Entregamos"), (60, "800"), (80, "casas.")], 100),
+             speech("t2", [(gap_end + 3, "Sigo"), (gap_end + 20, "con")], gap_end + 40)]
+    tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=gap_end + 200))
+    beat, final = tl.beats
+    assert not beat.tail and beat.v == 104 and final.final and final.v == beat.end
+    (still,) = tl.timemap.inserts
+    assert (still.at, still.still) == (104, 103) and 0 < still.frames <= round(0.9 * 30)
+    assert tl.total_frames == beat.end + FINAL_FRAMES  # the speech after the finding never resumes
+
+
+def test_speech_through_the_boundary_moves_the_finding_to_the_tail_with_its_excerpt():
     turns = [speech("t1", [(30, "Entregamos"), (60, "800"), (80, "casas.")], 100),
              speech("t2", [(101, "No,"), (120, "eso"), (140, "no")], 160, speaker="speaker_0"),
              speech("t3", [(260, "Sigo.")], 280)]
     data = cards_file([card("c1", 30, 100, excerpt="800 casas en junio", topic="Casas entregadas")], turns, frames=400)
     tl = build_timeline(data)
     beat = tl.beats[0]
-    assert beat.delayed and beat.boundary == 164  # four frames of air after "no"
-    insert = tl.timemap.inserts[0]
-    assert insert.at == 164 and insert.still == 103  # its own claim's neutral still
-    assert insert.frames == VERDICT_TO_FACT_SINGLE + 90
+    assert beat.delayed and beat.tail
     assert tl.cards[0]["subject"] == "800 casas en junio"
     assert any(p.words[0].text == "No," and p.end <= beat.v for p in tl.captions)  # nothing said is hidden
 
 
 def test_delayed_finding_without_an_excerpt_warns():
-    turns = [speech("t1", [(30, "Entregamos")], 100), speech("t2", [(101, "No")], 160, speaker="speaker_0")]
-    tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=400))
-    assert any("excerpt" in warning for warning in tl.warnings)
+    turns = [speech("t1", [(30, "Entregamos")], 100), speech("t2", [(250, "Sumamos")], 300),
+             speech("t3", [(301, "No")], 360, speaker="speaker_0"), speech("t4", [(400, "Sigo")], 420)]
+    second = card("c2", 250, 300, verdict="supported", explanation="Se sumaron.")
+    tl = build_timeline(cards_file([card("c1", 30, 100), second], turns, frames=600))
+    assert tl.beats[1].id == "c2" and tl.beats[1].delayed and tl.beats[1].tail
+    assert any(w.startswith("c2 ") and "excerpt" in w for w in tl.warnings)
 
 
-def test_speech_after_the_last_finding_brings_it_back_as_the_end_card():
+def test_speech_after_the_finding_is_left_out_and_the_video_ends_on_the_final_card():
     turns = [speech("t1", [(30, "Entregamos")], 100), speech("t2", [(400, "Gracias"), (420, "a")], 450)]
     tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=500))
-    first, reprise = tl.beats
-    assert reprise.reprise and reprise.v == 500 + tl.timemap.inserts[0].frames if tl.timemap.inserts[0].at < 500 else True
-    assert reprise.end == tl.total_frames and tl.end_card == (reprise.v, reprise.end)
-    assert tl.timemap.inserts[-1].at == 500 and tl.timemap.inserts[-1].still == 499
-    assert not any(c.frame >= reprise.v for c in tl.cues)  # the end card adds no new cue
+    first, final = tl.beats
+    assert not first.tail and first.v == 104 and final.final
+    assert final.end == tl.total_frames and tl.end_card == (final.v, final.end)
+    assert tl.total_frames < 400  # the later speech never plays
+    assert not any(c.frame >= final.v for c in tl.cues)  # the final card adds no new cue
 
 
-def test_freeze_false_waits_for_a_gap_long_enough_instead_of_a_still():
+def test_freeze_false_never_inserts_a_mid_video_still():
     turns = [speech("t1", [(30, "Entregamos")], 100), speech("t2", [(130, "Otra"), (150, "cosa.")], 170)]
     tl = build_timeline(cards_file([card("c1", 30, 100)], turns, frames=600, editorial={"freeze": False}))
-    assert tl.timemap.inserted == 0
-    assert tl.beats[0].boundary == 174 and tl.beats[0].delayed
+    assert all(i.at >= 600 for i in tl.timemap.inserts)
+    assert tl.beats[0].delayed
 
 
-def test_compact_hook_when_speech_starts_at_once():
+def test_opening_is_the_attributed_claim_and_stays_a_bar_when_the_large_opening_is_off():
     turns = [speech("t1", [(3, "Entregamos"), (30, "800"), (50, "casas.")], 80)]
     tl = build_timeline(cards_file([card("c1", 3, 80)], turns, frames=400))
-    assert tl.hook["compact"] and tl.hook["end"] == 45
-    assert not any(c.kind == "hook" for c in tl.cues)  # muted: it would land on a word
+    assert tl.opening["style"] == "claim" and tl.opening["large"] and tl.opening["end"] == OPEN_FRAMES
+    assert not any(c.kind == "hook" for c in tl.cues)
+    off = build_timeline(cards_file([card("c1", 60, 100)], [speech("t1", [(60, "Entregamos")], 100)],
+                                    editorial={"hook": False}))
+    assert off.opening["large"] is False and off.opening["end"] == 0  # the claim bar still shows
 
 
-def test_no_hook_when_disabled_and_no_beats_without_cards():
-    turns = [speech("t1", [(60, "Entregamos")], 100)]
-    assert build_timeline(cards_file([card("c1", 60, 100)], turns, editorial={"hook": False})).hook is None
-    empty = build_timeline(cards_file([], turns))
-    assert empty.hook is None and empty.beats == [] and empty.end_card is None
+def test_no_opening_and_no_beats_without_cards():
+    empty = build_timeline(cards_file([], [speech("t1", [(60, "Entregamos")], 100)]))
+    assert empty.opening is None and empty.beats == [] and empty.end_card is None
 
 
 # ---- captions ----
@@ -309,7 +321,11 @@ def test_low_motion_keeps_beats_stills_and_captions():
 # ---- ffmpeg graphs ----
 
 def _with_still():
-    turns = [speech("t1", [(30, "Entregamos"), (60, "800"), (80, "casas.")], 100), speech("t2", [(124, "Y")], 140)]
+    """One finding in a gap ten frames too short: a 10-frame still, then the final card."""
+
+    gap_end = 104 + VERDICT_TO_FACT_SINGLE + 90 - 10
+    turns = [speech("t1", [(30, "Entregamos"), (60, "800"), (80, "casas.")], 100),
+             speech("t2", [(gap_end + 3, "Y")], gap_end + 20)]
     return build_timeline(cards_file([card("c1", 30, 100)], turns, frames=300))
 
 
@@ -328,13 +344,24 @@ def test_audio_graph_keeps_sync_with_silence_under_each_still():
     media = MediaInfo(width=1280, height=720, duration_ms=10000, fps=30, has_audio=True)
     graph = ";".join(audio_graph(tl, media, -3.5, "2:a", None))
     still = tl.timemap.inserts[0]
+    run = tl.timemap.segments()[2]  # the run between the still and the final card's hold
     assert f"atrim=start_sample=0:end_sample={still.at * 1600}" in graph
     assert f"anullsrc=r=48000:cl=stereo,atrim=end_sample={still.frames * 1600}" in graph
-    assert f"atrim=start_sample={still.at * 1600}:end_sample={300 * 1600}" in graph
+    assert f"atrim=start_sample={still.at * 1600}:end_sample={(run.source + run.frames) * 1600}" in graph
+    assert run.source == still.at and tl.timemap.inserts[-1].at == 300  # the hold after the source ends
     assert f"apad=whole_len={still.at * 1600},afade=t=out" in graph  # every run padded to its exact length
     assert "afade=t=in:d=0.003" in graph
     assert f"apad=whole_len={tl.total_frames * 1600}[speech]" in graph
     assert "volume=-3.50dB" in graph and "amix=inputs=2:normalize=0" in graph
+
+
+def test_audio_graph_starts_at_the_in_point_and_mutes_after_the_out_point():
+    tl = _with_still()
+    tl.offset, tl.speech_end = 45, 120
+    media = MediaInfo(width=1280, height=720, duration_ms=10000, fps=30, has_audio=True)
+    graph = ";".join(audio_graph(tl, media, 0.0, None, None))
+    assert f"atrim=start_sample={45 * 1600},asetpts=PTS-STARTPTS" in graph
+    assert "afade=t=out:st=3.8800:d=0.12" in graph  # 120 frames = 4.0 s, faded over the last 0.12 s
 
 
 def test_link_sequence_repeats_the_last_capture(tmp_path):

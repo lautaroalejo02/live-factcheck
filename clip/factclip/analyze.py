@@ -55,6 +55,7 @@ from live_factcheck.protocol import SourceLink
 from live_factcheck.providers.primary_source import PrimarySourceResolver
 
 from factclip.cards import Card, CardsFile, ClipContext, PrimarySource, Source, VideoInfo, source_name
+from factclip.cut import propose_cut
 from factclip.editorial import prefill_compare
 from factclip.media import MediaInfo, extract_audio, probe
 from factclip.period import evidence_dates, period_flags
@@ -338,6 +339,9 @@ async def prepare_for_video(
     `context` defaults to the one analyze stored in `cards.context`. A card below
     `min_confidence` is not included by default (its `selection` says so).
 
+    It ends by proposing the cut (`cards.cut`, see `factclip.cut`): where the video starts
+    and ends around the lead claim.
+
     `chat="auto"` uses the configured chat provider when its key and model are set,
     except with mock lanes, where no vendor is called. Pass a client (tests use
     fakes) or None (template copy).
@@ -356,6 +360,10 @@ async def prepare_for_video(
     cards.providers["video_copy"] = report.origin
     warnings.extend(report.warnings)
     warnings.extend(flag_periods(cards))
+    # The in and out points around the lead claim (A1); the reviewer moves them in cards.json.
+    cards.cut = propose_cut(cards)
+    if cards.cut is not None and cards.cut.kept_clause:
+        warnings.append("cut: the out point keeps a clause that qualifies the claim; check it in review")
     cards.warnings.extend(warnings)
     return warnings
 

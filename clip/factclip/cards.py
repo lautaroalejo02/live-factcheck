@@ -200,6 +200,52 @@ class Compare(_Strict):
         return self.problem() is None
 
 
+class Point(_Strict):
+    """One labelled value of a before/after comparison ("3.er trim. 2023": 5,7)."""
+
+    period: str  # at the evidence's precision ("3.er trim. 2023", "junio 2026", "2024")
+    value: float = Field(allow_inf_nan=False)
+
+
+class BeforeAfter(_Strict):
+    """Two values of the same measure at two periods, from the evidence (amendment A4).
+
+    Used when the claim has no spoken figure to compare ("no aumentó el desempleo"): the
+    screen shows "3.er trim. 2023: 5,7 %" and "3.er trim. 2025: 6,6 %" side by side, so the
+    periods cannot be misread. `source` names the evidence (one of the card's sources or its
+    primary source); `label` names the measure for the caption ("desempleo")."""
+
+    before: Point
+    after: Point
+    unit: str = ""
+    label: str = ""
+    source: str = ""
+
+    def problem(self) -> str | None:
+        if not self.before.period.strip() or not self.after.period.strip():
+            return "needs a period on both values"
+        if self.before.period.strip() == self.after.period.strip():
+            return "the two periods are the same"
+        if not self.source.strip():
+            return "needs a `source`"
+        return None
+
+
+class ContextBeat(_Strict):
+    """An optional line after the fact that answers the obvious comeback or gives later data.
+
+    Always labelled ("DESPUÉS: 8,3 % (3.er trim. 2026)") and never the basis of the verdict.
+    Empty `text` turns it off."""
+
+    label: Literal["DESPUÉS", "ANTES", "CONTEXTO"] = "DESPUÉS"
+    text: str = ""
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _label(cls, value: object) -> object:
+        return " ".join(str(value).split()).upper() if isinstance(value, str) else value
+
+
 class Card(_Strict):
     id: str
     include: bool = True
@@ -219,6 +265,11 @@ class Card(_Strict):
     # Optional, reviewed copy for the motion design. Empty means a template default.
     topic: str = ""
     compare: Compare | None = None
+    # A before/after comparison of the same measure at two periods (no spoken figure needed).
+    # When drawable it wins over `compare` and the prose fact.
+    before_after: BeforeAfter | None = None
+    # Optional labelled line after the fact (later data, the obvious comeback). Off when empty.
+    context_beat: ContextBeat | None = None
     # The on-screen verdict word, from ALLOWED_LABELS[verdict]. Empty uses VERDICT_WORDS.
     label: str = ""
     # Period on the source line ("Fuente: INDEC · junio 2026"). Empty uses compare.period.
@@ -264,6 +315,34 @@ class Card(_Strict):
         return self.label or VERDICT_WORDS[self.verdict]
 
 
+class Cut(_Strict):
+    """The part of the source the video plays (amendment A1), on the source clock.
+
+    Analyze proposes it from word timings and pauses: it starts at the beginning of the
+    sentence or clause that leads into the lead claim and ends at the end of the claim's
+    clause (or sentence, when the next clause qualifies it). A person may move `in_ms` and
+    `out_ms`; render plays source speech only inside [in_ms, out_ms). After `out_ms` the
+    picture may keep running under the verdict, muted, so no fragment is heard.
+    `method` is `auto` until a person edits it (then `reviewer`); `enabled: false` plays the
+    whole clip as before."""
+
+    enabled: bool = True
+    in_ms: int = Field(ge=0)
+    out_ms: int = Field(gt=0)
+    method: str = "auto"
+    card: str = ""  # the lead card the cut was built around
+    kept_clause: bool = False  # the out point keeps a following clause; flagged in review
+    reasons: list[str] = Field(default_factory=list)  # why these points, for the reviewer
+    dropped_before: str = ""  # the words cut before in_ms (the end of them), for review
+    dropped_after: str = ""  # the words cut after out_ms (the start of them), for review
+
+    @model_validator(mode="after")
+    def _check(self) -> "Cut":
+        if self.out_ms - self.in_ms < 1000:
+            raise ValueError("cut: out_ms must be at least 1 s after in_ms")
+        return self
+
+
 class VideoInfo(_Strict):
     path: str = ""
     width: int = Field(gt=0)
@@ -275,10 +354,24 @@ class Editorial(_Strict):
     """Clip-level copy and edit choices. Empty strings fall back to templates
     computed from the reviewed cards (see `factclip.editorial`)."""
 
-    series: str = ""  # short label in the top-left flag (e.g. "EJEMPLO FICTICIO"); empty: none
+    series: str = ""  # extra label under the identity strip (e.g. "EJEMPLO FICTICIO"); empty: none
+    # The discreet series mark at the start of the identity strip and on the final card.
+    series_mark: str = "AL DATO"
     hook: bool = True
-    hook_kicker: str = ""  # confirmed speaker/date; shown in the flag when short and no series is set
+    # Opening style (amendment A3): `claim` shows the attributed claim ("MILEI: «No aumentó el
+    # desempleo»"), `question` a positive question ("¿Es cierto que no aumentó el desempleo?").
+    hook_style: Literal["claim", "question"] = "claim"
+    # The claim headline, a tight verbatim-based line from the lead quote (shortened, never
+    # changed in meaning or polarity). Written by the video-copy step; empty: a template.
+    headline: str = ""
+    hook_kicker: str = ""  # version 2 only; the identity strip replaced it (kept so files load)
     hook_question: str = ""
+    # Cover frame on the source clock; empty: near the end of the lead quote.
+    cover_ms: int | None = Field(default=None, ge=0)
+    # Longest frozen frame with silence under it, mid-video (seconds). The fact beats after
+    # the claim play over the muted source instead; a source that ends too early is held
+    # under the final card. Raise it only on purpose.
+    max_still_s: float = Field(default=0.9, ge=0, le=30)
     # Not drawn by the "Al dato" design (the last sourced fact is the end card, and the
     # design avoids engagement prompts). Kept so files written for version 1 still load.
     cta: str = ""
@@ -306,6 +399,11 @@ class Framing(_Strict):
     mode: Literal["fill", "fit", "contain"] = "fill"
     focus_x: float = Field(default=0.5, ge=0, le=1)
     focus_y: float = Field(default=0.30, ge=0, le=1)
+    # Extra crop (1 = none) around the eye point, e.g. 1.15 to push a broadcaster logo in a
+    # corner out of the frame. It softens the picture by the same factor.
+    zoom: float = Field(default=1.0, ge=1.0, le=2.0)
+    # Slow punch-ins on the same shot, driven by the timeline (deterministic). false: none.
+    punch_in: bool = True
 
 
 class ClipContext(_Strict):
@@ -317,6 +415,7 @@ class ClipContext(_Strict):
     """
 
     speaker: str = ""
+    speaker_short: str = ""  # the name on the identity strip ("MILEI"); empty: the last word of `speaker`
     speaker_role: str = ""
     date: str = ""
     event: str = ""
@@ -354,6 +453,7 @@ class CardsFile(_Strict):
     framing: Framing = Field(default_factory=Framing)
     warnings: list[str] = Field(default_factory=list)
     reference: Reference | None = None
+    cut: Cut | None = None
 
     @model_validator(mode="after")
     def _check(self) -> "CardsFile":
@@ -364,6 +464,8 @@ class CardsFile(_Strict):
         for card in self.cards:
             if card.start_ms >= self.video.duration_ms:
                 raise ValueError(f"card {card.id}: start_ms is past the end of the video")
+        if self.cut is not None and self.cut.in_ms >= self.video.duration_ms:
+            raise ValueError("cut: in_ms is past the end of the video")
         return self
 
     def included(self) -> list[Card]:

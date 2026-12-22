@@ -36,7 +36,7 @@ from live_factcheck.providers.primary_source import Period, fold, parse_period, 
 from live_factcheck.providers.text_completion import AnthropicCompleter, ChatCompletionsCompleter, completer_for
 
 from factclip import editorial
-from factclip.cards import Card, CardsFile, Compare
+from factclip.cards import BeforeAfter, Card, CardsFile, Compare, ContextBeat, Point
 from factclip.editorial import (
     FACT_LINE_CHARS,
     FACT_MAX_CHARS,
@@ -99,10 +99,28 @@ COPY_SYSTEM = (
     "decimal) ocupa como máximo 5 caracteres: "
     '{"said":2,"data":4.8,"unit":"%","period":"2024","source":"nombre exacto de una de sus fuentes"}; '
     "period en hasta 12 caracteres; si falta algo o las cifras no son comparables, null. "
-    "hook_question: la afirmación de la tarjeta marcada como principal, como una pregunta corta de hasta 7 "
-    "palabras y 36 caracteres que entre en 3 renglones de hasta 15 caracteres, con signos de apertura y cierre, "
-    "por ejemplo \"¿Entregaron 800 casas?\". Si el orador dijo una cifra, usala tal cual. Es una pregunta "
-    "editorial, no una cita: sin comillas y sin cifras que el orador no haya dicho."
+    "before_after: cuando la afirmación no trae una cifra pero la evidencia da el mismo indicador en dos "
+    "momentos (por ejemplo la desocupación al empezar y al final del período), los dos valores con su período: "
+    '{"label":"desempleo","unit":"%","source":"INDEC","before":{"period":"3.er trim. 2023","value":5.7},'
+    '"after":{"period":"3.er trim. 2025","value":6.6}}; '
+    "cada valor y cada período tienen que estar escritos en la explicación o en las fuentes de esa tarjeta, con la "
+    "misma precisión (si dicen trimestre, trimestre: \"3.er trim. 2025\", nunca solo \"2025\"); period en hasta 16 "
+    "caracteres; source es el productor del dato o una de sus fuentes; si no hay dos valores comparables, null. "
+    "Si usás before_after, no uses compare. "
+    "context: opcional, una sola línea corta que responde la objeción obvia o da un dato posterior a la "
+    "declaración, siempre rotulada: "
+    '{"label":"DESPUÉS","text":"8,3% (3.er trim. 2026)"}; '
+    "label es DESPUÉS (dato posterior a la declaración, con su período), ANTES o CONTEXTO; text en hasta 30 "
+    "caracteres, solo con cifras y fechas de la evidencia; nunca es la base del veredicto; si la evidencia no lo "
+    "trae, null. "
+    "headline: la afirmación de la tarjeta marcada como principal, en las palabras del orador: un recorte "
+    "textual de su cita, de hasta 32 caracteres, sin comillas, por ejemplo \"No aumentó el desempleo\". Podés "
+    "acortar, pero no cambiar palabras, ni el orden, ni el sentido: conservá cada negación. "
+    "hook_question: la misma afirmación como pregunta de si es cierta, de hasta 9 palabras y 44 caracteres, "
+    "que empiece con \"¿Es cierto que\" para que el veredicto la responda, por ejemplo \"¿Es cierto que no aumentó "
+    "el desempleo?\"; nunca empieces con una negación (\"¿No aumentó...?\"); sin comillas y sin cifras que el "
+    "orador no haya dicho. "
+    "Juzgás la afirmación, nunca a la persona: no digas que miente."
 )
 
 
@@ -126,6 +144,7 @@ class CopyReport:
     model_cards: list[str] = field(default_factory=list)
     fallback_cards: dict[str, str] = field(default_factory=dict)
     hook: str = ""
+    headline: str = ""
     warnings: list[str] = field(default_factory=list)
 
 
@@ -415,18 +434,14 @@ def parse_compare(raw: object, card: Card) -> tuple[Compare | None, str | None]:
 
 
 def check_hook(text: str, lead: Card) -> str | None:
+    """The question alternative (`editorial.hook_style: question`): a positive "¿Es cierto que …?"
+    the verdict word answers, never opening on a negation, with figures the speaker said."""
+
     if not text:
         return "empty hook"
-    if len(text) > HOOK_MAX_CHARS:
-        return f"hook is {len(text)} characters (limit {HOOK_MAX_CHARS})"
-    if len(text.split()) > HOOK_MAX_WORDS:
-        return f"hook is {len(text.split())} words (limit {HOOK_MAX_WORDS})"
-    before, figure, after = editorial.split_hook(text)
-    if figure:
-        if max(len(before), len(after)) > HOOK_LINE_CHARS:
-            return f"a hook line is over {HOOK_LINE_CHARS} characters"
-    elif balanced_lines(text, HOOK_MAX_LINES, HOOK_LINE_CHARS) is None:
-        return f"hook does not fit {HOOK_MAX_LINES} lines of {HOOK_LINE_CHARS} characters"
+    problem = editorial.question_problem(text, model=True)
+    if problem:
+        return problem
     loose = unbacked(text, lead.quote)
     if loose:
         return f"hook has figures the speaker did not say: {', '.join(loose)}"
@@ -543,6 +558,8 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
         for card in cards.cards:
             _fallback(card, reason)
             report.fallback_cards[card.id] = reason
+        if lead is not None:
+            cards.editorial.headline = editorial.template_headline(lead)
         if chat is not None:
             report.warnings.append(f"video copy: {reason}; every card uses its explanation cut to fit")
         return report
@@ -579,6 +596,18 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
             notes.append("compare from the evidence")
         elif compare_problem:
             notes.append(f"compare rejected ({compare_problem})")
+        ba, ba_problem = parse_before_after(entry.get("before_after"), card)
+        if ba is not None:
+            card.before_after = ba
+            notes.append("before/after from the evidence")
+        elif ba_problem:
+            notes.append(f"before/after rejected ({ba_problem})")
+        context_beat, context_problem = parse_context(entry.get("context"), card, cards.context.date)
+        if context_beat is not None:
+            card.context_beat = context_beat
+            notes.append("context line from the evidence")
+        elif context_problem:
+            notes.append(f"context line rejected ({context_problem})")
         if not problem:
             card.copy_note = "; ".join(notes)
         elif len(notes) > 0:
@@ -591,7 +620,22 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
         else:
             cards.editorial.hook_question = hook
             report.hook = hook
+        headline = tidy_headline(str(payload.get("headline") or ""))
+        headline_problem = editorial.check_headline(headline, lead.quote) if headline else "no headline"
+        if headline_problem:
+            fallback = editorial.template_headline(lead)
+            cards.editorial.headline = fallback
+            report.warnings.append(f"video copy: headline not used ({headline_problem}); "
+                                   + (f"template \"{fallback}\"" if fallback else "no template passed either; write editorial.headline"))
+        else:
+            cards.editorial.headline = headline
+            report.headline = headline
     return report
+
+
+def tidy_headline(text: str) -> str:
+    text = " ".join(text.split()).strip("\"“”«»' ").rstrip(".")
+    return text[:1].upper() + text[1:] if text else ""
 
 
 # ---------------------------------------------------------------- chat clients
@@ -607,3 +651,119 @@ def chat_client_for(settings) -> ChatClient | None:
     """The configured chat provider with the escalation model (else the rewrite model), or None."""
 
     return completer_for(settings)
+
+
+# ---------------------------------------------------------------- before/after and context (A4, A5)
+
+_ORDINAL_SUFFIX = {1: "1.er", 2: "2.º", 3: "3.er", 4: "4.º"}
+
+
+def normalize_period(label: str) -> str:
+    """`3.er trim. 2023`, `3er trim. 2023`, `tercer trimestre de 2023` -> `3.er trim. 2023`; months and
+    years as written. "" when no period can be read."""
+
+    period = parse_period(re.sub(r"(\d)\.(er|º|°|o)\b", r"\1\2", label))
+    if period is None:
+        return ""
+    if period.quarter:
+        return f"{_ORDINAL_SUFFIX[period.quarter]} trim. {period.year}"
+    if period.semester:
+        return f"{_ORDINAL_SUFFIX[period.semester]} sem. {period.year}"
+    if period.month:
+        return period.short()
+    return str(period.year)
+
+
+def period_problem(label: str, card: Card) -> str | None:
+    """A period on screen must be one the evidence gives, at the evidence's precision."""
+
+    normalized = normalize_period(label)
+    if not normalized:
+        return f"no period in {label!r}"
+    period = parse_period(re.sub(r"(\d)\.(er|º|°|o)\b", r"\1\2", normalized))
+    assert period is not None
+    evidence = evidence_text(card)
+    found = periods_in(evidence)
+    if not any(p.year == period.year for p in found):
+        return f"{label!r} is not a period of the evidence"
+    precise = [p for p in found if p.precise and p.year == period.year]
+    if precise and not period.precise:
+        return f"{label!r} is less precise than the evidence ({precise[0].short()})"
+    if period.precise and not period_in(evidence, period):
+        return f"{label!r} is not a period of the evidence"
+    return None
+
+
+def parse_before_after(raw: object, card: Card) -> tuple[BeforeAfter | None, str | None]:
+    if raw in (None, "", {}):
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "before_after is not an object"
+    names = {source.name.lower(): source.name for source in card.sources}
+    if card.primary_source is not None and card.primary_source.name.strip():
+        names[card.primary_source.name.strip().lower()] = card.primary_source.name.strip()
+    source = names.get(str(raw.get("source") or "").strip().lower())
+    if source is None:
+        source = card.primary_source.name.strip() if card.primary_source is not None and card.primary_source.name.strip() else None
+    if source is None:
+        return None, "before_after.source is not one of the card's sources"
+    data_text = " ".join([card.pipeline_explanation or card.explanation] + [s.title for s in card.sources]
+                         + ([card.primary_source.figure] if card.primary_source is not None else []))
+    points = []
+    for side in ("before", "after"):
+        item = raw.get(side)
+        if not isinstance(item, dict):
+            return None, f"before_after.{side} is missing"
+        try:
+            value = float(item.get("value"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None, f"before_after.{side}.value is not a number"
+        if not _has_value(data_text, value):
+            return None, f"before_after.{side}.value {value:g} is not a figure in the explanation or sources"
+        label = str(item.get("period") or "")
+        problem = period_problem(label, card)
+        if problem:
+            return None, f"before_after.{side}: {problem}"
+        points.append(Point(period=normalize_period(label), value=value))
+    unit = str(raw.get("unit") or "").strip()
+    ba = BeforeAfter(before=points[0], after=points[1], unit=unit, label=" ".join(str(raw.get("label") or "").split())[:24],
+                     source=source)
+    problem = ba.problem()
+    if problem:
+        return None, f"before_after {problem}"
+    for point in points:
+        shown = editorial.value_text(point.value, unit)
+        if len(shown) > editorial.BA_VALUE_MAX_CHARS:
+            return None, f"before_after value {shown!r} is over {editorial.BA_VALUE_MAX_CHARS} characters on screen"
+        if len(point.period) > editorial.PERIOD_LABEL_MAX_CHARS:
+            return None, f"before_after period {point.period!r} is over {editorial.PERIOD_LABEL_MAX_CHARS} characters"
+    loose = unbacked(ba.label, evidence_text(card))
+    if loose:
+        return None, f"before_after.label has figures not in the evidence: {', '.join(loose)}"
+    return ba, None
+
+
+def parse_context(raw: object, card: Card, statement_date: str = "") -> tuple[ContextBeat | None, str | None]:
+    if raw in (None, "", {}):
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "context is not an object"
+    label = " ".join(str(raw.get("label") or "DESPUÉS").split()).upper()
+    if label not in {"DESPUÉS", "ANTES", "CONTEXTO"}:
+        return None, f"label {label!r} is not DESPUÉS, ANTES or CONTEXTO"
+    text = strip_citations(str(raw.get("text") or ""))
+    if not text:
+        return None, None
+    if editorial.visible(f"{label}: {text}") > editorial.CONTEXT_MAX_CHARS:
+        return None, f"context line is over {editorial.CONTEXT_MAX_CHARS} characters"
+    loose = unbacked(text, evidence_text(card))
+    if loose:
+        return None, f"figures not in the card's evidence: {', '.join(loose)}"
+    if label == "DESPUÉS":
+        periods = periods_in(text)
+        if not periods:
+            return None, "a later figure needs its period (\"8,3% (3.er trim. 2026)\")"
+        year = re.match(r"(\d{4})", statement_date.strip())
+        if year and max(p.year for p in periods) < int(year.group(1)):
+            return None, "labelled DESPUÉS but its period is before the statement"
+    return ContextBeat(label=label, text=text), None

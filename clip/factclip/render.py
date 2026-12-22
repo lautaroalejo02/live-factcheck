@@ -34,6 +34,11 @@ from factclip.media import MediaError, MediaInfo, probe, require
 from factclip.sfx import cue_track, write_wav
 from factclip.timeline import CANVAS_H, CANVAS_W, DEFAULT_STYLE, STYLES, Placement, Timeline, build_timeline
 
+MUTE_FADE_S = 0.12  # the source sound fades out over this at the out point
+VOICE_LEAD_FRAMES = 10  # the voice starts after the fact's tick (D + 5, 112 ms)
+VOICE_TAIL_FRAMES = 6  # and ends this far before the last frame
+DUCK_DB = -14.0  # the source sound under the voice
+
 TARGET_LUFS = -16.0
 LIMIT = 0.84  # about -1.5 dBFS sample peak, which keeps true peak under -1 dBTP
 FADE_S = 0.003
@@ -107,7 +112,8 @@ def video_graph(timeline: Timeline, src: str = "0:v") -> list[str]:
 
     tm = timeline.timemap
     fps = timeline.fps
-    chains = [f"[{src}]fps={fps},trim=end_frame={tm.source_frames},setpts=N/({fps}*TB)[src]"]
+    start, stop = timeline.offset, timeline.offset + tm.source_frames
+    chains = [f"[{src}]fps={fps},trim=start_frame={start}:end_frame={stop},setpts=N/({fps}*TB)[src]"]
     chains.append(place_filter(timeline.placement))
     segments = tm.segments()
     if len(segments) == 1:
@@ -127,23 +133,93 @@ def video_graph(timeline: Timeline, src: str = "0:v") -> list[str]:
         chains.append(";".join(parts))
         label = "timed"
     chains.append(f"color=c=black:s={CANVAS_W}x{CANVAS_H}:r={fps},trim=end_frame={timeline.total_frames}[canvas]")
-    chains.append(f"[canvas][{label}]overlay=0:0:eof_action=repeat,format=yuv420p[base]")
+    zoom = zoom_filter(timeline)
+    if zoom:
+        chains.append(f"[canvas][{label}]overlay=0:0:eof_action=repeat,{zoom},format=yuv420p[base]")
+    else:
+        chains.append(f"[canvas][{label}]overlay=0:0:eof_action=repeat,format=yuv420p[base]")
     return chains
 
 
-def audio_graph(timeline: Timeline, media: MediaInfo, gain_db: float, cue_input: str | None, silence_input: str | None) -> list[str]:
+def zoom_expression(keys: list[tuple[int, float]], var: str = "on") -> str:
+    """Piecewise-linear zoom over the output frame number, as an ffmpeg expression."""
+
+    if len(keys) == 1:
+        return f"{keys[0][1]:.5f}"
+    expr = f"{keys[-1][1]:.5f}"
+    for (f0, z0), (f1, z1) in reversed(list(zip(keys, keys[1:]))):
+        slope = (z1 - z0) / (f1 - f0)
+        expr = f"if(lt({var},{f1}),{z0:.5f}+{slope:.8f}*({var}-{f0}),{expr})"
+    return expr
+
+
+def zoom_filter(timeline: Timeline) -> str:
+    """The slow punch-ins (A8) toward the eye point, deterministic in the frame number.
+
+    The frame is doubled first so zoompan's whole-pixel crop moves in half pixels."""
+
+    keys = timeline.zoom
+    if len(keys) <= 1 and abs(keys[0][1] - 1.0) < 1e-9:
+        return ""
+    ex = min(max(timeline.placement.eye[0], 0), CANVAS_W) * 2
+    ey = min(max(timeline.placement.eye[1], 0), CANVAS_H) * 2
+    z = zoom_expression(keys)
+    return (
+        f"scale={CANVAS_W * 2}:{CANVAS_H * 2}:flags=bicubic,"
+        f"zoompan=z='{z}':x='{ex:.1f}-{ex:.1f}/zoom':y='{ey:.1f}-{ey:.1f}/zoom':d=1:s={CANVAS_W}x{CANVAS_H}:fps={timeline.fps}"
+    )
+
+
+@dataclass(frozen=True)
+class VoicePlan:
+    """Where a recorded narration goes (A10): after the lead finding's fact appears, over the
+    fact and context beats, with the source sound ducked there."""
+
+    start: int  # output frame
+    end: int  # output frame (exclusive)
+    truncated: bool  # the recording is longer than the room; it fades out at `end`
+    gain_db: float = 0.0
+
+
+def voice_plan(timeline: Timeline, voice_ms: int, gain_db: float = 0.0) -> VoicePlan | None:
+    first = next((beat for beat in timeline.beats if not beat.final), None)
+    if first is None or voice_ms <= 0:
+        return None
+    start = first.d + VOICE_LEAD_FRAMES
+    room = max(0, timeline.total_frames - VOICE_TAIL_FRAMES - start)
+    frames = -(-voice_ms * timeline.fps // 1000)
+    return VoicePlan(start, start + min(frames, room), frames > room, gain_db)
+
+
+def audio_graph(
+    timeline: Timeline,
+    media: MediaInfo,
+    gain_db: float,
+    cue_input: str | None,
+    silence_input: str | None,
+    voice_input: str | None = None,
+    voice: VoicePlan | None = None,
+) -> list[str]:
     """Speech on the output clock: each played run keeps its samples, each still is silence.
 
-    Every run is padded to exactly frames x 1600 samples, so picture and sound stay
-    in step after any number of stills; a 3 ms fade sits on each side of every cut."""
+    The source is cut at the in point and fades out at the out point (`speech_end`), so
+    nothing said after the claim is heard. Every run is padded to exactly frames x 1600
+    samples, so picture and sound stay in step after any number of stills; a 3 ms fade
+    sits on each side of every cut. A voice recording is delayed to its plan and the
+    speech is ducked under it."""
 
     tm = timeline.timemap
     spf = tm.samples_per_frame
     total_samples = timeline.total_frames * spf
     chains = []
     segments = tm.segments()
+    mute = ""
+    if timeline.speech_end < tm.source_frames:
+        at = timeline.speech_end / timeline.fps
+        mute = f",afade=t=out:st={max(0.0, at - MUTE_FADE_S):.4f}:d={MUTE_FADE_S}"
+    trim = f",atrim=start_sample={timeline.offset * spf},asetpts=PTS-STARTPTS" if timeline.offset else ""
+    speech = (f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo{trim},volume={gain_db:.2f}dB{mute}")
     if media.has_audio and len(segments) > 1:
-        speech = f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain_db:.2f}dB"
         plays = [i for i, seg in enumerate(segments) if seg.kind == "play"]
         if len(plays) > 1:
             parts = [f"{speech},asplit={len(plays)}" + "".join(f"[a{i}in]" for i in plays)]
@@ -163,18 +239,30 @@ def audio_graph(timeline: Timeline, media: MediaInfo, gain_db: float, cue_input:
         parts.append("".join(f"[a{i}]" for i in range(len(segments))) + f"concat=n={len(segments)}:v=0:a=1,apad=whole_len={total_samples}[speech]")
         chains.append(";".join(parts))
     elif media.has_audio:
-        chains.append(
-            f"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain_db:.2f}dB,"
-            f"apad=whole_len={total_samples}[speech]"
-        )
+        chains.append(f"{speech},atrim=end_sample={tm.source_frames * spf},apad=whole_len={total_samples}[speech]")
     else:
         chains.append(f"[{silence_input}]atrim=end_sample={total_samples}[speech]")
+    inputs = ["speech"]
+    if voice_input is not None and voice is not None:
+        a0, a1 = voice.start / timeline.fps, voice.end / timeline.fps
+        chains.append(f"[speech]volume=enable='between(t,{a0:.4f},{a1:.4f})':volume={DUCK_DB}dB[ducked]")
+        inputs = ["ducked"]
+        delay = round(voice.start * 1000 / timeline.fps)
+        length = (voice.end - voice.start) * spf
+        fade = f",afade=t=out:st={max(0.0, length / 48000 - 0.25):.4f}:d=0.25" if voice.truncated else ""
+        chains.append(
+            f"[{voice_input}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={voice.gain_db:.2f}dB,"
+            f"atrim=end_sample={length}{fade},adelay={delay}|{delay},apad=whole_len={total_samples}[voice]"
+        )
+        inputs.append("voice")
     if cue_input is not None:
         chains.append(f"[{cue_input}]aresample=48000,pan=stereo|c0=c0|c1=c0[cues]")
-        chains.append("[speech][cues]amix=inputs=2:normalize=0:duration=first[mixed]")
+        inputs.append("cues")
+    if len(inputs) > 1:
+        chains.append("".join(f"[{name}]" for name in inputs) + f"amix=inputs={len(inputs)}:normalize=0:duration=first[mixed]")
         last = "mixed"
     else:
-        last = "speech"
+        last = inputs[0]
     chains.append(f"[{last}]alimiter=limit={LIMIT}:level=0:attack=2:release=60,atrim=end_sample={total_samples}[a]")
     return chains
 
@@ -207,11 +295,14 @@ def ffmpeg_command(
     cues_wav: Path | None = None,
     crf: int = 20,
     preset: str = "medium",
+    voice_file: Path | None = None,
+    voice: VoicePlan | None = None,
 ) -> list[str]:
     ffmpeg = require("ffmpeg")
     fps = timeline.fps
     total_s = timeline.total_frames / fps
-    command = [ffmpeg, "-y", "-v", "error", "-stats", "-t", f"{timeline.duration_ms / 1000:.3f}", "-i", str(video)]
+    source_s = timeline.offset / fps + timeline.duration_ms / 1000
+    command = [ffmpeg, "-y", "-v", "error", "-stats", "-t", f"{source_s:.3f}", "-i", str(video)]
     # Chrome writes fully opaque captures without an alpha channel (the scene keeps one
     # pixel transparent to avoid that). A pixel format change would otherwise rebuild the
     # whole graph mid-stream, restarting the audio chain; with -reinit_filter 0 it fails.
@@ -225,10 +316,16 @@ def ffmpeg_command(
     if not media.has_audio:
         command += ["-f", "lavfi", "-t", f"{total_s:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
         silence_input = f"{index}:a"
+        index += 1
+    voice_input = None
+    if voice_file is not None and voice is not None:
+        command += ["-i", str(voice_file)]
+        voice_input = f"{index}:a"
+        index += 1
     filters = video_graph(timeline)
     filters.append("[1:v]format=rgba[ov]")
     filters.append("[base][ov]overlay=0:0:eof_action=repeat:format=auto,format=yuv420p[v]")
-    filters += audio_graph(timeline, media, gain_db, cue_input, silence_input)
+    filters += audio_graph(timeline, media, gain_db, cue_input, silence_input, voice_input, voice)
     command += ["-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]"]
     command += [
         "-frames:v", str(timeline.total_frames),
@@ -242,7 +339,8 @@ def ffmpeg_command(
 
 
 def cover_command(video: Path, overlay_png: Path, out: Path, timeline: Timeline) -> list[str]:
-    """The lead finding's neutral still (V - 1), placed, with the cover composition over it."""
+    """The cover frame (near the end of the lead quote, or `editorial.cover_ms`), placed, with
+    the cover composition over it: the identity strip, the claim and the verdict."""
 
     fps = timeline.fps
     frame = timeline.cover_source_frame
@@ -356,6 +454,7 @@ def render(
     cover: bool = True,
     low_motion: bool = False,
     workers: int | None = None,
+    voice: Path | None = None,
     log: Callable[[str], None] = print,
 ) -> RenderStats:
     if style not in STYLES:
@@ -380,7 +479,7 @@ def render(
     p = timeline.placement
     log(f"framing: {p.mode}, source scaled to {p.w}x{p.h} at ({p.x},{p.y}); eye point lands at ({p.eye[0]:.0f},{p.eye[1]:.0f})")
     for beat in timeline.beats:
-        kind = "end card" if beat.reprise else ("delayed finding" if beat.delayed else "finding")
+        kind = "final card" if beat.final else ("delayed finding" if beat.delayed else "finding")
         still = f", {beat.inserted}-frame still of source frame {beat.still}" if beat.inserted else ", no still"
         log(f"{beat.id}: {kind} at output frame {beat.v} ({beat.v / timeline.fps:.2f}s){still}")
     log(f"{tm.source_frames} source frames + {tm.inserted} still frames = {timeline.total_frames} frames")
@@ -401,12 +500,25 @@ def render(
         sequence = link_sequence(captured, timeline.total_frames, frames_dir, Path(tmp) / "sequence")
         log(f"captured {len(captured)} of {timeline.total_frames} frames in {capture_s:.1f}s; encoding")
         started = time.monotonic()
-        integrated, _peak = measure_loudness(video, media, timeline.duration_ms)
+        integrated, _peak = measure_loudness(video, media, media.duration_ms)
         gain = speech_gain(integrated)
         cues_wav = None
         if sfx and timeline.cues:
             cues_wav = write_wav(cue_track(timeline.cues, timeline.total_frames, timeline.fps), Path(tmp) / "cues.wav")
-        command = ffmpeg_command(video, sequence, out, timeline, media, gain_db=gain, cues_wav=cues_wav, crf=crf, preset=preset)
+        plan = None
+        if voice is not None:
+            voice_media = probe(voice)
+            if not voice_media.has_audio:
+                raise MediaError(f"{voice} has no audio")
+            voice_loudness, _ = measure_loudness(voice, voice_media, voice_media.duration_ms)
+            plan = voice_plan(timeline, voice_media.duration_ms, speech_gain(voice_loudness))
+            if plan is not None:
+                log(f"voice: {voice.name} at {plan.start / timeline.fps:.2f}-{plan.end / timeline.fps:.2f} s, "
+                    f"source ducked {DUCK_DB:.0f} dB there" + ("; TRUNCATED (record a shorter take)" if plan.truncated else ""))
+                if plan.truncated:
+                    pre_warnings.append("the voice recording is longer than the fact, context and final card; it fades out early")
+        command = ffmpeg_command(video, sequence, out, timeline, media, gain_db=gain, cues_wav=cues_wav, crf=crf, preset=preset,
+                                 voice_file=voice if plan is not None else None, voice=plan)
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode != 0:
             raise MediaError(f"ffmpeg failed: {result.stderr.strip()[-800:]}")

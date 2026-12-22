@@ -140,12 +140,15 @@ def test_caption_is_rioplatense_attributes_chequeado_and_fits():
     attach_reference(cards, chequeado_item())
     tags = hashtags(cards, ["ana-perez", "exportaciones"])
     text = caption(cards, tags)
-    assert "Ana Pérez dijo: “La exportación de trigo creció cuarenta por ciento en 2026.”" in text
-    assert "❌ Falso. Según el INDEC" in text
-    assert "Chequeado lo calificó como «Falso»." in text
-    assert "Basado en un chequeo de Chequeado (chequeado.com)." in text
-    assert "Fuentes: INDEC, Chequeado. Los links están en el primer comentario." in text
-    assert "Chequeo automático con revisión humana." in text
+    search = "¿Es cierto que la exportación de trigo creció? Qué dijo Pérez y qué dice el INDEC."
+    assert text.startswith(search)  # the phrasing a person would type comes first
+    order = [search, "Pérez: «La exportación de trigo creció»", "❌ Falso. Según el INDEC", "Chequeado lo calificó como «Falso».",
+             "Fuentes: INDEC, Chequeado.", "Cita completa: “La exportación de trigo creció cuarenta por ciento en 2026.”",
+             "Basado en un chequeo de Chequeado (chequeado.com).",
+             "Chequeo asistido por IA, revisado por una persona. Los links están en el primer comentario."]
+    positions = [text.index(part) for part in order]
+    assert positions == sorted(positions)
+    assert "Chequeo automático" not in text
     assert "http" not in text
     assert text.endswith(" ".join(tags))
     assert utf16_len(text) <= CAPTION_LIMIT
@@ -155,9 +158,14 @@ def test_hashtags():
     cards = cards_file()
     attach_reference(cards, chequeado_item())
     tags = hashtags(cards, ["ana-perez", "exportaciones", "falso-en-las-redes"])
-    assert tags[:2] == ["#chequeo", "#falso"]
-    assert "#AnaPerez" in tags and "#exportaciones" in tags
-    assert len(tags) <= 6 and len({tag.lower() for tag in tags}) == len(tags)
+    # topic, person, series, country (and one more topic): specific, never #chequeo or #datos
+    assert tags[:4] == ["#exportaciones", "#Perez", "#AlDato", "#Argentina"]
+    assert 3 <= len(tags) <= 5 and len({tag.lower() for tag in tags}) == len(tags)
+    assert "#chequeo" not in tags and "#datos" not in tags
+    cards.cards[1].topic = "Exportación de trigo"
+    cards.context.country = "Uruguay"
+    cards.editorial.series_mark = ""
+    assert hashtags(cards, []) == ["#exportaciondetrigo", "#Perez", "#Uruguay"]
 
 
 def test_caption_shrinks_to_the_limit():
@@ -167,7 +175,7 @@ def test_caption_shrinks_to_the_limit():
         card.quote = "Una cita interminable " * 30
     text = caption(cards, ["#chequeo"], limit=400)
     assert utf16_len(text) <= 400
-    assert "Chequeo automático con revisión humana." in text
+    assert "Chequeo asistido por IA, revisado por una persona." in text
 
 
 def test_sources_list_every_url_once():

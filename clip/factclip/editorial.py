@@ -104,7 +104,13 @@ def subject(card: Card, delayed: bool = False) -> str:
 
 
 def lead_card(cards: CardsFile) -> Card | None:
+    """The card the video is about: the one matched to a published check, else the first included."""
+
     included = cards.included()
+    if cards.reference and cards.reference.matched_card:
+        matched = next((c for c in included if c.id == cards.reference.matched_card), None)
+        if matched is not None:
+            return matched
     return included[0] if included else None
 
 
@@ -134,13 +140,10 @@ def hook_kicker(cards: CardsFile) -> str:
 
 
 def flag_text(cards: CardsFile) -> str:
-    """The optional top-left label: the series, else a short confirmed speaker line. Unknown: none."""
+    """The optional extra label under the identity strip (`editorial.series`, e.g. EJEMPLO FICTICIO)."""
 
     series = " ".join(cards.editorial.series.split())
-    if series:
-        return series.upper()
-    kicker = hook_kicker(cards)
-    return kicker.upper() if kicker and visible(kicker) <= FLAG_MAX_CHARS else ""
+    return series.upper() if series else ""
 
 
 def split_hook(question: str) -> tuple[str, str, str]:
@@ -273,6 +276,9 @@ def fact_lines(text: str) -> list[str]:
 def evidence_words(card: Card) -> int:
     """Words a viewer reads in the evidence state (for the reading budget)."""
 
+    ba = before_after(card)
+    if ba is not None:
+        return len(ba["before"]["period"].split()) + len(ba["after"]["period"].split()) + 2
     shown = pair(card)
     if shown is not None:
         return len(shown["unit"].split()) + 5  # Dijo, figure, El dato, figure
@@ -348,25 +354,18 @@ def copy_problems(cards: CardsFile) -> list[str]:
             notes.append(f"{what} is {len(text.split())} words, limit {words}: {text!r}")
 
     included = cards.included()
-    if cards.editorial.hook and included:
-        question = hook_question(cards)
-        over("hook question", question, HOOK_MAX_CHARS, HOOK_MAX_WORDS)
-        before, figure, after = split_hook(question)
-        if figure:
-            for part in (before, after):
-                if visible(part) > HOOK_LINE_CHARS:
-                    notes.append(f"hook line {part!r} is {visible(part)} characters, limit {HOOK_LINE_CHARS} per line")
-        elif balanced_lines(question, HOOK_MAX_LINES, HOOK_LINE_CHARS) is None:
-            notes.append(f"hook question does not fit {HOOK_MAX_LINES} lines of {HOOK_LINE_CHARS} characters: {question!r}")
+    notes.extend(amendment_problems(cards))
     flag = " ".join(cards.editorial.series.split())
     if flag:
-        over("editorial.series (flag)", flag, FLAG_MAX_CHARS)
+        over("editorial.series (label)", flag, FLAG_MAX_CHARS)
     for card in included:
         over(f"{card.id} topic", topic(card), TOPIC_MAX_CHARS, TOPIC_MAX_WORDS)
         if card.excerpt.strip():
             over(f"{card.id} excerpt", card.excerpt, TOPIC_MAX_CHARS, TOPIC_MAX_WORDS)
         shown = pair(card)
-        if shown is None:
+        if before_after(card) is not None:
+            pass
+        elif shown is None:
             over(f"{card.id} explanation", card.explanation, FACT_MAX_CHARS, FACT_MAX_WORDS)
             text = " ".join(card.explanation.split())
             if visible(text) <= FACT_MAX_CHARS and balanced_lines(text, 2, FACT_LINE_CHARS) is None:
@@ -381,7 +380,7 @@ def copy_problems(cards: CardsFile) -> list[str]:
             over(f"{card.id} source name", publisher, PUBLISHER_MAX_CHARS)
             if credit_kind(card) != "primary":  # the primary line drops its details to fit
                 over(f"{card.id} period", period, PERIOD_MAX_CHARS)
-            over(f"{card.id} source line", credit(card) or "", CREDIT_MAX_CHARS)
+            over(f"{card.id} source line", credit_line(card) or "", CREDIT_MAX_CHARS)
     return notes
 
 
@@ -439,3 +438,386 @@ def prefill_compare(quote: str) -> Compare | None:
     if not percent and value.is_integer() and 1900 <= value <= 2100:
         return None
     return Compare(said=value, unit="%" if percent else "")
+
+
+# ---------------------------------------------------------------- amendments (design/TIKTOK-V2.md)
+#
+# A2 identity strip, A3 claim headline and positive question, A4 before/after fact,
+# A5 context line, A7 disclosure. Every string is a template or reviewed copy.
+
+STRIP_MAX_CHARS = 24  # "MILEI · 1 MAR 2026" fits with room; longer lines shorten by rule
+EVENT_MAX_CHARS = 32  # the optional second line; omitted (never cut) when longer
+HEADLINE_MAX_CHARS = 32  # inside the quotation marks
+HEADLINE_MIN_CHARS = 8
+HEADLINE_MAX_SKIPPED = 5  # words of the quote a headline may skip inside its span
+QUESTION_MAX_CHARS = 44
+QUESTION_MAX_WORDS = 9
+QUESTION_PREFIXES = ("¿es cierto que ", "¿es verdad que ")
+PERIOD_LABEL_MAX_CHARS = 16
+BA_VALUE_MAX_CHARS = 6
+CONTEXT_MAX_CHARS = 40
+DISCLOSURE = "Chequeo asistido por IA, revisado por una persona"
+SOURCES_NOTE = "Fuentes en el primer comentario"
+MONTHS = ("ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC")
+NEGATIONS = {"no", "nunca", "ni", "tampoco", "jamás", "jamas", "nadie", "nada", "ningún", "ningun", "ninguno",
+             "ninguna", "sin"}
+_LEADING_CONNECTORS = {"que", "y", "e", "pero", "porque", "además", "ademas", "o", "pues", "entonces"}
+
+
+def fold(text: str) -> str:
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def tokens(text: str) -> list[str]:
+    """Lowercase, accent-free words (digits kept), punctuation dropped."""
+
+    return re.findall(r"[a-zñ0-9]+(?:[.,][0-9]+)*", fold(text))
+
+
+# ---- identity strip (A2)
+
+
+def short_name(cards: CardsFile) -> str:
+    """The name on the strip: `context.speaker_short`, else the last word of the speaker's name."""
+
+    context = cards.context
+    if context.speaker_short.strip():
+        return " ".join(context.speaker_short.split()).upper()
+    name = context.speaker.strip()
+    if not name:
+        card = lead_card(cards)
+        name = cards.speakers.get(card.speaker_id, "").strip() if card is not None else ""
+    words = name.split()
+    return words[-1].upper() if words else ""
+
+
+def date_variants(value: str) -> list[str]:
+    """The statement date from longest to shortest: `1 MAR 2026`, `MAR 2026`, `2026`."""
+
+    value = " ".join(value.split())
+    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", value)
+    if match:
+        year, month, day = (int(part) for part in match.groups())
+        if 1 <= month <= 12:
+            return [f"{day} {MONTHS[month - 1]} {year}", f"{MONTHS[month - 1]} {year}", str(year)]
+    if not value:
+        return []
+    out = [value.upper()]
+    year = re.search(r"\b(19|20)\d\d\b", value)
+    if year and year.group(0) != value:
+        out.append(year.group(0))
+    return out
+
+
+def identity_line(cards: CardsFile) -> str:
+    """`MILEI · 1 MAR 2026`, always within STRIP_MAX_CHARS: shorten the date, then the name. Never dropped."""
+
+    name = short_name(cards)
+    dates = date_variants(cards.context.date)
+    if name and dates:
+        for date in dates:
+            line = f"{name} · {date}"
+            if visible(line) <= STRIP_MAX_CHARS:
+                return line
+        date = dates[-1]
+        room = max(4, STRIP_MAX_CHARS - len(date) - 3)
+        return f"{name[: room - 1].rstrip()}. · {date}" if len(name) > room else f"{name} · {date}"
+    if name:
+        return name if len(name) <= STRIP_MAX_CHARS else name[: STRIP_MAX_CHARS - 1].rstrip() + "."
+    if dates:
+        return next((d for d in dates if len(d) <= STRIP_MAX_CHARS), dates[-1][:STRIP_MAX_CHARS])
+    return ""
+
+
+def event_line(cards: CardsFile) -> str:
+    event = " ".join(cards.context.event.split())
+    return event if event and visible(event) <= EVENT_MAX_CHARS else ""
+
+
+def identity_problems(cards: CardsFile) -> list[str]:
+    notes = []
+    if not short_name(cards):
+        notes.append("identity strip has no speaker name: pass --speaker (or set context.speaker_short)")
+    if not date_variants(cards.context.date):
+        notes.append("identity strip has no date: pass --date YYYY-MM-DD so viewers see when it was said")
+    event = " ".join(cards.context.event.split())
+    if event and not event_line(cards):
+        notes.append(f"the event ({event!r}) is over {EVENT_MAX_CHARS} characters; the strip shows no second line")
+    return notes
+
+
+# ---- the claim headline (A3)
+
+
+def check_headline(text: str, quote: str) -> str | None:
+    """Why `text` cannot be the claim headline for `quote`, or None.
+
+    The headline may shorten the quote but not change it: its words must appear in the
+    quote in the same order (accents and case aside), it may skip at most
+    HEADLINE_MAX_SKIPPED words inside the span it covers, and it must keep every negation
+    of that span (and not start right after one), so the polarity cannot flip."""
+
+    text = " ".join(text.split()).strip("«»\"“” ")
+    if not text:
+        return "empty headline"
+    if visible(text) > HEADLINE_MAX_CHARS:
+        return f"headline is {visible(text)} characters (limit {HEADLINE_MAX_CHARS})"
+    if visible(text) < HEADLINE_MIN_CHARS:
+        return f"headline is under {HEADLINE_MIN_CHARS} characters"
+    head, said = tokens(text), tokens(quote)
+    if not head:
+        return "headline has no words"
+    matched: list[int] = []
+    j = len(said) - 1
+    for token in reversed(head):
+        while j >= 0 and said[j] != token:
+            j -= 1
+        if j < 0:
+            return f"headline word {token!r} is not in the quote (in that order)"
+        matched.append(j)
+        j -= 1
+    matched.reverse()
+    first, last = matched[0], matched[-1]
+    skipped = (last - first + 1) - len(matched)
+    if skipped > HEADLINE_MAX_SKIPPED:
+        return f"headline skips {skipped} words of the quote (limit {HEADLINE_MAX_SKIPPED})"
+    span = said[first:last + 1]
+    if sum(t in NEGATIONS for t in span) != sum(t in NEGATIONS for t in head):
+        return "headline drops or adds a negation of the quote"
+    if first > 0 and said[first - 1] in NEGATIONS and head[0] not in NEGATIONS:
+        return f"headline starts right after a negation ({said[first - 1]!r}) it leaves out"
+    return None
+
+
+def template_headline(card: Card) -> str:
+    """A verbatim headline from the quote by rule: the clause closest to the claim, from its last
+    negation, without a leading connector, within HEADLINE_MAX_CHARS. "" when none passes."""
+
+    quote = " ".join(card.quote.split())
+    clauses = [c.strip() for c in re.split(r"[,;:]|\s(?=sino\b)", quote) if c.strip()]
+    claim_words = {t for t in tokens(card.claim or quote) if len(t) > 3}
+    candidates: list[tuple[int, int, str]] = []
+    for clause in clauses:
+        words = clause.split()
+        negs = [i for i, w in enumerate(words) if fold(w).strip(".,;:¿?¡!\"«»") in NEGATIONS]
+        if negs:
+            words = words[negs[-1]:]
+        while len(words) > 1 and fold(words[0]).strip(".,;:¿?¡!") in _LEADING_CONNECTORS:
+            words = words[1:]
+        text = " ".join(words).strip(" .,;:¿?¡!\"«»")
+        while visible(text) > HEADLINE_MAX_CHARS and len(words) > 2:
+            words = words[:-1]
+            text = " ".join(words).strip(" .,;:¿?¡!\"«»")
+        if not text:
+            continue
+        text = text[0].upper() + text[1:]
+        if check_headline(text, quote) is None:
+            overlap = len(set(tokens(text)) & claim_words)
+            candidates.append((-overlap, visible(text), text))
+    return min(candidates)[2] if candidates else ""
+
+
+def headline(cards: CardsFile) -> str:
+    written = " ".join(cards.editorial.headline.split()).strip("«»\"“” ")
+    if written:
+        return written
+    card = lead_card(cards)
+    return template_headline(card) if card is not None else ""
+
+
+def claim_kicker(cards: CardsFile) -> str:
+    name = short_name(cards)
+    return f"{name}:" if name else ""
+
+
+def headline_problem(cards: CardsFile) -> str | None:
+    card = lead_card(cards)
+    if card is None:
+        return None
+    text = headline(cards)
+    if not text:
+        return "no claim headline passes the verbatim check; write editorial.headline from the quote"
+    problem = check_headline(text, card.quote)
+    return f"editorial.headline: {problem}" if problem else None
+
+
+# ---- the question alternative (A3)
+
+
+def default_question(cards: CardsFile) -> str:
+    text = headline(cards)
+    if text:
+        question = f"¿Es cierto que {text[0].lower() + text[1:]}?"
+        if visible(question) <= QUESTION_MAX_CHARS:
+            return question
+    return default_hook_question(lead_card(cards))
+
+
+def question_problem(text: str, *, model: bool = False) -> str | None:
+    """A question must not open on a negation ("¿No aumentó…?" makes FALSO a double negative).
+    From the model it must also ask whether the claim is true ("¿Es cierto que …?"), so the
+    verdict word answers it."""
+
+    text = " ".join(text.split())
+    if not text.startswith("¿") or not text.endswith("?"):
+        return "question needs ¿ and ?"
+    first = tokens(text)[:1]
+    if first and first[0] in NEGATIONS:
+        return "question opens on a negation; ask \"¿Es cierto que …?\" so the verdict answers it"
+    if visible(text) > QUESTION_MAX_CHARS or len(text.split()) > QUESTION_MAX_WORDS:
+        return f"question is over {QUESTION_MAX_WORDS} words or {QUESTION_MAX_CHARS} characters"
+    if model and not fold(text).startswith(tuple(fold(p) for p in QUESTION_PREFIXES)):
+        return "question does not ask whether the claim is true (\"¿Es cierto que …?\")"
+    return None
+
+
+def opening(cards: CardsFile) -> dict[str, str]:
+    """The opening and the claim bar: {"style", "kicker", "text"}."""
+
+    if cards.editorial.hook_style == "question":
+        return {"style": "question", "kicker": "", "text": hook_question(cards) or default_question(cards)}
+    text = headline(cards)
+    if not text:
+        card = lead_card(cards)
+        text = short_text(card.quote, HEADLINE_MAX_CHARS) if card is not None else ""
+    return {"style": "claim", "kicker": claim_kicker(cards), "text": f"«{text}»" if text else ""}
+
+
+# ---- before/after (A4) and context (A5)
+
+
+def before_after(card: Card) -> dict | None:
+    """{"before": {"period", "value"}, "after": {...}} for the screen, or None when not drawable."""
+
+    ba = card.before_after
+    if ba is None or card.verdict == "uncertain" or ba.problem():
+        return None
+    names = {s.name.strip().lower() for s in card.sources}
+    if card.primary_source is not None and card.primary_source.name.strip():
+        names.add(card.primary_source.name.strip().lower())
+    if ba.source.strip().lower() not in names:
+        return None
+    unit = ba.unit.strip()
+    return {
+        "before": {"period": " ".join(ba.before.period.split()), "value": value_text(ba.before.value, unit)},
+        "after": {"period": " ".join(ba.after.period.split()), "value": value_text(ba.after.value, unit)},
+    }
+
+
+def before_after_problem(card: Card) -> str | None:
+    ba = card.before_after
+    if ba is None:
+        return None
+    problem = ba.problem()
+    if problem:
+        return f"{card.id} before_after {problem}; the card shows its explanation"
+    if card.verdict == "uncertain":
+        return f"{card.id} before_after is not drawn for an uncertain verdict"
+    if before_after(card) is None:
+        return f"{card.id} before_after.source is not one of the card's sources; the card shows its explanation"
+    return None
+
+
+def context_line(card: Card) -> str | None:
+    beat = card.context_beat
+    if beat is None or not beat.text.strip():
+        return None
+    return f"{beat.label}: {' '.join(beat.text.split())}"
+
+
+def fact_kind(card: Card) -> str:
+    if before_after(card) is not None:
+        return "before_after"
+    if pair(card) is not None:
+        return "pair"
+    return "text"
+
+
+def credit_line(card: Card) -> str | None:
+    """The source line. With a before/after comparison the periods are on the values, so the
+    line names the producer and the program only ("Fuente: INDEC (EPH)")."""
+
+    if fact_kind(card) == "before_after" and credit_kind(card) == "primary":
+        primary = card.primary_source
+        assert primary is not None
+        program = " ".join(primary.program.split())
+        line = f"Fuente: {primary.name.strip()}" + (f" ({program})" if program else "")
+        return line if visible(line) <= CREDIT_MAX_CHARS else f"Fuente: {primary.name.strip()}"
+    return credit(card)
+
+
+def amendment_problems(cards: CardsFile) -> list[str]:
+    """Copy checks for the amended design (identity, headline, question, before/after, context)."""
+
+    notes = list(identity_problems(cards))
+    if cards.editorial.hook and cards.included():
+        if cards.editorial.hook_style == "claim":
+            problem = headline_problem(cards)
+            if problem:
+                notes.append(problem)
+        else:
+            problem = question_problem(opening(cards)["text"])
+            if problem:
+                notes.append(f"editorial.hook_question: {problem}")
+    for card in cards.included():
+        problem = before_after_problem(card)
+        if problem:
+            notes.append(problem)
+        shown = before_after(card)
+        if shown:
+            for side in ("before", "after"):
+                if visible(shown[side]["period"]) > PERIOD_LABEL_MAX_CHARS:
+                    notes.append(f"{card.id} before_after.{side}.period is over {PERIOD_LABEL_MAX_CHARS} characters")
+                if visible(shown[side]["value"]) > BA_VALUE_MAX_CHARS:
+                    notes.append(f"{card.id} before_after.{side} value {shown[side]['value']!r} is over {BA_VALUE_MAX_CHARS} characters")
+        line = context_line(card)
+        if line and visible(line) > CONTEXT_MAX_CHARS:
+            notes.append(f"{card.id} context line is {visible(line)} characters, limit {CONTEXT_MAX_CHARS}: {line!r}")
+    series = " ".join(cards.editorial.series_mark.split())
+    if visible(series) > 12:
+        notes.append(f"editorial.series_mark is over 12 characters: {series!r}")
+    return notes
+
+
+ARTICLES = {
+    "INDEC": "el INDEC", "BCRA": "el BCRA", "FMI": "el FMI", "CEPAL": "la CEPAL", "Banco Mundial": "el Banco Mundial",
+    "OCDE": "la OCDE", "ONU": "la ONU", "Ministerio de Economía": "el Ministerio de Economía", "Casa Rosada": "la Casa Rosada",
+    "Boletín Oficial": "el Boletín Oficial", "Senado": "el Senado", "Corte Suprema": "la Corte Suprema",
+}
+_ORDINALS = {"1": "primer", "2": "segundo", "3": "tercer", "4": "cuarto"}
+
+
+def with_article(name: str) -> str:
+    """`INDEC` -> `el INDEC`; an unknown name as written."""
+
+    return ARTICLES.get(name.strip(), name.strip())
+
+
+def producer(card: Card) -> str:
+    """Who produced the decisive fact, else the first source; "" without sources."""
+
+    if card.primary_source is not None and card.primary_source.name.strip():
+        return card.primary_source.name.strip()
+    if card.before_after is not None and card.before_after.source.strip():
+        return card.before_after.source.strip()
+    return card.sources[0].name if card.sources else ""
+
+
+def spoken_period(period: str) -> str:
+    """`3.er trim. 2023` -> `el tercer trimestre de 2023`; other periods as `en ...`."""
+
+    text = " ".join(period.split())
+    match = re.fullmatch(r"([1-4])\s*(?:\.?\s*(?:er|ro|do|to|°|º))?\.?\s*trim(?:estre)?\.?\s*(?:de\s+)?(\d{4})", text, re.I)
+    if match:
+        return f"el {_ORDINALS[match.group(1)]} trimestre de {match.group(2)}"
+    match = re.fullmatch(r"([12])\s*(?:\.?\s*(?:er|do|°|º))?\.?\s*sem(?:estre)?\.?\s*(?:de\s+)?(\d{4})", text, re.I)
+    if match:
+        return f"el {'primer' if match.group(1) == '1' else 'segundo'} semestre de {match.group(2)}"
+    return text
+
+
+def spoken_value(text: str) -> str:
+    return text.replace(NNBSP + "%", " por ciento").replace(NBSP + "%", " por ciento").replace("%", " por ciento")
