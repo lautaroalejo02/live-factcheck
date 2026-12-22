@@ -106,9 +106,12 @@ function layoutCard(card) {
   let lastBase;
   if (card.bars) {
     const e = fit(card.explanation, 39, 36, 720, 798, 2, card.id + " explanation");
-    card.e = e; card.elh = Math.round(e.size * 1.2); card.eTop = 304;
+    // One line keeps the prototype rows (185, 241); two lines tighten the rows to stay under 410.
+    const two = e.lines.length > 1;
+    card.barY = two ? [178, 228] : [185, 241];
+    card.e = e; card.elh = Math.round(e.size * 1.2); card.eTop = two ? 286 : 304;
     lastBase = card.eTop + (e.lines.length - 1) * card.elh;
-    card.srcY = lastBase + 53;
+    card.srcY = lastBase + (two ? 46 : 53);
   } else {
     let e = fit(card.explanation, 47, 47, 750, 795, 2, "");
     if (e.lines.length > 2) e = fit(card.explanation, 44, 36, 750, 795, 3, card.id + " explanation");
@@ -117,7 +120,7 @@ function layoutCard(card) {
     card.srcY = lastBase + Math.round(70 + (e.size - 36) * 2.3);
   }
   card.s = fit(card.source, 32, 26, 700, 798, 1, card.id + " source");
-  card.verdictH = card.srcY + 31;
+  card.verdictH = card.srcY + (card.bars && card.e.lines.length > 1 ? 27 : 31);
   const tallest = Math.max(card.quoteH, card.verdictH);
   card.top = Math.max(PANEL_MIN_TOP, Math.min(PANEL_TOP, PANEL_MAX_BOTTOM - tallest));
   if (card.top + tallest > PANEL_MAX_BOTTOM) warnings.push(card.id + " evidence panel runs into the disclosure; shorten the explanation");
@@ -224,7 +227,7 @@ function evidence(card, f) {
       if (card.bars) {
         const B = card.bars;
         [0, 1].forEach((j) => {
-          const y = 185 + j * 56;
+          const y = card.barY[j];
           type(B.labels[j], 36, y, 34, muted, 650, 180);
           box(224, y - 25, 401, 23, line, 10);
           const grow = LM ? 1 : ease(age, 8 + 3 * j, 13);
@@ -332,6 +335,9 @@ function draw(f, cover = false) {
   } else summary(f);
   header(f, cover, current);
   disclosure();
+  // Keep one corner pixel (under the platform UI) transparent: Chrome drops the alpha
+  // channel from fully opaque captures, and ffmpeg must see one pixel format throughout.
+  c.clearRect(0, 0, 1, 1);
 }
 
 function recorder() {

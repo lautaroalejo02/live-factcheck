@@ -210,7 +210,10 @@ def ffmpeg_command(
     fps = timeline.fps
     total_s = timeline.total_frames / fps
     command = [ffmpeg, "-y", "-v", "error", "-stats", "-t", f"{timeline.duration_ms / 1000:.3f}", "-i", str(video)]
-    command += ["-framerate", str(fps), "-start_number", "0", "-i", sequence]
+    # Chrome writes fully opaque captures without an alpha channel (the scene keeps one
+    # pixel transparent to avoid that). A pixel format change would otherwise rebuild the
+    # whole graph mid-stream, restarting the audio chain; with -reinit_filter 0 it fails.
+    command += ["-reinit_filter", "0", "-framerate", str(fps), "-start_number", "0", "-i", sequence]
     index = 2
     cue_input = silence_input = None
     if cues_wav is not None:

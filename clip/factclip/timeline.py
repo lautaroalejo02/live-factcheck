@@ -94,6 +94,11 @@ _NUMBER_WORDS = {
     "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos",
     "mil", "millón", "millones", "por",
 }
+# A caption page does not end on these when it can move them to the next page.
+_FUNCTION_WORDS = {
+    "a", "al", "con", "de", "del", "el", "en", "la", "las", "lo", "los", "por", "para", "que", "se", "sin",
+    "su", "sus", "un", "una", "y", "o", "e", "ni", "mi", "tu", "le", "les", "nos", "me", "te",
+}
 
 # Sound cues: peak offset (dB) from the speech peak, after loudness calibration.
 CUE_LEVELS = {"whoosh": -18.0, "impact_hold": -10.0, "impact": -16.0, "tick_low": -21.0, "tick_high": -21.0, "chime": -18.0}
@@ -239,8 +244,12 @@ def group_words(texts: list[str], gaps: list[bool]) -> list[list[int]]:
             full = len(current) >= CAPTION_MAX_WORDS or chars > CAPTION_MAX_CHARS
             phrase = len(current) >= 2 and _PHRASE_END.search(texts[current[-1]])
             if gaps[i] or phrase or (full and not (together and len(current) < CAPTION_MAX_WORDS + 1)):
+                carry: list[int] = []
+                if not gaps[i] and not phrase:
+                    while len(current) > 2 and texts[current[-1]].lower() in _FUNCTION_WORDS:
+                        carry.insert(0, current.pop())
                 pages.append(current)
-                current = []
+                current = carry
         current.append(i)
     if current:
         pages.append(current)
