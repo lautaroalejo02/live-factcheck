@@ -35,7 +35,7 @@ VERDICT_LABELS: dict[str, str] = {
 # Above these lengths text still renders (the scene shrinks the type), but it is
 # hard to read on a phone in the few seconds a card is on screen.
 QUOTE_SOFT_LIMIT = 140
-EXPLANATION_SOFT_LIMIT = 160
+EXPLANATION_SOFT_LIMIT = 150
 MIN_CARD_MS = 400
 
 # Short names for the sources the fact lane ranks first (providers/source_priority.py).
@@ -43,6 +43,7 @@ KNOWN_SOURCE_NAMES: dict[str, str] = {
     "indec.gob.ar": "INDEC",
     "bcra.gob.ar": "BCRA",
     "argentina.gob.ar": "Argentina.gob.ar",
+    "casarosada.gob.ar": "Casa Rosada",
     "boletinoficial.gob.ar": "Boletín Oficial",
     "datos.gob.ar": "datos.gob.ar",
     "hcdn.gob.ar": "Diputados",
@@ -166,12 +167,15 @@ class Card(_Strict):
     quote: str
     claim: str = ""
     verdict: Verdict
-    explanation: str
+    explanation: str  # the on-screen copy (analyze's video-copy step writes a short one)
     sources: list[Source] = Field(default_factory=list)
     # Optional, reviewed copy for the motion design. Empty means a template default.
     topic: str = ""
     compare: Compare | None = None
     # Informational: what the pipeline produced. Render does not read these.
+    pipeline_explanation: str = ""  # the fact-check's full explanation, for the reviewer
+    copy_note: str = ""  # how the on-screen explanation/topic/compare were written
+    selection: str = ""  # why analyze included or dropped the card
     confidence: float | None = Field(default=None, ge=0, le=1)
     escalated: bool | None = None
     utterance_id: str = ""
@@ -207,6 +211,23 @@ class Editorial(_Strict):
     cta: str = ""
     freeze: bool = True
     punch: bool = True
+    # Pacing (seconds). Each explanation stays up for max(read_min_s, words x
+    # read_s_per_word) after its stamp. When the findings would keep the last frame
+    # held longer than max_overrun_s after the clip ends, every reading time is cut
+    # by the same factor, never below read_floor_s. The recap comes after that.
+    read_min_s: float = Field(default=2.5, ge=0.5, le=30)
+    read_s_per_word: float = Field(default=0.4, ge=0, le=5)
+    max_overrun_s: float = Field(default=6.0, ge=0, le=600)
+    read_floor_s: float = Field(default=1.5, ge=0.5, le=30)
+
+
+class ClipContext(_Strict):
+    """Who is speaking and when, as the person running analyze confirmed it (--speaker etc.)."""
+
+    speaker: str = ""
+    speaker_role: str = ""
+    date: str = ""
+    event: str = ""
 
 
 class CardsFile(_Strict):
@@ -220,6 +241,7 @@ class CardsFile(_Strict):
     cards: list[Card]
     transcript: list[Turn]
     editorial: Editorial = Field(default_factory=Editorial)
+    context: ClipContext = Field(default_factory=ClipContext)
     warnings: list[str] = Field(default_factory=list)
     reference: Reference | None = None
 

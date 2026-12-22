@@ -11,6 +11,13 @@ Providers:
 - `live`: `build_live_lanes(settings)`, the same lanes the live socket uses,
   configured from the environment / `.env` exactly as the backend is.
 - `auto` (default): `live` when `TRIAGE_PROVIDER` is not `mock`, else `mock`.
+
+Offline there is no latency budget, so analyze escalates every verdict
+(`FACTCHECK_ESCALATE_ALL` on a copy of the settings; the live socket keeps it
+off): every card gets the reasoning model's explanation, never the fast lane's
+placeholder. `prepare_for_video` then runs after the pipeline (and after a
+queue item is linked): the speaker context, the card ranking
+(`selection.py`) and the short on-screen copy (`videocopy.py`).
 """
 
 from __future__ import annotations
@@ -32,10 +39,12 @@ from live_factcheck.providers.factory import build_live_lanes
 from live_factcheck.providers.mock import UtteranceGold
 from live_factcheck.session import services_from_lanes
 
-from factclip.cards import Card, CardsFile, Source, VideoInfo, source_name
+from factclip.cards import Card, CardsFile, ClipContext, Source, VideoInfo, source_name
 from factclip.editorial import prefill_compare
 from factclip.media import MediaInfo, extract_audio, probe
+from factclip.selection import apply_context, rank_cards
 from factclip.transcript import Transcript, Turn, locate_quote, transcript_from_batch
+from factclip.videocopy import ChatClient, CopyReport, chat_client_for, write_video_copy
 
 
 @dataclass
@@ -187,7 +196,10 @@ async def analyze(
     transcript: Transcript | None = None,
     providers: str = "auto",
     ledger_path: str = ":memory:",
+    escalate_all: bool = True,
 ) -> AnalyzeResult:
+    if escalate_all:
+        settings = settings.model_copy(update={"factcheck_escalate_all": True})
     media = probe(video)
     if transcript is None:
         transcript = await transcribe(video, settings)
@@ -215,6 +227,37 @@ async def analyze(
         warnings=warnings,
     )
     return AnalyzeResult(cards=cards, transcript=transcript, warnings=warnings)
+
+
+async def prepare_for_video(
+    cards: CardsFile,
+    *,
+    settings: Settings,
+    context: ClipContext | None = None,
+    max_cards: int | None = None,
+    chat: ChatClient | None | str = "auto",
+) -> list[str]:
+    """Mutates `cards`: context and speaker name, ranking, on-screen copy. Returns warnings.
+
+    `chat="auto"` uses the configured chat provider when its key and model are set,
+    except with mock lanes, where no vendor is called. Pass a client (tests use
+    fakes) or None (template copy).
+    """
+
+    warnings: list[str] = []
+    apply_context(cards, context or ClipContext())
+    included = rank_cards(cards, max_cards)
+    dropped = len(cards.cards) - len(included)
+    if dropped:
+        warnings.append(f"{dropped} card(s) set to include: false by the ranking; see each card's `selection`")
+    if chat == "auto":
+        mock = cards.providers.get("lanes", "").startswith("mock")
+        chat = None if mock else chat_client_for(settings)
+    report: CopyReport = await write_video_copy(cards, chat)  # type: ignore[arg-type]
+    cards.providers["video_copy"] = report.origin
+    warnings.extend(report.warnings)
+    cards.warnings.extend(warnings)
+    return warnings
 
 
 def analyze_sync(*args, **kwargs) -> AnalyzeResult:

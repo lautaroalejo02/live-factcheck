@@ -14,7 +14,11 @@ Schedule per included card, in output frames:
   finding while the next speech is captioned"). Captions always follow speech.
 - `hit`: the verdict stamp. At least `AIR_FRAMES` after the quote's last word and
   `QUOTE_MIN_FRAMES` after the quote appeared. Never early; late only when waiting.
-- `ready`: `hit` + reveal + reading budget (75 frames or 12 per explanation word).
+- `ready`: `hit` + reveal + reading budget: max(`editorial.read_min_s`, words x
+  `editorial.read_s_per_word`), by default 75 frames or 12 per explanation word.
+  When the findings would hold the last frame more than `editorial.max_overrun_s`
+  after the source ends, every budget is cut by one factor, never below
+  `editorial.read_floor_s` (`plan_schedule`).
 - `leave`: the panel fades over the `PANEL_FADE` frames before the next quote or
   the recap.
 After the source ends the last frame holds until every finding has been read,
@@ -173,8 +177,31 @@ def plan_hold(
     return TimeMap(fps, frames, at, HOLD_FRAMES)
 
 
-def read_frames(card: Card) -> int:
-    return REVEAL_FRAMES + max(READ_MIN_FRAMES, READ_FRAMES_PER_WORD * len(card.explanation.split()))
+@dataclass(frozen=True)
+class Pacing:
+    read_min: int = READ_MIN_FRAMES
+    per_word: float = READ_FRAMES_PER_WORD
+    max_overrun: int = 180
+    floor: int = 45
+
+    @classmethod
+    def from_editorial(cls, edit, fps: int = FPS) -> "Pacing":
+        return cls(
+            read_min=round(edit.read_min_s * fps),
+            per_word=edit.read_s_per_word * fps,
+            max_overrun=round(edit.max_overrun_s * fps),
+            floor=round(min(edit.read_floor_s, edit.read_min_s) * fps),
+        )
+
+
+def read_budget(card: Card, pacing: Pacing = Pacing()) -> int:
+    """Reading frames after the reveal, before any cap."""
+
+    return max(pacing.read_min, round(pacing.per_word * len(card.explanation.split())))
+
+
+def read_frames(card: Card, pacing: Pacing = Pacing()) -> int:
+    return REVEAL_FRAMES + read_budget(card, pacing)
 
 
 @dataclass
@@ -186,9 +213,14 @@ class Slot:
     leave: int = 0
 
 
-def schedule(cards: list[Card], timemap: TimeMap) -> tuple[list[Slot], int]:
-    """Slots for the included cards (in order) and the frame the recap starts."""
+def schedule(cards: list[Card], timemap: TimeMap, budgets: list[int] | None = None) -> tuple[list[Slot], int]:
+    """Slots for the included cards (in order) and the frame the recap starts.
 
+    `budgets` are the reading frames per card after the reveal (default: `read_budget`).
+    """
+
+    if budgets is None:
+        budgets = [read_budget(card) for card in cards]
     slots: list[Slot] = []
     previous_ready: int | None = None
     for card in cards:
@@ -197,7 +229,7 @@ def schedule(cards: list[Card], timemap: TimeMap) -> tuple[list[Slot], int]:
         appear = start if previous_ready is None else max(start, previous_ready + PANEL_FADE)
         if appear > start:
             hit = max(hit, appear + QUOTE_MIN_FRAMES)
-        slot = Slot(card.id, appear, hit, hit + read_frames(card))
+        slot = Slot(card.id, appear, hit, hit + REVEAL_FRAMES + budgets[len(slots)])
         slots.append(slot)
         previous_ready = slot.ready
     end_start = timemap.output_frames
@@ -206,6 +238,47 @@ def schedule(cards: list[Card], timemap: TimeMap) -> tuple[list[Slot], int]:
     for index, slot in enumerate(slots):
         slot.leave = slots[index + 1].appear if index + 1 < len(slots) else end_start
     return slots, end_start
+
+
+@dataclass
+class PacingInfo:
+    natural_overrun: int  # frames the last frame would be held with full reading times
+    overrun: int  # frames it is held after the cap
+    cap: int
+    factor: float  # 1.0 when no budget was cut
+    over_cap: bool  # still over the cap with every budget at the floor
+    budgets: list[int] = field(default_factory=list)
+    natural_budgets: list[int] = field(default_factory=list)
+
+
+def plan_schedule(cards: list[Card], timemap: TimeMap, pacing: Pacing = Pacing()) -> tuple[list[Slot], int, PacingInfo]:
+    """`schedule` with the overrun cap: cut every reading budget by one factor until the held tail fits."""
+
+    natural = [read_budget(card, pacing) for card in cards]
+    slots, end_start = schedule(cards, timemap, natural)
+    natural_overrun = max(0, end_start - timemap.output_frames)
+    info = PacingInfo(natural_overrun, natural_overrun, pacing.max_overrun, 1.0, False, natural, natural)
+    if natural_overrun <= pacing.max_overrun:
+        return slots, end_start, info
+
+    def budgets_at(k: float) -> list[int]:
+        return [max(min(pacing.floor, b), round(b * k)) for b in natural]
+
+    def overrun_at(k: float) -> tuple[int, list[Slot], int]:
+        trial_slots, trial_end = schedule(cards, timemap, budgets_at(k))
+        return max(0, trial_end - timemap.output_frames), trial_slots, trial_end
+
+    low, high = 0.0, 1.0
+    for _ in range(20):
+        mid = (low + high) / 2
+        if overrun_at(mid)[0] <= pacing.max_overrun:
+            low = mid
+        else:
+            high = mid
+    overrun, slots, end_start = overrun_at(low)
+    info.overrun, info.factor, info.budgets = overrun, low, budgets_at(low)
+    info.over_cap = overrun > pacing.max_overrun
+    return slots, end_start, info
 
 
 @dataclass
@@ -373,6 +446,7 @@ class Timeline:
     cues: list[Cue]
     series: str
     cover_source_frame: int
+    pacing: PacingInfo | None = None
 
     @property
     def frame_count(self) -> int:
@@ -413,7 +487,7 @@ def build_timeline(
     words = words_of(cards_file.transcript, duration)
     edit = cards_file.editorial
     timemap = plan_hold(included, words, frames, fps, enabled=edit.freeze and not low_motion)
-    slots, end_start = schedule(included, timemap)
+    slots, end_start, pacing_info = plan_schedule(included, timemap, Pacing.from_editorial(edit, fps))
     captions = caption_pages(cards_file.transcript, timemap, duration)
 
     total_cards = len(included)
@@ -514,4 +588,43 @@ def build_timeline(
         cues=plan_cues(slots, bars_flags, hold_card, hook is not None, end_start, total),
         series=editorial.series(cards_file),
         cover_source_frame=cover_frame,
+        pacing=pacing_info,
     )
+
+
+def describe_length(timeline: Timeline) -> list[str]:
+    """Lines for the review printout: how long the video is and where the time goes."""
+
+    fps = timeline.fps
+    tm = timeline.timemap
+
+    def sec(frames: int) -> str:
+        return f"{frames / fps:.1f} s"
+
+    held = timeline.end_start - tm.output_frames
+    recap = timeline.total_frames - timeline.end_start
+    parts = [f"{sec(tm.source_frames)} clip"]
+    if tm.hold_frames:
+        parts.append(f"{sec(tm.hold_frames)} freeze at the first verdict")
+    if held > 0:
+        parts.append(f"{sec(held)} last frame held for reading")
+    parts.append(f"{sec(recap)} recap")
+    lines = [f"{sec(timeline.total_frames)} ({timeline.total_frames} frames) = " + " + ".join(parts)]
+    info = timeline.pacing
+    if info is None or not info.budgets:
+        return lines
+    reads = ", ".join(f"{card['id']} {b / fps:.1f} s" for card, b in zip(timeline.cards, info.budgets))
+    lines.append(f"reading time per finding after its stamp: {reads}")
+    if info.factor < 1.0:
+        lines.append(
+            f"reading times cut to {info.factor:.0%} so the held tail stays under {sec(info.cap)} "
+            f"(it would have been {sec(info.natural_overrun)}); editorial.max_overrun_s sets the cap"
+        )
+    if info.over_cap:
+        lines.append(
+            f"still {sec(info.overrun)} of held tail with every reading time at the floor: drop a finding "
+            "(include: false) or shorten the explanations"
+        )
+    elif held > 0 and info.factor == 1.0:
+        lines.append("the last finding needs reading time after the clip ends; shorter copy shortens the tail")
+    return lines

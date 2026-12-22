@@ -253,15 +253,13 @@ def cover_time_ms(cards: CardsFile) -> int:
     included = cards.included()
     if not included:
         return 0
-    try:
-        from factclip.timeline import schedule
+    from factclip.timeline import build_timeline
 
-        timings = schedule(included, cards.video.duration_ms)
-        verdict_at = timings[0].verdict_at
-    except Exception:  # the scene timing may change; fall back to the documented rule
-        card = included[0]
-        verdict_at = max(card.end_ms, card.start_ms + 1200) + 300
-    return min(verdict_at + COVER_SETTLE_MS, max(0, cards.video.duration_ms - 100))
+    # The render's own timeline, on the output clock (it includes the freeze at the stamp).
+    timeline = build_timeline(cards)
+    verdict_at = round(timeline.slots[0].hit * 1000 / timeline.fps)
+    rendered_ms = round(timeline.total_frames * 1000 / timeline.fps)
+    return min(verdict_at + COVER_SETTLE_MS, max(0, rendered_ms - 100))
 
 
 def measure_loudness(video: Path) -> dict | None:
