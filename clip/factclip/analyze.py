@@ -17,7 +17,14 @@ Offline there is no latency budget, so analyze escalates every verdict
 off): every card gets the reasoning model's explanation, never the fast lane's
 placeholder. `prepare_for_video` then runs after the pipeline (and after a
 queue item is linked): the speaker context, the card ranking
-(`selection.py`) and the short on-screen copy (`videocopy.py`).
+(`selection.py`), the short on-screen copy (`videocopy.py`) and the period checks
+(`period.py`).
+
+Speaker context (`ClipContext`: name, role, statement date, event, country, term start,
+a free note) is optional. When given it goes to `Pipeline(context=...)`, so claim
+extraction writes the subject and the date into each standalone claim and the evidence
+judge and the escalation step weigh sources against the statement date. Without it the
+pipeline behaves exactly as the live socket does.
 """
 
 from __future__ import annotations
@@ -35,14 +42,17 @@ from live_factcheck.ledger import Ledger
 from live_factcheck.pipeline import LaneServices, Pipeline, services_for_fixture
 from live_factcheck.protocol import AlertCard, ErrorMessage
 from live_factcheck.providers.elevenlabs_batch import ElevenLabsBatchTranscriber
+from live_factcheck.providers.base import FactChecker, FactCheckRequest, FactCheckResult
 from live_factcheck.providers.factory import build_live_lanes
 from live_factcheck.providers.mock import UtteranceGold
 from live_factcheck.session import services_from_lanes
+from live_factcheck.statement_context import StatementContext, parse_statement_date
 
 from factclip.cards import Card, CardsFile, ClipContext, Source, VideoInfo, source_name
 from factclip.editorial import prefill_compare
 from factclip.media import MediaInfo, extract_audio, probe
-from factclip.selection import apply_context, rank_cards
+from factclip.period import evidence_dates, period_flags
+from factclip.selection import VIDEO_MIN_CONFIDENCE, apply_context, rank_cards
 from factclip.transcript import Transcript, Turn, locate_quote, transcript_from_batch
 from factclip.videocopy import ChatClient, CopyReport, chat_client_for, write_video_copy
 
@@ -84,7 +94,20 @@ def services_for(transcript: Transcript, settings: Settings, providers: str) -> 
     return services_from_lanes(build_live_lanes(settings))
 
 
-def card_from_alert(alert: AlertCard, turns: dict[str, Turn], index: int) -> Card:
+class RecordingFactChecker(FactChecker):
+    """Passes every check through and keeps the rendered evidence of each claim, for the period checks."""
+
+    def __init__(self, inner: FactChecker, evidence: dict[str, str]) -> None:
+        self.inner = inner
+        self.evidence = evidence
+
+    async def check(self, request: FactCheckRequest) -> FactCheckResult:
+        result = await self.inner.check(request)
+        self.evidence[request.claim] = result.evidence
+        return result
+
+
+def card_from_alert(alert: AlertCard, turns: dict[str, Turn], index: int, evidence: str = "") -> Card:
     turn = turns.get(alert.utterance_id)
     start_ms, end_ms = (alert.start_ms, alert.end_ms)
     if turn is not None:
@@ -109,6 +132,7 @@ def card_from_alert(alert: AlertCard, turns: dict[str, Turn], index: int) -> Car
         confidence=round(alert.confidence, 3),
         escalated=alert.escalated,
         utterance_id=alert.utterance_id,
+        evidence_dates=evidence_dates(evidence),
     )
 
 
@@ -118,12 +142,13 @@ async def run_pipeline(
     services: LaneServices,
     *,
     ledger_path: str = ":memory:",
+    context: StatementContext | None = None,
 ) -> tuple[list[AlertCard], list[str]]:
     """Feed every turn through the replay path. Returns fact-check cards and lane warnings."""
 
     ledger = Ledger(ledger_path)
     try:
-        pipeline = Pipeline(settings, ledger)
+        pipeline = Pipeline(settings, ledger, context=context)
         alerts: list[AlertCard] = []
         warnings: list[str] = []
         session_id = f"clip-{uuid.uuid4().hex[:8]}"
@@ -145,9 +170,15 @@ def build_cards(
     video_path: str,
     providers: dict[str, str],
     warnings: list[str],
+    evidence: dict[str, str] | None = None,
+    context: ClipContext | None = None,
 ) -> CardsFile:
     turns = {turn.utterance_id: turn for turn in transcript.turns}
-    cards = [card_from_alert(alert, turns, index) for index, alert in enumerate(alerts, start=1)]
+    evidence = evidence or {}
+    cards = [
+        card_from_alert(alert, turns, index, evidence.get(alert.standalone_claim or "", ""))
+        for index, alert in enumerate(alerts, start=1)
+    ]
     width, height = media.display_size
     # Gold is test data for the mock providers; it does not belong in the review file.
     clean_turns = [turn.model_copy(update={"gold": None}) for turn in transcript.turns]
@@ -160,6 +191,7 @@ def build_cards(
         cards=cards,
         transcript=clean_turns,
         warnings=warnings,
+        context=context or ClipContext(),
     )
 
 
@@ -197,6 +229,7 @@ async def analyze(
     providers: str = "auto",
     ledger_path: str = ":memory:",
     escalate_all: bool = True,
+    context: ClipContext | None = None,
 ) -> AnalyzeResult:
     if escalate_all:
         settings = settings.model_copy(update={"factcheck_escalate_all": True})
@@ -216,7 +249,15 @@ async def analyze(
     if late:
         warnings.append(f"turns start after the video ends: {', '.join(late)}")
     services = services_for(transcript, settings, chosen)
-    alerts, lane_warnings = await run_pipeline(transcript, settings, services, ledger_path=ledger_path)
+    evidence: dict[str, str] = {}
+    services.factchecker = RecordingFactChecker(services.factchecker, evidence)
+    alerts, lane_warnings = await run_pipeline(
+        transcript,
+        settings,
+        services,
+        ledger_path=ledger_path,
+        context=context.statement_context() if context is not None else None,
+    )
     warnings.extend(lane_warnings)
     cards = build_cards(
         transcript,
@@ -225,6 +266,8 @@ async def analyze(
         video_path=str(video),
         providers=provider_summary(settings, chosen, asr),
         warnings=warnings,
+        evidence=evidence,
+        context=context,
     )
     return AnalyzeResult(cards=cards, transcript=transcript, warnings=warnings)
 
@@ -235,9 +278,13 @@ async def prepare_for_video(
     settings: Settings,
     context: ClipContext | None = None,
     max_cards: int | None = None,
+    min_confidence: float = VIDEO_MIN_CONFIDENCE,
     chat: ChatClient | None | str = "auto",
 ) -> list[str]:
-    """Mutates `cards`: context and speaker name, ranking, on-screen copy. Returns warnings.
+    """Mutates `cards`: context and speaker name, ranking, on-screen copy, period flags. Returns warnings.
+
+    `context` defaults to the one analyze stored in `cards.context`. A card below
+    `min_confidence` is not included by default (its `selection` says so).
 
     `chat="auto"` uses the configured chat provider when its key and model are set,
     except with mock lanes, where no vendor is called. Pass a client (tests use
@@ -245,8 +292,8 @@ async def prepare_for_video(
     """
 
     warnings: list[str] = []
-    apply_context(cards, context or ClipContext())
-    included = rank_cards(cards, max_cards)
+    apply_context(cards, context or cards.context)
+    included = rank_cards(cards, max_cards, min_confidence)
     dropped = len(cards.cards) - len(included)
     if dropped:
         warnings.append(f"{dropped} card(s) set to include: false by the ranking; see each card's `selection`")
@@ -256,8 +303,31 @@ async def prepare_for_video(
     report: CopyReport = await write_video_copy(cards, chat)  # type: ignore[arg-type]
     cards.providers["video_copy"] = report.origin
     warnings.extend(report.warnings)
+    warnings.extend(flag_periods(cards))
     cards.warnings.extend(warnings)
     return warnings
+
+
+def flag_periods(cards: CardsFile) -> list[str]:
+    """Mutates `cards`: fills `period_flags` on every card. Returns clip-level warnings.
+
+    Needs a parseable statement date to compare dates; without one it says so once and
+    flags only unresolved references in the claims.
+    """
+
+    context = cards.context
+    given = context.statement_context() is not None
+    statement = parse_statement_date(context.date)
+    for card in cards.cards:
+        card.period_flags = period_flags(card, statement, term_start=context.term_start) if given else []
+    if given and statement is None:
+        return [
+            "no statement date (--date YYYY-MM-DD): the periods of the evidence were not checked against it"
+            + (f"; {context.date!r} is not a calendar date" if context.date.strip() else "")
+        ]
+    if not given:
+        return ["no speaker context given (--speaker, --date, ...): claims were searched without whose term or which period"]
+    return []
 
 
 def analyze_sync(*args, **kwargs) -> AnalyzeResult:

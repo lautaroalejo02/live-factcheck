@@ -12,7 +12,10 @@ Ranking, strongest first:
 - a specific claim: a figure, a date or period, a named institution;
 - a generic or doctrinal statement goes last.
 Ties keep the clip order. A card whose verdict never went through escalation
-(its explanation is the fast lane's placeholder) is never included by default.
+(its explanation is the fast lane's placeholder) is never included by default,
+and neither is a card whose confidence is below `min_confidence` (0.75 unless
+`--min-confidence` says otherwise): a low-confidence verdict is a poor thing to
+publish as a finding. Both reasons are written to `selection`.
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ from dataclasses import dataclass
 from factclip.cards import Card, CardsFile, ClipContext
 
 CARDS_PER_45S = 3
+# A card below this confidence is not included by default. The reviewer can still set include: true.
+VIDEO_MIN_CONFIDENCE = 0.75
 
 _DIGIT = re.compile(r"\d")
 _NUMBER_WORDS = re.compile(
@@ -99,13 +104,26 @@ def assess(card: Card) -> Assessment:
     return Assessment(score, reasons, generic, placeholder)
 
 
-def rank_cards(cards: CardsFile, max_cards: int | None = None) -> list[str]:
+def low_confidence(card: Card, min_confidence: float) -> bool:
+    """True when the card has a confidence and it is below the minimum. No confidence (a hand-made card) passes."""
+
+    return card.confidence is not None and card.confidence < min_confidence
+
+
+def rank_cards(
+    cards: CardsFile,
+    max_cards: int | None = None,
+    min_confidence: float = VIDEO_MIN_CONFIDENCE,
+) -> list[str]:
     """Mutates `cards`: sets `include` and `selection` on every card. Returns the included ids."""
 
     limit = max_cards if max_cards is not None else max_cards_for(cards.video.duration_ms)
     limit = max(0, limit)
     assessed = [(card, assess(card)) for card in cards.cards]
-    has_specific = any(not a.generic and not a.placeholder for _, a in assessed)
+    # A card that cannot be included for its own sake must not make the others look generic.
+    has_specific = any(
+        not a.generic and not a.placeholder and not low_confidence(card, min_confidence) for card, a in assessed
+    )
     order = sorted(range(len(assessed)), key=lambda i: (-assessed[i][1].score, assessed[i][0].start_ms))
     included: list[str] = []
     for rank, index in enumerate(order, start=1):
@@ -113,6 +131,11 @@ def rank_cards(cards: CardsFile, max_cards: int | None = None) -> list[str]:
         why = ", ".join(a.reasons)
         if a.placeholder:
             card.include, card.selection = False, f"dropped: {why}. Re-run analyze with escalation available."
+        elif low_confidence(card, min_confidence):
+            card.include, card.selection = False, (
+                f"dropped: confidence {card.confidence:.2f} is below the {min_confidence:.2f} minimum for video "
+                f"inclusion (--min-confidence); rank {rank} ({why}). Set include: true to keep it after checking the evidence."
+            )
         elif a.generic and has_specific:
             card.include, card.selection = False, (
                 f"dropped: rank {rank} ({why}); a short video shows the specific claims. Set include: true to keep it."
@@ -174,18 +197,38 @@ def hook_kicker_for(context: ClipContext) -> str:
     return " · ".join(parts)
 
 
-def context_from_item(item, *, speaker: str | None, role: str | None, date: str | None, event: str | None) -> ClipContext:
-    """CLI values win; with a queue item, empty ones default from it (speaker, said_on, a short context)."""
+def context_from_item(
+    item,
+    *,
+    speaker: str | None,
+    role: str | None,
+    date: str | None,
+    event: str | None,
+    country: str | None = None,
+    term_start: str | None = None,
+    note: str | None = None,
+) -> ClipContext:
+    """CLI values win (an empty string clears one); with a queue item, unset ones default from it.
+
+    From the item: its speaker, `said_on` as the date, and its `context` sentence: a short one
+    (40 characters or less) is the event, a longer one is the free-text note.
+    """
 
     def pick(value: str | None, fallback: str) -> str:
         return value if value is not None else fallback
 
-    item_event = ""
-    if item is not None and item.context and len(item.context) <= 40:
-        item_event = item.context
+    item_event = item_note = ""
+    if item is not None and item.context:
+        if len(item.context) <= 40:
+            item_event = item.context
+        else:
+            item_note = item.context
     return ClipContext(
         speaker=pick(speaker, item.speaker if item is not None else ""),
         speaker_role=pick(role, ""),
         date=pick(date, item.said_on if item is not None else ""),
         event=pick(event, item_event),
+        country=pick(country, ""),
+        term_start=pick(term_start, ""),
+        note=pick(note, item_note),
     )

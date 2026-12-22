@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from live_factcheck.statement_context import StatementContext
+
 from factclip.jsonfmt import pretty_json
 from factclip.transcript import Turn
 
@@ -181,6 +183,11 @@ class Card(_Strict):
     utterance_id: str = ""
     note: str = ""
     external: ExternalRating | None = None
+    # Period check (informational). `evidence_dates` are the dates the search gave the
+    # sources the verdict was judged on; `period_flags` say why the evidence's period could
+    # not be confirmed against the statement date (see `factclip.period`). Render ignores both.
+    evidence_dates: list[str] = Field(default_factory=list)
+    period_flags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self) -> "Card":
@@ -222,12 +229,34 @@ class Editorial(_Strict):
 
 
 class ClipContext(_Strict):
-    """Who is speaking and when, as the person running analyze confirmed it (--speaker etc.)."""
+    """Who is speaking and when, as the person running analyze confirmed it (--speaker etc.).
+
+    Besides the hook kicker, it goes to claim extraction, the evidence judge and the
+    escalation step (`statement_context()`), so "nuestra gestión" or "el año pasado" become
+    an explicit subject and date before anything is searched.
+    """
 
     speaker: str = ""
     speaker_role: str = ""
     date: str = ""
     event: str = ""
+    country: str = ""
+    term_start: str = ""  # when the speaker's term began, free text; never guessed
+    note: str = ""  # free-text context, sent to the prompts as written
+
+    def statement_context(self) -> StatementContext | None:
+        """The backend's view of this context, or None when nothing was given."""
+
+        context = StatementContext(
+            speaker=self.speaker,
+            role=self.speaker_role,
+            date=self.date,
+            event=self.event,
+            country=self.country,
+            term_start=self.term_start,
+            note=self.note,
+        )
+        return None if context.is_empty() else context
 
 
 class CardsFile(_Strict):
@@ -298,6 +327,9 @@ def advisories(cards: CardsFile) -> list[str]:
             f"no card matches {cards.reference.publisher}'s checked statement; check the clip contains it "
             "(or the pipeline missed it)"
         )
+    for card in included:
+        for flag in card.period_flags:
+            notes.append(f"{card.id}: period not confirmed: {flag}")
     for left, right in zip(included, included[1:]):
         if right.start_ms < left.end_ms:
             notes.append(f"{left.id} and {right.id} overlap in time; the later card waits for the earlier one's reading time")

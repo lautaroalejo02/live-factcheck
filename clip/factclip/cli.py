@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from factclip.cards import VERDICT_LABELS, CardsFile, advisories, load_cards, save_cards
+from factclip.selection import VIDEO_MIN_CONFIDENCE
 from factclip.transcript import load_transcript, save_transcript
 
 
@@ -79,7 +80,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 
     from factclip.analyze import analyze, prepare_for_video
     from factclip.media import MediaError
-    from factclip.selection import context_from_item
+    from factclip.selection import VIDEO_MIN_CONFIDENCE, context_from_item
 
     try:
         video, original, item, trim_info = resolve_clip(args)
@@ -92,9 +93,21 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         return 2
     transcript = load_transcript(args.transcript) if args.transcript else None
     settings = Settings()
+    # Built before analyze: the context shapes claim extraction and the evidence check, so it
+    # cannot wait until the cards exist. With --item the empty fields default from the item.
+    context = context_from_item(
+        item, speaker=getattr(args, "speaker", None), role=getattr(args, "speaker_role", None),
+        date=getattr(args, "date", None), event=getattr(args, "event", None),
+        country=getattr(args, "country", None), term_start=getattr(args, "term_start", None),
+        note=getattr(args, "context", None),
+    )
+    min_confidence = getattr(args, "min_confidence", None)
+    min_confidence = VIDEO_MIN_CONFIDENCE if min_confidence is None else min_confidence
+    print(f"context for the checks: {describe_context(context)}")
     try:
         result = asyncio.run(
-            analyze(video, settings=settings, transcript=transcript, providers=args.providers, ledger_path=args.ledger)
+            analyze(video, settings=settings, transcript=transcript, providers=args.providers,
+                    ledger_path=args.ledger, context=context)
         )
     except (ProviderNotConfigured, ProviderUnavailable, MediaError) as exc:
         print(f"analyze failed: {exc}", file=sys.stderr)
@@ -113,12 +126,13 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         update_item(args.queue, item.id, status="analyzed", clip_path=str(original), workdir=str(out.parent.resolve()),
                     start=args.start if args.start is not None else item.start,
                     end=args.end if args.end is not None else item.end)
-    context = context_from_item(
-        item, speaker=getattr(args, "speaker", None), role=getattr(args, "speaker_role", None),
-        date=getattr(args, "date", None), event=getattr(args, "event", None),
-    )
     result.warnings.extend(
-        asyncio.run(prepare_for_video(result.cards, settings=settings, context=context, max_cards=getattr(args, "max_cards", None)))
+        asyncio.run(
+            prepare_for_video(
+                result.cards, settings=settings, context=context,
+                max_cards=getattr(args, "max_cards", None), min_confidence=min_confidence,
+            )
+        )
     )
     save_cards(result.cards, out)
     save_transcript(result.transcript, out.with_name("transcript.json"))
@@ -126,6 +140,17 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     for warning in result.warnings:
         print(f"warning: {warning}")
     return 0
+
+
+def describe_context(context) -> str:
+    """One line for the operator: what the checks will know about who said it and when."""
+
+    parts = [
+        ("speaker", context.speaker), ("role", context.speaker_role), ("date", context.date), ("event", context.event),
+        ("country", context.country), ("term start", context.term_start), ("note", context.note),
+    ]
+    given = [f"{label}: {value}" for label, value in parts if value.strip()]
+    return "; ".join(given) if given else "none (pass --speaker, --date, ... so claims name whose term and which period)"
 
 
 def _queue_status(cards: CardsFile, status: str, **fields: str) -> None:
@@ -146,6 +171,7 @@ def print_review(cards: CardsFile) -> None:
         print(f"            {ref.url}  [{ref.item_id}]" + (f"  trimmed {ref.trim}" if ref.trim else ""))
     if cards.providers:
         print("made with: " + ", ".join(f"{key}={value}" for key, value in cards.providers.items()))
+    print(f"context:    {describe_context(cards.context)}")
     for warning in cards.warnings:
         print(f"analyze warning: {warning}")
     print()
@@ -187,6 +213,11 @@ def print_review(cards: CardsFile) -> None:
             print(f"  compare:     said {c.said} / data {c.data} {c.unit} ({c.period or 'no period'}; {c.source or 'no source'})")
         if card.confidence is not None:
             print(f"  pipeline:    confidence {card.confidence:.2f}, escalated {card.escalated}")
+        if card.evidence_dates:
+            print(f"  evidence:    dated {', '.join(card.evidence_dates)}")
+        for flag in card.period_flags:
+            label = "PERIOD NOT CONFIRMED" if card.include else "period (dropped card)"
+            print(f"  {label}: {flag}")
         print()
     print_copy(cards)
     print_length(cards)
@@ -306,7 +337,9 @@ def motion_kwargs(args: argparse.Namespace) -> dict:
     }
 
 
-ANALYZE_CONTEXT_KEYS = ("speaker", "speaker_role", "date", "event", "max_cards")
+ANALYZE_CONTEXT_KEYS = (
+    "speaker", "speaker_role", "date", "event", "country", "term_start", "context", "max_cards", "min_confidence",
+)
 
 
 def analyzed_video(cards: CardsFile, original: Path) -> Path:
@@ -514,6 +547,16 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _confidence(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number") from None
+    if not 0 <= number <= 1:
+        raise argparse.ArgumentTypeError("must be between 0 and 1")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="factclip", description="Fact-check a local video clip and render a vertical debunk video.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -527,6 +570,16 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--speaker-role", help="role shown in the hook kicker, e.g. \"presidente\"")
         p.add_argument("--date", help="when it was said (YYYY-MM-DD or free text; with --item: the item's date)")
         p.add_argument("--event", help="where it was said, e.g. \"cadena nacional\"")
+        p.add_argument("--country", help="where the speaker holds office, e.g. \"Argentina\"")
+        p.add_argument("--term-start", dest="term_start",
+                       help="when the speaker's term or government began, as you want it written (e.g. \"diciembre de 2023\"); "
+                            "never guessed: without it, claims name the person and role but no start date")
+        p.add_argument("--context", help="free-text note about the statement (who, when, which term), sent to the "
+                       "claim extraction, the evidence judge and the escalation step as written (with --item: the "
+                       "item's own context sentence when it is longer than 40 characters)")
+        p.add_argument("--min-confidence", dest="min_confidence", type=_confidence, default=None,
+                       help=f"cards below this confidence are not included by default (default {VIDEO_MIN_CONFIDENCE}); "
+                            "the reason goes to the card's `selection`")
         p.add_argument("--max-cards", type=int,
                        help="findings included by default (default: about 3 per 45 s); the rest stay in cards.json")
 
