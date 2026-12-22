@@ -82,20 +82,28 @@ class Chrome:
         self._process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = Path(self._profile.name) / "DevToolsActivePort"
         deadline = time.monotonic() + 20
+        # The port file can exist before it is complete, and the endpoint can refuse a
+        # connection for a moment after it is written: poll both until the deadline.
+        page = None
+        last_error: Exception | None = None
         while time.monotonic() < deadline:
-            if port_file.is_file() and port_file.read_text().strip():
-                break
             if self._process.poll() is not None:
                 raise ChromeError("Chrome exited during startup")
+            lines = port_file.read_text().splitlines() if port_file.is_file() else []
+            if len(lines) >= 2 and lines[0].strip().isdigit():
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{lines[0].strip()}/json/list", timeout=5) as response:
+                        targets = json.load(response)
+                except (OSError, ValueError) as exc:
+                    last_error = exc
+                else:
+                    page = next((target for target in targets if target.get("type") == "page"), None)
+                    if page is not None:
+                        break
             time.sleep(0.05)
-        else:
-            raise ChromeError("Chrome did not open a DevTools port")
-        port = port_file.read_text().splitlines()[0].strip()
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as response:
-            targets = json.load(response)
-        page = next((target for target in targets if target.get("type") == "page"), None)
         if page is None:
-            raise ChromeError("no page target in Chrome")
+            detail = f": {last_error}" if last_error else ""
+            raise ChromeError(f"Chrome did not open a DevTools page in time{detail}")
         self._ws = connect(page["webSocketDebuggerUrl"], max_size=None, open_timeout=10)
         self.send("Page.enable")
         self.send("Runtime.enable")
