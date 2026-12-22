@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="es-AR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Al dato · Estudio de movimiento</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eeeee8;color:#181915;font:15px system-ui,sans-serif}
+main{display:flex;justify-content:center;align-items:center;gap:clamp(24px,6vw,106px);min-height:100svh;padding:28px}
+canvas{display:block;width:min(46vw,calc((100svh - 56px)*.5625),520px);height:auto;background:#191a17;box-shadow:0 16px 48px #1c191632}
+aside{width:min(410px,44vw)}
+h1{font:900 clamp(48px,6vw,78px)/1 system-ui;letter-spacing:-.075em;margin:6px 0 18px}
+small,legend{font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+button,select{color:inherit;font:inherit;font-weight:650;border:1px solid #c2c3b9;background:transparent;border-radius:9px;padding:9px 13px;cursor:pointer}
+button:hover,select:hover{border-color:#191a17}
+button[aria-pressed=true],#play{color:white;background:#191a17;border-color:#191a17}
+#play{color:#c1ff80;min-width:118px}
+fieldset{border:0;margin:16px 0;padding:0}
+legend{padding:0;margin-bottom:7px}
+.row,nav{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+input{accent-color:#181915;cursor:pointer}
+input[type=range]{margin:13px 0;width:100%}
+output{margin-left:auto;font:600 13px ui-monospace,monospace}
+nav button{font-size:14px;padding:7px 12px}
+nav button[aria-current=true]{background:#c1ff80;border-color:#859f64}
+label{display:flex;align-items:center;gap:5px}
+.options{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}
+p{color:#55574e;font-size:13px;line-height:1.5;margin-bottom:0}
+@media(max-width:760px){main{flex-direction:column;padding:16px;gap:18px}aside{width:min(100%,440px)}canvas{width:min(95vw,34svh)}h1{display:none}small{display:block;margin-bottom:12px}}
+</style>
+<main>
+<canvas width="1080" height="1920" aria-label="Ejemplo ficticio de chequeo en formato vertical"></canvas>
+<aside>
+<small>Live Factcheck　/　Movimiento 02</small>
+<h1>Al dato.</h1>
+<div class="row"><button id="play">Reproducir</button><button id="cover">Portada</button><output></output></div>
+<input type="range" min="0" max="749" value="0" aria-label="Fotograma">
+<nav aria-label="Momentos"></nav>
+<fieldset><legend>Video original</legend><div class="row" id="format"><button>Horizontal 16:9</button><button>Vertical 9:16</button></div></fieldset>
+<fieldset><legend>Frases para chequear</legend><div class="row" id="count"><button>Una</button><button>Tres</button></div></fieldset>
+<fieldset><legend>Primer veredicto</legend><select id="result" aria-label="Primer veredicto">
+<option value="refuted">Falso</option><option value="misleading">Engañoso</option><option value="supported">Verdadero</option><option value="uncertain">No se puede saber</option></select></fieldset>
+<div class="options">
+<label><input id="pair" type="checkbox" checked>Comparar cifras</label>
+<label><input id="draft" type="checkbox">Borrador</label>
+<label><input id="low" type="checkbox">Menos movimiento</label>
+<label><input id="guides" type="checkbox">Ver márgenes</label>
+<label><input id="sound" type="checkbox">Oír efectos</label>
+</div>
+<p id="note"></p>
+</aside>
+</main>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), c=$('canvas').getContext('2d');
+const ink='#141512', paper='#fffdf5', lime='#c1ff80';
+const results={
+ refuted:['FALSO','#ff715e'], misleading:['ENGAÑOSO','#ffb674'],
+ supported:['VERDADERO','#72efbd'], uncertain:['NO SE PUEDE',paper]
+};
+const facts={
+ refuted:['Se entregaron','320 casas.'],
+ misleading:['480 eran casas','refaccionadas.'],
+ supported:['Se entregaron','las 800 casas.'],
+ uncertain:['Todavía falta','el informe final.']
+};
+const homes={topic:'Casas entregadas',source:'Registro de Obras',period:'junio 2026',said:'800',unit:'casas'};
+const schools={topic:'Escuelas nuevas',source:'Censo Escolar',period:'2026',verdict:'supported',fact:['Se inauguraron','seis escuelas.'],said:'6',data:'6',unit:'escuelas'};
+const buses={topic:'Colectivos nuevos',source:'Registro de Transporte',period:'2026',verdict:'misleading',fact:['La mitad eran','usados.'],said:'40',data:'20',unit:'colectivos nuevos'};
+function schedule(o){
+ const lead={...homes,unit:o.result==='misleading'?'casas nuevas':'casas',topic:o.result==='misleading'?'Casas nuevas':homes.topic,verdict:o.result,fact:facts[o.result],data:{refuted:'320',supported:'800',misleading:'320'}[o.result]};
+ // Caption entries give page onset and exact word boundaries in output frames.
+ const quote=[[0,'En junio',10],[21,'entregamos'],[44,'800 casas.',61]];
+ if(o.result==='misleading')quote.splice(2,1,[44,'800 casas',55],[67,'nuevas.']);
+ const intro=[[51,'Cuando'],[67,'arrancamos,'],[95,'la gente',103],[118,'nos preguntaba',129],
+ [160,'cuándo iba',175],[187,'a recibir',194],[214,'las llaves.',224],[254,'Hoy ya',264],
+ [276,'les puedo',287],[304,'contar qué',319],[332,'pasó con',344],[358,'esas casas.',371],
+ [390,'Les doy',401],[421,'el número',428],[454,'de este',462],[484,'último mes.',501]];
+ function scene(card,start,v,d,end,pages){
+   return {card,start,v,d,end,pages:pages.map(([a,line,...times])=>({a,words:line.split(' '),times:[a,...times]}))};
+ }
+ if(!o.three)return [scene(lead,51,606,654,750,[...intro,...quote.map(([a,t,...w])=>[a+525,t,...w.map(n=>n+525)])])];
+ return [
+   scene(lead,45,132,174,276,quote.map(([a,t,...w])=>[a+45,t,...w.map(n=>n+45)])),
+   scene(schools,276,363,405,507,[[276,'Inauguramos'],[309,'seis escuelas.',325]]),
+   scene(buses,507,594,636,750,[[507,'Sumamos'],[528,'40 colectivos',542],[566,'nuevos.']])
+ ];
+}
+const ease=(t,n)=>1-(1-Math.min(1,Math.max(0,t/n)))**3;
+function group(x,y,k,fn){c.save();c.translate(x,y);c.scale(k,k);fn();c.restore()}
+function box(x,y,w,h,color,r=0){c.fillStyle=color;c.beginPath();c.roundRect(x,y,w,h,r);c.fill()}
+function path(d,color,width=0){
+ const p=new Path2D(d);
+ if(width){c.lineWidth=width;c.strokeStyle=color;c.stroke(p)}
+ else{c.fillStyle=color;c.fill(p)}
+}
+function oval(x,y,a,b,color){c.fillStyle=color;c.beginPath();c.ellipse(x,y,a,b,0,0,Math.PI*2);c.fill()}
+function gradient(x,y,u,v,stops){
+ const g=c.createLinearGradient(x,y,u,v);stops.forEach(([a,b])=>g.addColorStop(a,b));return g;
+}
+const heavy='Impact,"Arial Black",system-ui,sans-serif';
+function font(size,display=false){c.font=display?'400 '+size+'px '+heavy:'850 '+size+'px system-ui,sans-serif'}
+function type(s,x,y,size,color,width,display=false,stroke=0){
+ font(size,display);c.textAlign='center';c.textBaseline='middle';
+ if(stroke){c.lineWidth=stroke;c.strokeStyle=ink;c.strokeText(s,x,y,width)}
+ c.fillStyle=color;c.fillText(s,x,y,width);
+}
+// Synthetic source coordinates. No face tracking or per-frame randomness.
+function footage(f,wide,talk){
+ const W=wide?1280:720,H=wide?720:1280;
+ const scale=Math.max(1080/W,1920/H),eyeX=wide?672:360,eyeY=wide?207:380;
+ const left=Math.max(1080-W*scale,Math.min(0,500-eyeX*scale));
+ group(left,0,scale,()=>{
+   box(0,0,W,H,gradient(0,0,W,H,[[0,'#372d2a'],[.46,'#cb9873'],[1,'#6f483a']]));
+   for(let i=0;i<W;i+=wide?48:118){
+     box(i,0,wide?46:114,H,gradient(i,0,i+(wide?46:114),0,[[0,'#160f163d'],[.18,'#ffe6b72a'],[1,'#351e1830']]));
+   }
+   group(eyeX,eyeY,wide?.36:.57,()=>{
+     path('M-550 1500L-465 617Q-457 393 -344 344L-110 244H110L346 348Q436 375 458 587L574 1500Z','#303331');
+     path('M-112 241L6 827L120 240Z','#f6efe1');
+     path('M-114 240L-260 408L-187 424L-235 478L6 827ZM120 239L269 405L188 426L245 472L6 827Z','#484a47');
+     path('M-90 130V269L0 347L91 259V137Z','#ae7156');
+     path('M-121 239L-9 340L-89 420ZM117 237L0 340L83 422Z','#ddd8cf');
+     group(7*Math.sin(f/33),4*Math.cos(f/17),1,()=>{
+       c.rotate(.022*Math.sin(f/28));
+       for(const x of [-162,162])oval(x,36,31,60,'#c78764');
+       path('M-167 -83Q-155 -237 -7 -230Q152 -229 168 -99L143 100Q124 163 42 211Q0 228 -48 208Q-132 158 -144 99Z',
+         gradient(-159,0,158,0,[[0,'#b37254'],[.39,'#dfa680'],[1,'#fac9a0']]));
+       path('M-165 15Q-225 -187 -132 -223Q-81 -293 61 -261Q202 -239 173 -59L152 23L124 -128Q21 -89 -122 -134Z','#37332e');
+       path('M-150 -167Q-90 -262 103 -216Q-57 -224 -150 -167','#64594c');
+       path('M-107 -33L-50 -38M46 -38L104 -33','#594236',13);
+       for(const x of [-76,76])oval(x,1,12,9,'#332e29');
+       path('M0 -3L-15 66L16 66','#a66b51',8);
+       oval(0,121,45,talk?7+11*Math.abs(Math.sin(.41*f)):5,'#7f493d');
+     });
+     for(const dir of [-1,1]){
+       c.save();c.scale(dir,1);
+       path('M336 763L187 405','#171916',15);
+       path('M202 440L166 352','#242523',55);
+       path('M201 439L198 431','#797a70',55);c.restore();
+     }
+     box(-800,735,1600,1000,'#754f3b');box(-800,735,1600,24,'#b0805a');
+     for(let i=-800;i<800;i+=35)box(i,759,5,1000,'#573524');
+   });
+ });
+ box(0,0,1080,1920,gradient(0,0,0,1920,[[0,'#0004'],[.34,'#0000'],[.49,'#0004'],[.71,'#000b'],[1,'#0003']]));
+}
+function mark(id){
+ if(id==='refuted'){
+   path('M-23 -56H23L56 -23V23L23 56H-23L-56 23V-23Z',ink);
+   path('M-20 -20L20 20M20 -20L-20 20',paper,13);
+ }else if(id==='supported'){
+   oval(0,0,56,56,ink);path('M-29 0L-7 22L31 -21',paper,14);
+ }else if(id==='misleading'){
+   path('M0 -60L63 51H-63Z',ink);box(-6,-18,12,36,paper,5);oval(0,32,7,7,paper);
+ }else{
+   path('M0 -66L66 0L0 66L-66 0Z',ink);type('?',0,0,76,paper,70);
+ }
+}
+function verdict(id,y,k){
+ const [word,color]=results[id];
+ group(480,y,k,()=>{
+   box(-399,-115,814,242,ink,14);box(-407,-125,814,242,color,14);
+   group(-314,0,1,()=>mark(id));
+   if(id==='uncertain'){
+     type(word,70,-52,100,ink,622,true);type('SABER',70,47,112,ink,622,true);
+   }else type(word,70,0,205,ink,622,true);
+ });
+}
+function credit(card){
+ const s='Fuente: '+card.source+' · '+card.period;
+ font(36);const w=Math.min(824,c.measureText(s).width+40);
+ box(480-w/2,1331,w,68,ink,10);type(s,480,1364,36,paper,w-38);
+}
+function hook(f,low,newHomes){
+ type('¿Entregaron',480,932,146,paper,799,true,17);
+ const k=low?1:.87+.16*ease(f,5)-.03*ease(f-5,4);
+ group(480,1143,k,()=>{
+   type('800',0,0,302,lime,783,true,22);
+ });
+ type(newHomes?'casas nuevas?':'casas?',480,1350,146,paper,775,true,16);
+}
+function caption(page,f,low){
+ font(106);const widths=page.words.map(w=>c.measureText(w).width+46);
+ const total=widths.reduce((a,b)=>a+b,0);
+ group(480,1128,Math.min(1,805/total),()=>{
+   let x=-total/2;
+   page.words.forEach((w,i)=>{
+     const age=f-page.times[i],active=age>=0&&!(page.times[i+1]<=f);
+     const k=active&&!low?1+.05*(ease(age,2)-ease(age-2,3)):1;
+     group(x+widths[i]/2,0,k,()=>{
+       if(active)box(-widths[i]/2,-71,widths[i],142,lime,16);
+       type(w,0,-3,106,active?ink:paper,widths[i]-44,false,active?0:15);
+     });x+=widths[i];
+   });
+ });
+}
+function proof(card,pair,t,low){
+ const rise=low?0:14*(1-ease(t,7));
+ group(480,0,1,()=>{
+   if(pair&&card.data){
+     type(card.unit.toUpperCase(),0,1002,54,paper,762,false,10);
+     for(const i of [0,1]){
+       const x=i?197:-206;
+       type(i?'El dato':'Dijo',x,1080,54,paper,367,false,10);
+       const k=i&&!low?.82+.21*ease(t,5)-.03*ease(t-5,4):1;
+       group(x,1212+rise,k,()=>type(i?card.data:card.said,0,0,i?214:170,i?lime:paper,369,true,14));
+     }
+   }else{
+     card.fact.forEach((s,i)=>type(s,0,1090+144*i+rise,135,i?lime:paper,804,true,15));
+   }
+ });
+}
+function persistent(o){
+ const label=o.draft?'BORRADOR · SIN REVISIÓN':'EJEMPLO FICTICIO';
+ const w=o.draft?540:358;
+ const top=o.cover?762:192;
+ box(64,top,w,62,o.draft?paper:ink,8);type(label,64+w/2,top+30,34,o.draft?ink:paper,w-26);
+ const d=o.draft?'Chequeo automático · Ejemplo ficticio':'Chequeo automático con revisión humana';
+ font(34);const dw=Math.min(c.measureText(d).width+34,824);
+ box(480-dw/2,1433,dw,59,ink,9);type(d,480,1461,34,paper,dw-30);
+}
+function renderFrame(frame,options={}){
+ const o={wide:true,three:false,result:'refuted',pair:true,low:false,draft:false,cover:false,...options};
+ const scenes=schedule(o),f=o.cover?scenes[0].v-1:Math.max(0,Math.min(749,Math.floor(frame)));
+ const scene=scenes.find(s=>f<s.end),{card,start,v,d,pages}=scene;
+ c.setTransform(1,0,0,1,0,0);c.lineJoin=c.lineCap='round';
+ footage(Math.min(f,v-1),o.wide,f>=start&&f<v-4);
+ if(o.cover){
+   type('¿Entregaron',480,899,107,paper,795,true,14);
+   type(o.result==='misleading'?'800 casas nuevas?':'800 casas?',480,1019,128,lime,798,true,16);
+   verdict(card.verdict,1196,.86);credit(card);
+ }else if(f<start)hook(f,o.low,o.result==='misleading');
+ else if(f<v)caption(pages.filter(p=>p.a<=f).at(-1),f,o.low);
+ else{
+   const t=f-v,p=o.low?Number(f>=d):ease(f-d+8,8);
+   if(p===0)type(card.topic,480,906,68,paper,794,false,13);
+   const impact=o.low?1:.72+.30*ease(t,4)-.02*ease(t-4,4);
+   verdict(card.verdict,1127-253*p,impact*(1-.51*p));
+   credit(card);
+   if(f>=d)proof(card,o.pair,f-d,o.low);
+ }
+ persistent(o);
+ if(o.guides){
+   for(const rect of [[0,0,1080,180],[0,1500,1080,420],[0,180,60,1320],[900,180,180,1320]])box(...rect,'#ff245954');
+ }
+}
+window.renderFrame=renderFrame;
+// Only the transport reads wall time. All drawing is independently seekable.
+let f=0,playing=false,epoch=0;
+const opts={wide:true,three:false,cover:false},slider=$('input[type=range]');
+$('#low').checked=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function paint(){
+ const o={...opts,result:$('#result').value};
+ for(const key of ['draft','pair','guides','low'])o[key]=$('#'+key).checked;
+ renderFrame(f,o);
+ slider.value=f;$('output').textContent=(f/30).toFixed(2).replace('.',',')+' s · f '+f;
+ $('#play').textContent=playing?'Pausar':'Reproducir';
+ $('#cover').setAttribute('aria-pressed',o.cover);
+ for(const [id,index] of [['format',+!o.wide],['count',+o.three]])
+   Array.from($('#'+id).children).forEach((b,i)=>b.setAttribute('aria-pressed',i===index));
+ const buttons=[...$('nav').children];
+ buttons.forEach((b,i)=>b.setAttribute('aria-current',!o.cover&&f>=+b.value&&f<+(buttons[i+1]?.value??750)));
+}
+// Schedule the entire cue track from the same frame list on every play/seek.
+let audio,bus;
+function cues(){
+ if(bus){bus.disconnect();bus=null}
+ if(!playing||!$('#sound').checked)return;
+ audio??=new AudioContext();
+ audio.resume();bus=audio.createGain();bus.connect(audio.destination);
+ const zero=audio.currentTime-f/30;
+ function tone(frame,hz,end,ms,db){
+   if(frame<f)return;
+   const at=zero+frame/30,duration=ms/1000;
+   const osc=audio.createOscillator(),gain=audio.createGain();
+   osc.frequency.setValueAtTime(hz,at);osc.frequency.exponentialRampToValueAtTime(end,at+duration);
+   gain.gain.setValueAtTime(0,at);gain.gain.linearRampToValueAtTime(10**(db/20),at+.003);
+   gain.gain.exponentialRampToValueAtTime(.00001,at+duration);
+   osc.connect(gain);gain.connect(bus);osc.start(at);osc.stop(at+duration);
+ }
+ tone(5,640,950,74,-22);
+ for(const {v,d} of schedule(opts)){
+   tone(v+4,210,89,190,-12);tone(v+4,1160,520,45,-21);
+   tone(d+5,760,760,112,-20);
+ }
+}
+function seek(n){f=n;playing=false;opts.cover=false;cues();paint()}
+function beats(){
+ const list=[['Inicio',0]];
+ schedule(opts).forEach(({start,v,d},i)=>{
+   const suffix=opts.three?' '+(i+1):'';
+   list.push(['Frase'+suffix,start],['Veredicto'+suffix,v],['Dato'+suffix,d]);
+ });
+ $('nav').replaceChildren(...list.map(([label,n])=>{
+   const b=document.createElement('button');b.textContent=label;b.value=n;b.onclick=()=>seek(n);return b;
+ }));
+}
+function refresh(){
+ const uncertain=$('#result').value==='uncertain';
+ $('#note').textContent=uncertain?'Sin dato confirmado, el primer chequeo siempre se muestra sin cifras.':'25 s · 30 fps · Sin voz. Las frases, las cifras y las fuentes son ficticias.';
+ $('#pair').disabled=uncertain&&!opts.three;paint();
+}
+slider.oninput=()=>seek(+slider.value);
+$('#play').onclick=()=>{
+ if(opts.cover||f===749)f=0;
+ opts.cover=false;playing=!playing;epoch=performance.now()-f*1000/30;cues();paint();
+};
+$('#cover').onclick=()=>{playing=false;opts.cover=!opts.cover;cues();paint()};
+[...$('#format').children].forEach((b,i)=>b.onclick=()=>{opts.wide=!i;paint()});
+[...$('#count').children].forEach((b,i)=>b.onclick=()=>{opts.three=!!i;beats();cues();refresh()});
+document.querySelectorAll('input[type=checkbox],select').forEach(el=>el.onchange=refresh);
+$('#sound').onchange=cues;
+function tick(now){
+ if(playing){
+   const next=Math.min(749,Math.max(0,Math.floor((now-epoch)*.03)));
+   if(next!==f){f=next;if(f===749)playing=false;paint()}
+ }
+ requestAnimationFrame(tick);
+}
+beats();refresh();requestAnimationFrame(tick);
+</script>
+</html>
