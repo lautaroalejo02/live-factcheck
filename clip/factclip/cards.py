@@ -122,6 +122,40 @@ class Reference(_Strict):
     trim: dict[str, int] = Field(default_factory=dict)  # start_ms/end_ms cut from the original video
 
 
+class Compare(_Strict):
+    """Reviewed figures for the comparison bars (optional, written by a person).
+
+    `said` is the figure in the quote, `data` what the evidence says, both in the
+    same `unit`, geography and `period`. `source` names the evidence. Render draws
+    the bars only when `drawable()`; otherwise the card shows its explanation.
+    """
+
+    said: float | None = Field(default=None, allow_inf_nan=False)
+    data: float | None = Field(default=None, allow_inf_nan=False)
+    unit: str = ""
+    period: str = ""
+    source: str = ""
+    data_label: str = ""
+
+    def problem(self) -> str | None:
+        """Why the bars cannot be drawn, or None when they can."""
+
+        if self.said is None or self.data is None:
+            return "needs both `said` and `data`"
+        if not self.unit.strip():
+            return "needs a `unit`"
+        if not self.source.strip():
+            return "needs a `source`"
+        if self.said < 0 or self.data < 0:
+            return "negative values are explained in text, not drawn as bars"
+        if max(self.said, self.data) == 0:
+            return "both values are zero"
+        return None
+
+    def drawable(self) -> bool:
+        return self.problem() is None
+
+
 class Card(_Strict):
     id: str
     include: bool = True
@@ -134,6 +168,9 @@ class Card(_Strict):
     verdict: Verdict
     explanation: str
     sources: list[Source] = Field(default_factory=list)
+    # Optional, reviewed copy for the motion design. Empty means a template default.
+    topic: str = ""
+    compare: Compare | None = None
     # Informational: what the pipeline produced. Render does not read these.
     confidence: float | None = Field(default=None, ge=0, le=1)
     escalated: bool | None = None
@@ -159,6 +196,19 @@ class VideoInfo(_Strict):
     duration_ms: int = Field(gt=0)
 
 
+class Editorial(_Strict):
+    """Clip-level copy and edit choices. Empty strings fall back to templates
+    computed from the reviewed cards (see `factclip.editorial`)."""
+
+    series: str = ""
+    hook: bool = True
+    hook_kicker: str = ""
+    hook_question: str = ""
+    cta: str = ""
+    freeze: bool = True
+    punch: bool = True
+
+
 class CardsFile(_Strict):
     format: Literal["factclip-cards@1"] = CARDS_FORMAT
     video: VideoInfo
@@ -169,6 +219,7 @@ class CardsFile(_Strict):
     speakers: dict[str, str] = Field(default_factory=dict)
     cards: list[Card]
     transcript: list[Turn]
+    editorial: Editorial = Field(default_factory=Editorial)
     warnings: list[str] = Field(default_factory=list)
     reference: Reference | None = None
 
@@ -201,7 +252,7 @@ def advisories(cards: CardsFile) -> list[str]:
         if len(card.explanation) > EXPLANATION_SOFT_LIMIT:
             notes.append(f"{card.id}: explanation is {len(card.explanation)} characters; aim for under {EXPLANATION_SOFT_LIMIT}")
         if not card.sources:
-            notes.append(f"{card.id}: no sources; the video will show none for this card")
+            notes.append(f"{card.id}: no sources; the video will show \"Sin fuente citada\" for this card")
         if card.end_ms > cards.video.duration_ms:
             notes.append(f"{card.id}: end_ms is past the end of the video")
         transcript_text = " ".join(" ".join(turn.text.split()) for turn in cards.transcript)
@@ -227,7 +278,29 @@ def advisories(cards: CardsFile) -> list[str]:
         )
     for left, right in zip(included, included[1:]):
         if right.start_ms < left.end_ms:
-            notes.append(f"{left.id} and {right.id} overlap in time; the earlier card shrinks when the later one starts")
+            notes.append(f"{left.id} and {right.id} overlap in time; the later card waits for the earlier one's reading time")
+    notes.extend(motion_advisories(cards))
+    return notes
+
+
+def motion_advisories(cards: CardsFile) -> list[str]:
+    """Checks for the optional motion-design fields (topic, compare, editorial)."""
+
+    from factclip.editorial import hook_problem
+
+    notes: list[str] = []
+    for card in cards.included():
+        if card.compare is not None:
+            problem = card.compare.problem()
+            if problem:
+                notes.append(f"{card.id}: compare {problem}; the card shows its explanation instead of bars")
+            elif card.sources and card.compare.source.strip().lower() not in {s.name.lower() for s in card.sources}:
+                notes.append(f"{card.id}: compare.source is not one of the card's sources")
+        if not card.topic.strip():
+            notes.append(f"{card.id}: no topic; the topic strip and the recap use the shortened claim")
+    problem = hook_problem(cards)
+    if problem:
+        notes.append(problem)
     return notes
 
 

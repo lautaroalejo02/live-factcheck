@@ -1,6 +1,6 @@
 # factclip: vertical debunk videos from a local clip
 
-An offline tool. Give it a short video you already have on disk (a saved TikTok, Reel, or a cut of a broadcast). It transcribes the clip, runs the same fact-check pipeline as the live backend, and writes `cards.json` for a person to check. After review it renders a 1080x1920 (9:16) mp4 with the original audio. As each claim is said, its quote appears, then the verdict stamps in with a short explanation and the source names. An end card lists the sources.
+An offline tool. Give it a short video you already have on disk (a saved TikTok, Reel, or a cut of a broadcast). It transcribes the clip, runs the same fact-check pipeline as the live backend, and writes `cards.json` for a person to check. After review it renders a 1080x1920 (9:16) mp4 with the original audio in the "En foco" motion design (`design/TIKTOK-MOTION.md`): a hook question, word-by-word captions, a quote panel for each claim, a verdict stamp with a short sound cue and the explanation, a running index of findings, and a recap with the sources. It also writes a cover image.
 
 The tool takes local files only. It never downloads a video.
 
@@ -51,7 +51,7 @@ python -m factclip render clip.mp4 clip-factclip/cards.json    # -> final.mp4 (r
 python -m factclip render clip.mp4 clip-factclip/cards.json --draft   # watermarked preview
 ```
 
-Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage.
+Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`.
 
 ### Try it with no key
 
@@ -59,7 +59,11 @@ Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cac
 backend/.venv/bin/python clip/samples/make_sample.py      # writes clip/samples/out/
 cd clip/samples/out
 ../../../backend/.venv/bin/python -m factclip run vertical.mp4 --transcript transcript.json --providers mock
+../../../backend/.venv/bin/python ../fill_review.py vertical-factclip/cards.json   # topics, figures, series label
+../../../backend/.venv/bin/python -m factclip run vertical.mp4 --style indice        # draft again, with the data beat
 ```
+
+`fill_review.py` plays the reviewer for the sample: it adds a topic to each card, the comparison figures for the inflation card and the `EJEMPLO FICTICIO` label. It does not mark anything reviewed.
 
 The sample is an invented exchange spoken by `say`, in a horizontal (1280x720) and a vertical (720x1280) version. Its frames show a test pattern with a seconds counter and the audio waveform. The transcript has exact turn times and `gold` answers for the mock providers.
 
@@ -136,42 +140,90 @@ This is the checkpoint. The video publicly labels a real person's statement, so 
 | --- | --- |
 | `include` | `false` drops the card from the video. |
 | `reviewed` | `true` once you have checked the quote against the audio, the verdict, the explanation, and the sources. Render refuses any included card that is still `false`, unless you pass `--draft`. `review --approve` sets it on every included card, after asking. |
-| `start_ms`, `end_ms` | Move the card. `start_ms` is when the quote appears. The verdict stamps after `end_ms`, once the quote has been on screen at least 1.2 s. At least 400 ms apart, and the card must start inside the video. |
+| `start_ms`, `end_ms` | Move the card. `start_ms` is when the quote appears (later if the previous finding is still being read). The verdict stamps four frames after `end_ms`, once the quote has been on screen at least 1.2 s. At least 400 ms apart, and the card must start inside the video. |
 | `quote` | The words shown in quotation marks. Keep them verbatim; review warns when they are not in the transcript. Aim for under 140 characters. |
 | `verdict` | `refuted` (Refutado), `misleading` (Engañoso), `supported` (Respaldado), `uncertain` (Incierto). These are the same words as the extension. |
-| `explanation` | One or two short sentences, in Rioplatense Spanish. Aim for under 160 characters. The type shrinks to fit, but it has to be readable in about three seconds. |
+| `explanation` | One or two short sentences, in Rioplatense Spanish. It wraps to at most three lines (two with comparison bars), shrinking down to 36 px; aim for under 130 characters. Each word adds 0.4 s of reading time. |
 | `sources[].name` | The name burned into the video. URLs are never shown; the end card shows the name and the bare domain. `url` and `title` are for you. |
-| `claim` | The rewritten claim. It is shown only in the one-line chip and on the end card. |
+| `claim` | The rewritten claim. Shown only as the fallback for an empty `topic`. |
+| `topic` | Optional. The short subject (about 3 words, "Inflación interanual") shown in the strip under the speaker after the stamp and in the recap row. Empty uses the shortened claim; review flags it. |
+| `compare` | Optional. Reviewed figures for the comparison bars, see below. |
 | `speakers` | Display names. An empty name hides the speaker line. A diarization id is never shown. |
 | `confidence`, `escalated`, `utterance_id`, `note` | Information from analyze, plus a free note. Render ignores them. |
-| `transcript` | Drives the live caption. Fix a misheard word here (`text` and the word's `text`). |
+| `transcript` | Drives the word-by-word captions, with each word's own `start_ms`. Fix a misheard word here (`text` and the word's `text`). |
+| `editorial` | Optional clip-level copy and edit choices, see below. |
 | `video` | Written by analyze. Render checks that the clip's duration matches, within 0.5 s. |
 
-`factclip review` also lists things to look at: long quotes or explanations, cards without sources, quotes not found in the transcript, and overlapping cards.
+`factclip review` also lists things to look at: long quotes or explanations, cards without sources, quotes not found in the transcript, overlapping cards, incomplete comparisons, missing topics and hook figures the lead card does not back. It prints the on-screen copy that will render (series label, hook, recap heading, call to action).
+
+### Comparison bars (`compare`, optional)
+
+```json
+"compare": {"said": 2, "data": 4.8, "unit": "%", "period": "junio 2026", "source": "INDEC", "data_label": "Serie oficial"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `said` | The figure in the quote, as a number (`800`, `2`, `4.8`). |
+| `data` | What the evidence says, in the same unit, geography, population and period. |
+| `unit` | `%`, `viviendas`, `puntos`... Units of up to 3 characters print beside the digits. |
+| `period` | Shown after the source: "Fuente · INDEC · junio 2026". |
+| `source` | The evidence; it should be one of the card's `sources[].name`. |
+| `data_label` | The label of the second bar (default: `source`). Keep it short, about 14 characters. |
+
+Two bars ("Dijo" and the data label) are drawn from the same zero, with the final digits printed at once, only when both figures are present, non-negative, not both zero, and `unit` and `source` are filled. Otherwise the card shows its explanation; review says why. For ranges, different periods or incompatible denominators, leave `compare` out and say it in the explanation. Analyze fills only `said` (and `unit` when it is `%`), and only when the quote has exactly one figure written in digits that is not a year. It never fills `data`: that is read from the evidence by a person.
+
+### On-screen copy (`editorial`, optional)
+
+```json
+"editorial": {"series": "", "hook": true, "hook_kicker": "", "hook_question": "", "cta": "", "freeze": true, "punch": true}
+```
+
+Empty strings use templates built from the reviewed cards, in Rioplatense Spanish, with no model call:
+
+| Field | Template when empty |
+| --- | --- |
+| `series` | `EN FOCO`. The label in the top bar. |
+| `hook_question` | `¿Posta 800 viviendas?` from the lead card's `compare.said` and `unit`; without figures, `¿Es cierto lo que dijo?`. The first figure in the question gets the highlighted block. Editorial copy, never a quotation. |
+| `hook_kicker` | The lead speaker's display name. Add a role or date only if confirmed ("INTENDENTE / 12 JUN 2026"). |
+| `cta` | `Seguinos para más chequeos`. |
+
+`hook: false` drops the opening question. `freeze: false` drops the hold at the lead verdict (use it when the boundary falls on a cut, music or a reaction). `punch: false` drops the punch-in on the held frame (use it when the zoom crops context).
 
 ## Stage 3: render
 
-### Layout
+### What the video does
 
-- **Horizontal or square source**: the video sits in the upper part at full width (height capped at 700 px), the live caption is under it, and the cards are below that, on the cobalt background.
-- **Vertical source** (aspect up to 0.85; 4:5 is cropped at the sides): the video fills the frame. Caption and cards are drawn over it on solid surfaces.
-- All text stays inside a safe area: 60 px from the left, 150 px clear of the right action column, 170 px below the top, and 380 px above the bottom caption and music area of TikTok, Reels, and Shorts.
-- A small persistent label reads **Chequeo automático · con revisión humana**, or **Chequeo automático** plus **BORRADOR · SIN REVISIÓN** on a draft.
-- Card: speaker (if named), the quote, then a shape-coded verdict stamp (circled check, octagonal cross, half disk, diamond question, with the colors from `design/FLOATING.md`), the explanation, and the source names. When the next card arrives, the current one shrinks to a one-line chip. Quote 52 px, explanation 36 px, caption 44 px, sources 30 px on the 1080 px canvas. Long text shrinks to fit.
-- After the clip ends, the last frame holds under an end card listing each verdict and every source (4.5 to 8 s), with a short disclosure.
+Times below are output frames at 30 fps (see `design/TIKTOK-MOTION.md` for the full score).
 
-### Approach and why
+- **Hook** (frames 0-54): the role line and the hook question with its figure popping in. When speech starts inside these frames, a compact hook sits under the live caption instead, so no opening word is hidden.
+- **Captions**: pages of 2-5 words that follow each word's own timestamp. The active word gets a solid highlight and a small pop; earlier words are white, upcoming ones grey. Quantities stay with their unit and a page does not end on "de" or "la".
+- **Quote panel**: when a claim starts being said, its quote rises into the evidence panel (numbered, "LO QUE DIJO").
+- **Verdict impact**: four frames after the last word and at least 36 frames after the quote appeared, the panel grows and a shape-coded stamp lands (octagon with a cross, half disk, circled check, diamond with a question mark; same shape in the index and the recap). Then the explanation, the comparison bars when reviewed, and the source credit. In the silence after the stamp a topic strip ("01 / Inflación interanual") replaces the caption.
+- **Hold**: at the lead verdict only, when it falls in a clean pause, picture and sound freeze for 12 frames (400 ms) and the held frame punches in slightly. Everything after it moves 400 ms later; the audio keeps every original sample in order.
+- **Reading time**: each finding stays at least 75 frames after its explanation appears, or 12 frames per word if longer. A later claim's panel waits for it while its speech is captioned; the stamp is never early, only late. After the clip ends the last frame holds until the last finding has been read.
+- **Index and progress**: the top bar shows the series label and one numbered slot per finding (pages of four); each slot turns into its verdict shape at the stamp. A thin progress line fills continuously.
+- **Recap**: "N chequeos", one row per finding (verdict and topic), the distinct publishers with bare domains, and the call to action, 5 s per page of four findings or three publishers.
+- **Disclosure**: "Chequeo automático con revisión humana" on every frame; a draft shows "BORRADOR · SIN REVISIÓN · Chequeo automático" instead, on the cover and the recap too.
+- **Sound**: original cues synthesized at render time (filtered noise, sine glides and blips; no samples or music) under the speech: a whoosh at frame 0 and before each stamp, an impact on each stamp (−10 dB from the speech peak during the hold, −16 dB otherwise), two blips as the bars finish, a soft chime with the call to action. Speech is brought to about −16 LUFS and the mix is limited below −1 dBTP. `--no-sfx` keeps only the speech.
+- **Cover**: `<output>.cover.png`, 1080x1920: the held frame, the settled hook and the lead stamp.
 
-The overlay is an HTML and CSS scene (`factclip/scene/scene.html`) driven only by a time parameter. Python (`timeline.py`) decides the layout and every card time. Headless Chrome loads the page with a transparent background and captures the overlay PNG for each frame that can change. ffmpeg then scales or crops the source onto the canvas, holds the last frame for the end card, composites the PNGs (an ffconcat list gives each PNG its duration), and keeps the original audio.
+Layouts. A **vertical source** (aspect up to 0.85) fills the frame and every text sits on a solid surface. **Any other source** is contained, uncropped, in a 16:9 window at y 300-908 with an 8 px seam; the lower field carries captions, panels and the disclosure. Text stays inside x 60-930 and y 170-1540: clear of TikTok, Reels and Shorts' right action column, top tabs and bottom caption area.
 
-- The design is real CSS: the extension's tokens, shapes, and type, with proper text wrapping and fitting. Doing this with ffmpeg `drawtext` would mean hand-wrapping text, and the Homebrew build here does not even include `drawtext`.
-- It is deterministic: no CSS transitions, timers, or network. Every style is a pure function of `t`. The video is never played in the browser (browser seeking is not frame-accurate); ffmpeg handles every source pixel.
-- It adds few dependencies: no Node, Puppeteer, Playwright, or Remotion. Chrome is driven over the DevTools protocol with the `websockets` package the backend already uses.
-- It is fast enough: only frames inside an animation, or at a caption word change, are captured. Every other frame repeats the last capture.
+Series looks (`--style`): `pulso` (blue, default), `indice` (mint, stamp on the right), `noche` (violet). Color never changes a verdict's meaning. `--low-motion` removes the hold, punch, scale, rotation and slides and uses short dissolves.
+
+### Approach
+
+Python decides everything (`timeline.py`, `timemap.py`); a canvas scene (`factclip/scene/scene.html`, ported from `design/tiktok-motion.html`) draws one frame as a pure function of the frame index. Headless Chrome is driven over the DevTools protocol with the `websockets` package the backend already uses; no Node or Puppeteer.
+
+- **One clock map.** `TimeMap` converts source frames to output frames and back, and knows the hold. Word times, card times and the audio split all go through it once.
+- **Only frames that change are captured.** The scene replays every frame into a recording context; frames whose draw list equals the previous one's are not captured. Captures are split across several Chrome processes (`--workers`, default half the cores up to 6).
+- **ffmpeg does all the pixels of the source**: fps normalization, the hold (the frame before the boundary cloned 12 times), placement, the punch-in, the held tail, the overlay, and the progress line (drawn per frame with `geq`, so it never forces a capture). Audio: the source is split at the hold sample, 19,200 silent samples are inserted with 3 ms edge fades, and the cue track is mixed without normalization.
+- **Deterministic**: no timers, transitions or network in the scene; every value is computed from the frame index.
 
 ### Speed
 
-On this Mac (sample, 22.7 s clip plus a 6 s end card, 861 frames), render captured 179 frames. Capture took about 10 s for vertical and 16 s for horizontal (60 to 95 ms per frame). Encoding took about 3 s. The whole render takes 14 to 20 s, faster than real time. Speech-to-text and the live lanes add their own API time to analyze.
+On this Mac (the sample: a 22.7 s clip becomes 32.5 s, 974 frames), render captures 428 frames in about 6.5 s with 6 browsers (22 s with one) and encodes in about 8 s: 14-15 s in all, about twice as fast as real time. The low-motion version captures 132 frames.
 
 ## Content workflow: from Chequeado to TikTok
 
@@ -356,6 +408,7 @@ What the owner would need: a TikTok developer account and app, a privacy policy 
 
 ```bash
 cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, timeline, analyze (mock), discover, queue, export
+cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards schema, time map, timeline, captions, cues, analyze (mock)
 cd backend && .venv/bin/python -m pytest              # includes test_elevenlabs_batch.py
 ```
 
@@ -365,8 +418,12 @@ No test calls a vendor or Chequeado. The batch Scribe client is tested over `htt
 
 - The batch Scribe request follows the API reference as read on 2026-12-21. It has not been run against the live API. The reference gives no list of model ids (its examples use `scribe_v2`) and no maximum duration.
 - Turn segmentation and quote timing come from word timestamps. If diarization merges two people, fix `speaker_id` or the times by hand.
-- Cards are laid out one at a time, with one chip of history. When claims come back to back, the next card waits up to 2.5 s of reading time, but never past the end of its own quote. The earlier card's explanation may then be on screen only briefly; the end card repeats every verdict.
-- A 4:5 or 3:4 vertical source is cropped at the sides to fill the frame.
+- Findings are shown one at a time with a full reading budget. Back-to-back claims push later panels (and the end of the video) later; the captions still follow the speech, so a later panel can appear after its words were said.
+- The hold needs a pause of about 4 frames plus 70 ms after the lead quote; otherwise there is none. Render cannot see cuts, music or reaction shots: set `editorial.freeze: false` when the boundary lands on one.
+- Render cannot measure the punch-in against the picture: set `editorial.punch: false` when it crops something that matters.
+- Text that does not fit after shrinking to the minimum sizes is reported as a render warning; edit the copy. Long topics and source names are squeezed horizontally as a last resort.
+- A 4:5 or 3:4 vertical source is cropped at the sides to fill the frame. Other shapes are never cropped.
+- Pixel (0, 0), under the platform UI, is left transparent in every overlay frame so Chrome keeps the alpha channel.
 - Fonts are the system UI font (SF Pro on macOS). Another OS renders different fonts, and therefore different wrapping.
 - Rotation metadata is honored through ffprobe and ffmpeg autorotate. Variable frame rate sources are resampled to 30 fps.
 - Discover sees only Chequeado's newest 10 notes and the first page of the statement-check archive per run, because robots.txt disallows query strings (no paging). Run it every day or two to keep up.

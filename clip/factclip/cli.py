@@ -166,9 +166,15 @@ def print_review(cards: CardsFile) -> None:
             else:
                 agreement = "agrees"
             print(f"  {ext.publisher.lower()}:   {ext.label} (~{mapped})  tool: {card.verdict}  -> {agreement}")
+        if card.topic:
+            print(f"  topic:       {card.topic}")
+        if card.compare is not None:
+            c = card.compare
+            print(f"  compare:     said {c.said} / data {c.data} {c.unit} ({c.period or 'no period'}; {c.source or 'no source'})")
         if card.confidence is not None:
             print(f"  pipeline:    confidence {card.confidence:.2f}, escalated {card.escalated}")
         print()
+    print_copy(cards)
     notes = advisories(cards)
     if notes:
         print("check before publishing:")
@@ -176,6 +182,19 @@ def print_review(cards: CardsFile) -> None:
             print(f"  - {note}")
     pending = cards.unreviewed()
     print(f"\n{len(cards.included())} card(s) will be rendered, {len(pending)} not reviewed yet.")
+
+
+def print_copy(cards: CardsFile) -> None:
+    """The on-screen copy render will use (editorial fields, or the template when empty)."""
+
+    from factclip import editorial
+
+    hook = editorial.hook_question(cards) if cards.editorial.hook and cards.included() else "(no hook)"
+    print("on-screen copy (edit `editorial` in cards.json; empty fields use these templates):")
+    print(f"  series:      {editorial.series(cards)}")
+    print(f"  hook:        {editorial.hook_kicker(cards) or '(no kicker)'} / {hook}")
+    print(f"  recap:       {editorial.recap_heading(len(cards.included()))} / {editorial.cta(cards)}")
+    print()
 
 
 def cmd_review(args: argparse.Namespace) -> int:
@@ -223,6 +242,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             keep_frames=Path(args.keep_frames) if args.keep_frames else None,
             crf=args.crf,
             preset=args.preset,
+            **motion_kwargs(args),
         )
     except RenderRefused as exc:
         print(f"render refused: {exc}", file=sys.stderr)
@@ -232,13 +252,25 @@ def cmd_render(args: argparse.Namespace) -> int:
         return 1
     print(
         f"wrote {stats.output}  ({stats.frames_captured}/{stats.frames_total} frames captured in "
-        f"{stats.capture_s:.1f}s, encoded in {stats.encode_s:.1f}s)"
+        f"{stats.capture_s:.1f}s with {stats.workers} browser(s), encoded in {stats.encode_s:.1f}s)"
     )
     if not args.draft:
         cards = load_cards(cards_path)
         if not cards.unreviewed():
             _queue_status(cards, "rendered")
+    if stats.cover:
+        print(f"wrote {stats.cover}")
     return 0
+
+
+def motion_kwargs(args: argparse.Namespace) -> dict:
+    return {
+        "style": getattr(args, "style", "pulso"),
+        "sfx": not getattr(args, "no_sfx", False),
+        "cover": not getattr(args, "no_cover", False),
+        "low_motion": getattr(args, "low_motion", False),
+        "workers": getattr(args, "workers", None),
+    }
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -283,7 +315,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     out = workdir / ("draft.mp4" if draft else "final.mp4")
     return cmd_render(
         argparse.Namespace(
-            video=str(video), cards=str(cards_path), out=str(out), draft=draft, keep_frames=None, crf=args.crf, preset=args.preset
+            video=str(video), cards=str(cards_path), out=str(out), draft=draft, keep_frames=None, crf=args.crf, preset=args.preset,
+            **{key: getattr(args, key) for key in ("style", "no_sfx", "no_cover", "low_motion", "workers")},
         )
     )
 
@@ -451,6 +484,15 @@ def build_parser() -> argparse.ArgumentParser:
     def encode_options(p: argparse.ArgumentParser) -> None:
         p.add_argument("--crf", type=int, default=20, help="x264 quality, lower is better (default 20)")
         p.add_argument("--preset", default="medium", help="x264 preset (default medium)")
+        motion_options(p)
+
+    def motion_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--style", choices=["pulso", "indice", "noche"], default="pulso",
+                       help="series look: pulso (blue, default), indice (mint, right stamp), noche (violet)")
+        p.add_argument("--no-sfx", action="store_true", help="do not mix the synthesized sound cues")
+        p.add_argument("--no-cover", action="store_true", help="do not export the cover PNG")
+        p.add_argument("--low-motion", action="store_true", help="no hold, scale, rotation or slide; short dissolves")
+        p.add_argument("--workers", type=int, help="browsers capturing in parallel (default: half the cores, up to 6)")
 
     p = sub.add_parser("analyze", help="video -> cards.json (+ transcript.json)")
     p.add_argument("video", nargs="?", help="local video file (optional with --item when the item has clip_path)")

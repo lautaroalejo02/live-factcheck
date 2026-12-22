@@ -148,6 +148,7 @@ class Chrome:
                 "format": "png",
                 "fromSurface": True,
                 "captureBeyondViewport": False,
+                "optimizeForSpeed": True,
                 "clip": {"x": 0, "y": 0, "width": self.width, "height": self.height, "scale": 1},
             },
         )
