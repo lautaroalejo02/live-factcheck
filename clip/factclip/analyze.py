@@ -15,7 +15,10 @@ Providers:
 Offline there is no latency budget, so analyze escalates every verdict
 (`FACTCHECK_ESCALATE_ALL` on a copy of the settings; the live socket keeps it
 off): every card gets the reasoning model's explanation, never the fast lane's
-placeholder. `prepare_for_video` then runs after the pipeline (and after a
+placeholder. Right after the pipeline, the primary-source step
+(`attach_primary_sources`, backend `providers/primary_source.py`) names who produced
+each card's decisive fact and looks for their own document; the live socket never runs
+it. `prepare_for_video` then runs after the pipeline (and after a
 queue item is linked): the speaker context, the card ranking
 (`selection.py`), the short on-screen copy (`videocopy.py`) and the period checks
 (`period.py`).
