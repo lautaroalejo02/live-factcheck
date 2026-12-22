@@ -62,11 +62,15 @@ SOURCE_TIER_TAGS = {
     "official": "FUENTE OFICIAL",
     "international": "ORGANISMO INTERNACIONAL",
     "fact_checker": "VERIFICADOR",
+    "government_statement": "COMUNICACIÓN DEL GOBIERNO",
 }
 
 SOURCE_PRIORITY_NOTE = (
-    "Nota sobre las fuentes: FUENTE OFICIAL es un organismo del Estado argentino o una estadística oficial "
+    "Nota sobre las fuentes: FUENTE OFICIAL es una estadística, un registro o una norma del Estado argentino "
     "(INDEC, BCRA, Boletín Oficial, Congreso). Si las fuentes discrepan, prevalece la oficial sobre medios, "
     "blogs y verificadores, y después los organismos internacionales. Compará las fechas: un dato oficial "
-    "más reciente le gana a uno viejo. Un medio que cita mal un dato oficial no lo desmiente."
+    "más reciente le gana a uno viejo. Un medio que cita mal un dato oficial no lo desmiente. "
+    "COMUNICACIÓN DEL GOBIERNO es prensa, noticias o discursos del propio gobierno: muestra lo que el gobierno "
+    "dice, no es evidencia independiente. Si la afirmación es del gobierno o de un funcionario sobre sus "
+    "propios resultados, esa comunicación no alcanza para darla por cierta: buscá el dato en la estadística."
 )

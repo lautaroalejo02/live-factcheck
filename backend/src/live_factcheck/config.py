@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     factcheck_concurrency: int = 3
     # Most checkable claims one turn may yield (one fact card each). Values below 1 count as 1.
     max_claims_per_turn: int = 4
+    # Escalate every fact-check verdict, not only the ones `should_escalate` picks.
+    # Off for the live socket (latency). The offline clip tool turns it on so every
+    # card it shows carries a reasoned explanation. With it on, a cached verdict that
+    # never went through escalation counts as a cache miss.
+    factcheck_escalate_all: bool = False
 
     elevenlabs_api_key: str = ""
     typesafe_api_key: str = ""
@@ -68,7 +73,7 @@ class Settings(BaseSettings):
     perplexity_search_max_results: int = 5
     # Source priority for the fact-check lane (providers/source_priority.py).
     # Comma-separated domains, optionally `domain:tier` (official, international,
-    # fact_checker, priority, media). Empty uses the curated Argentina list;
+    # fact_checker, priority, government_statement, media). Empty uses the curated Argentina list;
     # a value replaces that list. Blocked domains are dropped from results.
     source_priority_domains: str = ""
     source_blocked_domains: str = ""

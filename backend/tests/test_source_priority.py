@@ -67,6 +67,26 @@ def _result(url: str, title: str = "t") -> dict[str, object]:
         ("https://factual.afp.com/doc.afp.x", "fact_checker"),
         ("https://chequeado.com/x", "fact_checker"),
         ("https://www.lanacion.com.ar/economia/x", "media"),
+        # The government's own communication is not official evidence.
+        ("https://www.argentina.gob.ar/noticias/el-desempleo-bajo", "government_statement"),
+        ("https://www.argentina.gob.ar/economia/noticias/x", "government_statement"),
+        ("https://www.argentina.gob.ar/capital-humano/prensa/x", "government_statement"),
+        ("https://www.casarosada.gob.ar/informacion/discursos/50000", "government_statement"),
+        ("https://www.casarosada.gob.ar/", "government_statement"),
+        ("https://www.economia.gob.ar/comunicados/x", "government_statement"),
+        # Statistics and legal sources stay official, even on a press-like path.
+        ("https://www.indec.gob.ar/indec/web/Institucional-Indec-Prensa", "official"),
+        ("https://www.indec.gob.ar/prensa/x", "official"),
+        ("https://www.bcra.gob.ar/Noticias/x.asp", "official"),
+        ("https://www.boletinoficial.gob.ar/noticias/x", "official"),
+        ("https://datos.gob.ar/dataset/x", "official"),
+        ("https://www.infoleg.gob.ar/x", "official"),
+        ("https://www.argentina.gob.ar/trabajo/estadisticas", "official"),
+        # A press word in the query or fragment is not a path.
+        ("https://www.argentina.gob.ar/economia?seccion=noticias", "official"),
+        ("https://www.argentina.gob.ar/economia#noticias", "official"),
+        ("https://www.argentina.gob.ar/noticiasfalsas/x", "official"),
+        ("https://evil.test/noticias/argentina.gob.ar", None),
         # Look-alikes and tricks that must NOT match.
         ("https://notindec.gob.ar.example.com/x", None),
         ("https://indec.gob.ar.evil.test/x", None),
@@ -276,6 +296,7 @@ def test_snippets_tag_official_sources_and_add_the_note_once() -> None:
     assert "[2] ORGANISMO INTERNACIONAL · BM" in text
     assert "[3] VERIFICADOR · Chequeado" in text
     assert "[4] Infobae (https://www.infobae.com/a)" in text
+    assert "COMUNICACIÓN DEL GOBIERNO" in SOURCE_PRIORITY_NOTE and "no es evidencia independiente" in SOURCE_PRIORITY_NOTE
     untagged = render_snippets({"results": [_result("https://www.infobae.com/a", "Infobae")]}, policy)
     assert SOURCE_PRIORITY_NOTE not in untagged and "FUENTE OFICIAL" not in untagged
     assert render_snippets(payload) == render_snippets(payload, None)
@@ -487,3 +508,46 @@ def test_custom_priority_list_drives_ranking_and_the_second_search() -> None:
 def test_parse_search_results_still_dedupes() -> None:
     sources = parse_search_results({"results": [_result("https://a.com/1"), _result("https://a.com/1")]})
     assert len(sources) == 1
+
+
+# ------------------------------------------------------------ government statements
+
+
+def test_government_press_ranks_below_fact_checkers_and_is_labelled_as_the_claimants_own() -> None:
+    policy = SourcePolicy()
+    press = "https://www.argentina.gob.ar/noticias/el-gobierno-celebra-la-baja-del-desempleo"
+    results = [
+        _result(press, "Argentina.gob.ar noticia"),
+        _result("https://www.lanacion.com.ar/x", "La Nación"),
+        _result("https://chequeado.com/x", "Chequeado"),
+        _result("https://www.indec.gob.ar/eph", "INDEC"),
+    ]
+    ranked = [item["url"] for item in policy.rank_results(results)]
+    assert ranked == [
+        "https://www.indec.gob.ar/eph",
+        "https://chequeado.com/x",
+        press,
+        "https://www.lanacion.com.ar/x",
+    ]
+    text = render_snippets({"results": [_result(press, "Noticia")]}, policy)
+    assert text.startswith(SOURCE_PRIORITY_NOTE)
+    assert "[1] COMUNICACIÓN DEL GOBIERNO · Noticia" in text
+    assert "FUENTE OFICIAL ·" not in text
+
+
+def test_a_press_release_alone_is_not_authoritative_and_is_not_in_the_allowlist() -> None:
+    policy = SourcePolicy()
+    assert not policy.has_authoritative([_result("https://www.casarosada.gob.ar/informacion/discursos/1")])
+    assert not policy.has_authoritative([_result("https://www.argentina.gob.ar/noticias/x")])
+    assert policy.has_authoritative([_result("https://www.argentina.gob.ar/economia/ipc")])
+    assert "casarosada.gob.ar" not in policy.allowlist()
+    assert "argentina.gob.ar" in policy.allowlist()
+
+
+def test_operator_list_can_name_the_government_statement_tier() -> None:
+    entries, rejected = parse_priority_domains("prensa.example.gob.ar:government_statement, casarosada.gob.ar")
+    assert rejected == []
+    assert [(e.domain, e.tier) for e in entries] == [
+        ("prensa.example.gob.ar", "government_statement"),
+        ("casarosada.gob.ar", "government_statement"),
+    ]
