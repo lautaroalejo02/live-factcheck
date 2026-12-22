@@ -97,7 +97,7 @@ def test_an_invented_figure_falls_back_to_the_original_cut_at_a_sentence():
     cards = cards_file()
     report = asyncio.run(write_video_copy(cards, FakeChat(reply)))
     c1, c2 = cards.cards
-    assert "81" in report.fallback_cards["c1"]
+    assert "8,1" in report.fallback_cards["c1"]
     assert c1.explanation == (
         "Según datos del INDEC, la tasa de desocupación pasó de 6,2 % en el cuarto trimestre de 2023 "
         "a 7,6 % en el primer trimestre de 2024."
@@ -201,3 +201,24 @@ def test_mock_lanes_never_call_a_configured_chat_provider(monkeypatch):
     monkeypatch.setattr("factclip.videocopy._CompletionsChat.complete", boom)
     asyncio.run(prepare_for_video(cards, settings=settings))
     assert cards.providers["video_copy"].startswith("template")
+
+
+def test_spoken_numbers_back_digits_by_value():
+    from factclip.videocopy import spoken_numbers
+
+    assert [v for _, v in spoken_numbers("está en el dos por ciento")] == [2]
+    assert [v for _, v in spoken_numbers("creamos doscientos mil empleos")] == [200000]
+    assert [v for _, v in spoken_numbers("un millón doscientos mil")] == [1_200_000]
+    assert [v for _, v in spoken_numbers("bajó cuatro coma ocho puntos")] == [4.8]
+    assert [v for _, v in spoken_numbers("treinta y cinco años")] == [35]
+    assert spoken_numbers("un gobierno y una oposición") == []
+    assert unbacked("No fue 2 %, fue 4,8 %", "dijo dos por ciento; el INDEC marca 4,8 %") == []
+    assert unbacked("fueron 300.000", "creamos doscientos mil empleos") == ["300.000"]
+    assert unbacked("cuarenta mil", "40.000 puestos") == []
+
+
+def test_compare_said_can_come_from_a_figure_spoken_in_words():
+    cards = cards_file()
+    cards.cards[0].quote = "No aumentó el desempleo, bajó al seis por ciento."
+    asyncio.run(write_video_copy(cards, FakeChat(GOOD)))
+    assert cards.cards[0].compare is not None and cards.cards[0].compare.said == 6

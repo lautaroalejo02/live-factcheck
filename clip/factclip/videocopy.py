@@ -40,13 +40,20 @@ TOPIC_MAX_WORDS = 4
 _CITATION = re.compile(r"\s*(?:\[\s*\d+(?:\s*[,;–-]\s*\d+)*\s*\]|【[^】]*】)")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
-_NUMBER_WORD = re.compile(
-    r"\b(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|veinte|veinti\w+|"
-    r"treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|doscient\w+|trescient\w+|"
-    r"cuatrocient\w+|quinient\w+|seiscient\w+|setecient\w+|ochocient\w+|novecient\w+|mil|millón|millones|"
-    r"mitad|doble|triple)\b",
-    re.IGNORECASE,
-)
+_RELATIVE_WORDS = {"mitad", "doble", "triple", "cuádruple"}
+_SMALL = {
+    "cero": 0, "un": 1, "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7,
+    "ocho": 8, "nueve": 9, "diez": 10, "once": 11, "doce": 12, "trece": 13, "catorce": 14, "quince": 15,
+    "dieciséis": 16, "dieciseis": 16, "diecisiete": 17, "dieciocho": 18, "diecinueve": 19, "veinte": 20,
+    "veintiuno": 21, "veintiún": 21, "veintiuna": 21, "veintidós": 22, "veintidos": 22, "veintitrés": 23,
+    "veintitres": 23, "veinticuatro": 24, "veinticinco": 25, "veintiséis": 26, "veintiseis": 26, "veintisiete": 27,
+    "veintiocho": 28, "veintinueve": 29, "treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60,
+    "setenta": 70, "ochenta": 80, "noventa": 90, "cien": 100, "ciento": 100,
+}
+for _stem, _value in (("doscient", 200), ("trescient", 300), ("cuatrocient", 400), ("quinient", 500),
+                      ("seiscient", 600), ("setecient", 700), ("ochocient", 800), ("novecient", 900)):
+    _SMALL[_stem + "os"] = _SMALL[_stem + "as"] = _value
+_WORD = re.compile(r"[a-záéíóúüñ]+", re.IGNORECASE)
 
 COPY_SYSTEM = (
     "Escribís el texto en pantalla de un video vertical de chequeo (TikTok, Reels) a partir de chequeos que ya "
@@ -91,14 +98,78 @@ def strip_citations(text: str) -> str:
     return " ".join(_CITATION.sub("", text).split())
 
 
-def digit_groups(text: str) -> set[str]:
-    """Figures as digit strings: `4,8` and `4.8` -> `48`, `200.000` -> `200000`."""
+def _token_values(token: str) -> set[float]:
+    """`4,8` -> 4.8, `200.000` -> 200000, `2.5` -> 2.5 (an English decimal is also accepted)."""
 
-    return {re.sub(r"\D", "", match) for match in _NUMBER.findall(text)}
+    values = set()
+    value = parse_number(token)
+    if value is not None:
+        values.add(value)
+    if token.count(".") == 1 and "," not in token:
+        values.add(float(token))
+    return values
 
 
-def number_words(text: str) -> set[str]:
-    return {word.lower() for word in _NUMBER_WORD.findall(text)}
+def spoken_numbers(text: str) -> list[tuple[str, float]]:
+    """Numbers written in Spanish words: `dos por ciento` -> 2, `doscientos mil` -> 200000,
+    `cuatro coma ocho` -> 4.8. A lone `un`/`una`/`uno` is an article, not a figure."""
+
+    words = [w.lower() for w in _WORD.findall(text)]
+    found: list[tuple[str, float]] = []
+    i = 0
+    while i < len(words):
+        percent_word = words[i] in {"ciento", "cien"} and i > 0 and words[i - 1] == "por"
+        if percent_word or (words[i] not in _SMALL and words[i] not in {"mil", "millón", "millones"}):
+            i += 1
+            continue
+        start, total, current = i, 0.0, 0.0
+        while i < len(words):
+            word = words[i]
+            if word in _SMALL:
+                current += _SMALL[word]
+            elif word == "mil":
+                total += max(current, 1) * 1000
+                current = 0
+            elif word in {"millón", "millones"}:
+                total = (total + max(current, 1)) * 1_000_000
+                current = 0
+            elif word == "y" and i + 1 < len(words) and words[i + 1] in _SMALL:
+                pass
+            elif word == "coma" and i + 1 < len(words) and words[i + 1] in _SMALL:
+                whole = total + current
+                i += 1
+                decimals = ""
+                while i < len(words) and words[i] in _SMALL:
+                    decimals += str(_SMALL[words[i]])
+                    i += 1
+                found.append((" ".join(words[start:i]), float(f"{int(whole)}.{decimals}")))
+                total = current = -1
+                break
+            else:
+                break
+            i += 1
+        if total < 0:
+            continue
+        run = words[start:i]
+        if run and run not in (["un"], ["una"], ["uno"]):
+            found.append((" ".join(run), total + current))
+    return found
+
+
+def figures(text: str) -> dict[float, str]:
+    """Every figure in `text`, by value, with how it was written."""
+
+    out: dict[float, str] = {}
+    for token in _NUMBER.findall(text):
+        for value in _token_values(token):
+            out.setdefault(round(value, 6), token)
+    for written, value in spoken_numbers(text):
+        out.setdefault(round(value, 6), written)
+    return out
+
+
+def relative_words(text: str) -> set[str]:
+    return {w.lower() for w in _WORD.findall(text)} & _RELATIVE_WORDS
 
 
 def evidence_text(card: Card) -> str:
@@ -110,10 +181,18 @@ def evidence_text(card: Card) -> str:
 
 
 def unbacked(text: str, evidence: str) -> list[str]:
-    """Figures and number words in `text` that `evidence` does not contain."""
+    """Figures (digits or Spanish number words) and relative words (mitad, doble) in `text`
+    that `evidence` does not contain, compared by value: `2 %` is backed by `dos por ciento`."""
 
-    loose = sorted(digit_groups(text) - digit_groups(evidence))
-    loose += sorted(number_words(text) - number_words(evidence))
+    backed = figures(evidence)
+    loose = []
+    for token in _NUMBER.findall(text):
+        if not any(round(value, 6) in backed for value in _token_values(token)):
+            loose.append(token)
+    for written, value in spoken_numbers(text):
+        if round(value, 6) not in backed:
+            loose.append(written)
+    loose += sorted(relative_words(text) - relative_words(evidence))
     return loose
 
 
@@ -164,22 +243,8 @@ def check_topic(text: str, card: Card) -> str | None:
     return None
 
 
-def _values(text: str) -> list[float]:
-    values = []
-    for token in _NUMBER.findall(text):
-        value = parse_number(token)
-        if value is None and token.count(".") == 1 and "," not in token:
-            try:
-                value = float(token)  # `4.8` as a decimal
-            except ValueError:
-                value = None
-        if value is not None:
-            values.append(value)
-    return values
-
-
 def _has_value(text: str, value: float) -> bool:
-    return any(abs(found - value) < 1e-9 for found in _values(text))
+    return round(value, 6) in figures(text)
 
 
 def parse_compare(raw: object, card: Card) -> tuple[Compare | None, str | None]:
@@ -222,8 +287,7 @@ def check_hook(text: str, lead: Card) -> str | None:
         return "empty hook"
     if len(text) > HOOK_LIMIT:
         return f"hook is {len(text)} characters"
-    spoken = f"{lead.quote}"
-    loose = sorted(digit_groups(text) - digit_groups(spoken)) + sorted(number_words(text) - number_words(spoken))
+    loose = unbacked(text, lead.quote)
     if loose:
         return f"hook has figures the speaker did not say: {', '.join(loose)}"
     return None

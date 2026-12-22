@@ -176,4 +176,12 @@ class Chrome:
             except subprocess.TimeoutExpired:
                 self._process.kill()
             self._process = None
-        self._profile.cleanup()
+        # Chrome's helper processes can still be writing to the profile for a moment
+        # after the browser exits; retry, then leave a stray temp folder rather than fail.
+        for attempt in range(5):
+            try:
+                self._profile.cleanup()
+                return
+            except OSError:
+                time.sleep(0.1 * (attempt + 1))
+        shutil.rmtree(self._profile.name, ignore_errors=True)
