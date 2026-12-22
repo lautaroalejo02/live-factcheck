@@ -228,7 +228,8 @@ function evidence(card, f) {
         const B = card.bars;
         [0, 1].forEach((j) => {
           const y = card.barY[j];
-          type(B.labels[j], 36, y, 34, muted, 650, 180);
+          let lz = 34; while (lz > 24 && measure(B.labels[j], lz, 650) > 180) lz -= 1;
+          type(B.labels[j], 36, y, lz, muted, 650, 180);
           box(224, y - 25, 401, 23, line, 10);
           const grow = LM ? 1 : ease(age, 8 + 3 * j, 13);
           if (B.ratio[j] > 0) box(224, y - 25, Math.max(10, 401 * B.ratio[j]) * grow, 23, j ? accent() : ink, 10);
