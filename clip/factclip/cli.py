@@ -24,7 +24,10 @@ def default_workdir(video: Path) -> Path:
 def cmd_analyze(args: argparse.Namespace) -> int:
     from live_factcheck.config import Settings
 
+    from live_factcheck.providers.base import ProviderNotConfigured, ProviderUnavailable
+
     from factclip.analyze import analyze
+    from factclip.media import MediaError
 
     video = Path(args.video)
     out = Path(args.out) if args.out else default_workdir(video) / "cards.json"
@@ -33,9 +36,15 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         return 2
     transcript = load_transcript(args.transcript) if args.transcript else None
     settings = Settings()
-    result = asyncio.run(
-        analyze(video, settings=settings, transcript=transcript, providers=args.providers, ledger_path=args.ledger)
-    )
+    try:
+        result = asyncio.run(
+            analyze(video, settings=settings, transcript=transcript, providers=args.providers, ledger_path=args.ledger)
+        )
+    except (ProviderNotConfigured, ProviderUnavailable, MediaError) as exc:
+        print(f"analyze failed: {exc}", file=sys.stderr)
+        if isinstance(exc, ProviderNotConfigured):
+            print("set the key in the environment or .env, or pass --transcript FILE", file=sys.stderr)
+        return 1
     out.parent.mkdir(parents=True, exist_ok=True)
     save_cards(result.cards, out)
     save_transcript(result.transcript, out.with_name("transcript.json"))
