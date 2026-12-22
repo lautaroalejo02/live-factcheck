@@ -4,365 +4,374 @@
 <meta charset="utf-8">
 <title>factclip scene</title>
 <!--
-  Overlay layer for one vertical video. Render loads this page in headless Chrome,
-  calls `__scene.init(data)` once with the timeline from timeline.py, then
-  `__scene.setTime(ms)` before each captured frame. The page is transparent where
-  the source video shows through; ffmpeg composites it over the video.
+  Overlay for one vertical video, after design/tiktok-motion.html ("En foco").
+  Render loads this page in headless Chrome, calls `__scene.init(data)` once with
+  the timeline from timeline.py (all times are integer output frames), then
+  `__scene.render(frame)` before each captured frame. The canvas is transparent
+  where the source video shows through; ffmpeg composites it over the video and
+  draws the continuous progress fill itself.
 
-  Rules that keep frames deterministic: no CSS transitions or animations, no
-  timers, no network. Every style is a pure function of the time passed in.
-  Tokens and verdict shapes follow design/FLOATING.md.
+  Deterministic: no timers, transitions or network. Every pixel is a pure function
+  of the frame index. `__scene.changes()` replays every frame into a recording
+  context and returns the frames whose draw list differs from the frame before,
+  so render captures exactly the frames that can change.
 -->
 <style>
-:root{
-  --shell:#101624;--card:#1b2436;--dock:#151e31;--line:#354159;
-  --ink:#f6f8ff;--text:#d5def2;--quiet:#adb9d2;--sel:#729bff;--link:#a6c4ff;--action:#315bdf;
-  --font:system-ui,-apple-system,"SF Pro Display","Segoe UI",sans-serif;
-}
-*{box-sizing:border-box;margin:0;padding:0}
-html,body{width:1080px;height:1920px;background:transparent;overflow:hidden}
-body{font-family:var(--font);color:var(--ink);-webkit-font-smoothing:antialiased;position:relative}
-.abs{position:absolute}
-svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;flex:none}
-
-/* Background around the video in stack mode, with a hole where the video is. */
-#bg{inset:0;background:
-  radial-gradient(ellipse 900px 520px at 50% 108%,#1d3a8a55,transparent 70%),
-  radial-gradient(ellipse 700px 400px at 0% 0%,#315bdf33,transparent 70%),
-  linear-gradient(180deg,#0b1122,#0e1630 55%,#0b1020);
-  -webkit-mask-repeat:no-repeat;-webkit-mask-composite:xor;mask-composite:exclude}
-#grain{inset:0;opacity:.5;background-image:radial-gradient(#adcfff22 1px,transparent 1.2px);background-size:9px 9px}
-
-/* Fill mode: soft darkening behind the text areas so they read on any picture. */
-.scrim{left:0;width:1080px}
-
-/* Disclosure label. */
-#header{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
-.pill{display:inline-flex;align-items:center;gap:12px;background:var(--shell);border:1.5px solid #ffffff38;
-  border-radius:40px;padding:10px 22px 10px 14px;font-size:28px;font-weight:650;color:var(--text);
-  box-shadow:0 6px 24px #0007;letter-spacing:-.01em}
-.pill svg{width:34px;height:34px;color:var(--sel);stroke-width:3.4}
-.pill b{color:var(--ink);font-weight:750}
-.draft{background:#502139;color:#ffbcd0;border-color:#ff9fb966;font-weight:800;letter-spacing:.04em;padding:10px 22px}
-
-/* Live caption. */
-#caption{display:flex;flex-direction:column}
-#caption.bottom{justify-content:flex-end}
-#capbox{align-self:flex-start;background:#101624ee;border:1.5px solid #ffffff26;border-radius:22px;
-  padding:12px 24px 14px;font-size:44px;line-height:1.24;font-weight:760;letter-spacing:-.018em;
-  box-shadow:0 10px 30px #0008;max-width:100%}
-#capbox .l{display:block;white-space:nowrap}
-#capbox span{color:#ffffffa8}
-#capbox span.said{color:var(--ink)}
-#capbox span.now{color:#9dbdff}
-
-/* Cards. */
-.card{left:0;top:0;background:var(--shell);border:1.5px solid #ffffff38;border-radius:30px;
-  box-shadow:0 18px 50px #000a,0 4px 12px #0005;transform-origin:50% 0}
-.card.clamped{overflow:hidden}
-.card .in{padding:26px 30px 28px;display:flex;flex-direction:column;gap:18px}
-.who{display:flex;align-items:center;gap:12px;color:var(--link);font-size:26px;font-weight:700}
-.who:before{content:"";width:14px;height:14px;border-radius:4px;background:currentColor}
-.who em{font-style:normal;color:var(--quiet);font-weight:600;margin-left:auto;font-size:24px}
-.quote{font-weight:720;letter-spacing:-.024em;line-height:1.22;color:var(--ink)}
-.quote:before{content:"“";color:var(--sel)}
-.quote:after{content:"”";color:var(--sel)}
-.details{display:flex;flex-direction:column;gap:16px;border-top:1.5px solid var(--line);padding-top:20px}
-.stamp{align-self:flex-start;display:inline-flex;align-items:center;gap:14px;border-radius:16px;
-  padding:10px 22px 10px 14px;font-size:42px;font-weight:850;letter-spacing:.035em;text-transform:uppercase;
-  transform-origin:30% 50%;border:3px solid currentColor;box-shadow:0 8px 26px #0008}
-.stamp svg{width:50px;height:50px;stroke-width:2.4}
-.expl{color:var(--text);line-height:1.3;font-weight:520}
-.src{display:flex;align-items:center;gap:10px;color:var(--link);font-size:30px;font-weight:650;flex-wrap:wrap}
-.src svg{width:30px;height:30px}
-.src span{color:var(--quiet);font-weight:600}
-.v-supported{color:#74f2cf;background:#103e39}
-.v-refuted{color:#ff9fb9;background:#502139}
-.v-misleading{color:#dab4ff;background:#422a62}
-.v-uncertain{color:#edf3ff;background:#323e55}
-
-.chip{left:0;top:0;height:84px;background:var(--dock);border:1.5px solid #ffffff2a;border-radius:22px;
-  display:flex;align-items:center;gap:16px;padding:0 20px 0 12px;box-shadow:0 8px 24px #0008;overflow:hidden}
-.mini{display:inline-flex;align-items:center;gap:8px;border-radius:12px;padding:6px 12px 6px 8px;
-  font-size:24px;font-weight:850;letter-spacing:.04em;text-transform:uppercase;flex:none}
-.mini svg{width:30px;height:30px}
-.row .mini{font-size:28px;padding:8px 14px 8px 10px}
-.row .mini svg{width:36px;height:36px}
-.chip p{font-size:29px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:560}
-
-/* End card. */
-#end{inset:0;background:#0b1020f2}
-#endin{display:flex;flex-direction:column;gap:24px;align-items:stretch}
-#endin>.pill{align-self:flex-start}
-#endin h1{font-size:74px;letter-spacing:-.03em;line-height:1.05;font-weight:820}
-#endin h2{font-size:34px;color:var(--quiet);font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-top:12px}
-.row{display:flex;align-items:center;gap:18px;background:var(--card);border:1.5px solid #ffffff14;border-radius:20px;padding:14px 18px}
-.row p{font-size:34px;color:var(--text);line-height:1.25;font-weight:560}
-.srcrow{font-size:42px;font-weight:700;color:var(--ink);display:flex;gap:14px;align-items:baseline;flex-wrap:wrap}
-.srcrow span{font-size:30px;color:var(--quiet);font-weight:600}
-.srcrow:before{content:"";width:12px;height:12px;border-radius:3px;background:var(--sel);align-self:center}
-.note{font-size:30px;color:var(--quiet);line-height:1.35;margin-top:10px}
+html,body{margin:0;width:1080px;height:1920px;background:transparent;overflow:hidden}
+canvas{display:block;width:1080px;height:1920px}
 </style>
 </head>
 <body>
-<svg style="display:none" aria-hidden="true">
-  <symbol id="mark" viewBox="0 0 32 32"><path d="M3 14v5m6-12v18m6-22v11m0 7 5 5 10-17"/></symbol>
-  <symbol id="v-supported" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></symbol>
-  <symbol id="v-refuted" viewBox="0 0 24 24"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8zM9 9l6 6m0-6-6 6"/></symbol>
-  <symbol id="v-misleading" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path fill="currentColor" d="M12 2a10 10 0 0 0 0 20Z"/></symbol>
-  <symbol id="v-uncertain" viewBox="0 0 24 24"><path d="M12 1 23 12 12 23 1 12zM9.5 9a2.5 2.5 0 1 1 4 2L12 12.5v1m0 3h.01"/></symbol>
-  <symbol id="book" viewBox="0 0 24 24"><path d="M4 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4zM20 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z"/></symbol>
-</svg>
-<div id="root"></div>
+<canvas width="1080" height="1920"></canvas>
 <script>
 (() => {
-  "use strict";
-  const clamp = (x) => Math.max(0, Math.min(1, x));
-  const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
-  const easeInOut = (x) => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
-  const lerp = (a, b, p) => a + (b - a) * p;
-  const el = (tag, cls, parent) => { const n = document.createElement(tag); if (cls) n.className = cls; if (parent) parent.appendChild(n); return n; };
-  const text = (tag, cls, value, parent) => { const n = el(tag, cls, parent); n.textContent = value; return n; };
-  const icon = (id, parent) => {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", id === "mark" ? "0 0 32 32" : "0 0 24 24");
-    const use = document.createElementNS(ns, "use");
-    use.setAttribute("href", "#" + id);
-    svg.appendChild(use);
-    parent.appendChild(svg);
-    return svg;
-  };
-  const place = (node, box) => Object.assign(node.style, { left: box.x + "px", top: box.y + "px", width: box.w + "px", height: box.h + "px" });
+"use strict";
+const real = document.querySelector("canvas").getContext("2d");
+let c = real;
+const FONT = 'system-ui,-apple-system,"Segoe UI",sans-serif';
+const ink = "#f6f8ff", shell = "#101624", muted = "#adb9d2", line = "#354159", dock = "#151e31";
+const STYLES = [["#a6c4ff", "#315bdf"], ["#59edc4", "#126058"], ["#dab4ff", "#523383"]];
+const V_INK = ["#ff9fb9", "#dab4ff", "#74f2cf", "#edf3ff"];
+const V_FILL = ["#502139", "#422a62", "#103e39", "#323e55"];
+const SHAPES = [
+  "M-19 -45H19L45 -19V19L19 45H-19L-45 19V-19ZM-15 -15L15 15M15 -15L-15 15",
+  "M0 -44A44 44 0 1 1 -0.1 -44Z",
+  "M0 -44A44 44 0 1 1 -0.1 -44ZM-23 1L-6 18L24 -16",
+  "M0 -46L46 0L0 46L-46 0Z",
+];
+const PANEL_MAX_BOTTOM = 1460, PANEL_TOP = 1070, PANEL_MIN_TOP = 1050;
 
-  let S = null;
-  const cards = [];
-  let capbox = null, capPages = [], capNodes = [], endNode = null, endIn = null;
-  const CHIP_H = 84, GAP = 18;
+let S = null, LM = false, warnings = [];
+const clamp = (x) => Math.min(1, Math.max(0, x));
+const out = (x) => 1 - (1 - clamp(x)) ** 3;
+// E(a,n) from the motion score. Low motion: a short linear dissolve instead.
+const ease = (f, a, n) => (LM ? clamp((f - a + 1) / 4) : out((f - a) / n));
+const move = (v) => (LM ? 0 : v);
 
-  function buildBackground(root) {
-    const L = S.layout;
-    if (L.mode === "stack") {
-      const bg = el("div", "abs", root); bg.id = "bg";
-      const v = L.video;
-      const mask = `linear-gradient(#000,#000) 0 0/100% 100% no-repeat, linear-gradient(#000,#000) ${v.x}px ${v.y}px/${v.w}px ${v.h}px no-repeat`;
-      // Set the shorthand first: it resets mask-composite, which must cut the hole.
-      bg.style.webkitMask = mask; bg.style.mask = mask;
-      bg.style.webkitMaskComposite = "xor"; bg.style.maskComposite = "exclude";
-      const grain = el("div", "abs", bg); grain.id = "grain";
-    } else {
-      const top = el("div", "abs scrim", root);
-      Object.assign(top.style, { top: "0px", height: "360px", background: "linear-gradient(#0009,transparent)" });
-      const bottom = el("div", "abs scrim", root);
-      Object.assign(bottom.style, { top: "1080px", height: "840px", background: "linear-gradient(transparent,#000a 60%,#000c)" });
-    }
+// ---- text ----
+const widths = new Map();
+function font(size, weight) { return weight + " " + size + "px " + FONT; }
+function measure(s, size, weight) {
+  const key = size + "|" + weight + "|" + s;
+  let w = widths.get(key);
+  if (w === undefined) { real.font = font(size, weight); w = real.measureText(s).width; widths.set(key, w); }
+  return w;
+}
+function wrap(s, size, weight, width) {
+  const words = s.split(" ").filter(Boolean), lines = [];
+  let cur = "";
+  for (const w of words) {
+    const next = cur ? cur + " " + w : w;
+    if (cur && measure(next, size, weight) > width) { lines.push(cur); cur = w; } else cur = next;
   }
-
-  function buildHeader(root) {
-    const header = el("div", "abs", root); header.id = "header";
-    const box = S.layout.header;
-    Object.assign(header.style, { left: box.x + "px", top: (box.y + 16) + "px", width: box.w + "px" });
-    const pill = el("div", "pill", header);
-    icon("mark", pill);
-    const label = el("span", "", pill);
-    text("b", "", "Chequeo automático", label);
-    if (S.reviewed && !S.draft) label.appendChild(document.createTextNode(" · con revisión humana"));
-    if (S.draft) text("div", "pill draft", "BORRADOR · SIN REVISIÓN", header);
+  if (cur) lines.push(cur);
+  return lines;
+}
+// Largest size in [min, size] whose wrap fits `maxLines` lines of `width`.
+function fit(s, size, min, weight, width, maxLines, what) {
+  for (let z = size; z >= min; z -= 1) {
+    const lines = wrap(s, z, weight, width);
+    if (lines.length <= maxLines && lines.every((l) => measure(l, z, weight) <= width)) return { size: z, lines };
   }
+  if (what) warnings.push(what + " does not fit " + maxLines + " line(s) at " + min + " px; edit the copy");
+  return { size: min, lines: wrap(s, min, weight, width) };
+}
+function type(s, x, y, size, color = ink, weight = 800, max = 810, align = "left") {
+  c.font = font(size, weight); c.textAlign = align; c.fillStyle = color; c.fillText(s, x, y, max);
+}
 
-  function buildCaption(root) {
-    const box = S.layout.caption;
-    const wrap = el("div", "abs", root); wrap.id = "caption";
-    if (S.layout.mode === "fill") wrap.classList.add("bottom");
-    place(wrap, box);
-    capbox = el("div", "", wrap); capbox.id = "capbox";
-    capPages = S.captions;
+// ---- primitives (as in the prototype) ----
+function box(x, y, w, h, color, r = 0) { c.fillStyle = color; c.beginPath(); c.roundRect(x, y, w, h, r); c.fill(); }
+function path(d, color, w = 0) {
+  const p = new Path2D(d); p.__d = d;
+  if (w) { c.lineWidth = w; c.strokeStyle = color; c.stroke(p); } else { c.fillStyle = color; c.fill(p); }
+}
+function group(x, y, scale, alpha, draw) {
+  c.save(); c.translate(x, y); c.scale(scale, scale); c.globalAlpha *= clamp(alpha); draw(); c.restore();
+}
+function shape(i, x, y, r, color) {
+  group(x, y, r / 50, 1, () => {
+    path(SHAPES[i], color, 8);
+    if (i === 1) path("M0 -44A44 44 0 0 0 0 44Z", color);
+    if (i === 3) type("?", 0, 19, 55, color, 900, 50, "center");
+  });
+}
+
+// ---- layout precomputed at init ----
+function layoutCard(card) {
+  const q = fit(card.quote, 56, 44, 850, 798, 3, card.id + " quote");
+  const qlh = Math.round(q.size * 1.13);
+  card.q = q; card.qlh = qlh;
+  card.quoteH = 151 + (q.lines.length - 1) * qlh + 61;
+  let lastBase;
+  if (card.bars) {
+    const e = fit(card.explanation, 39, 36, 720, 798, 2, card.id + " explanation");
+    card.e = e; card.elh = Math.round(e.size * 1.2); card.eTop = 304;
+    lastBase = card.eTop + (e.lines.length - 1) * card.elh;
+    card.srcY = lastBase + 53;
+  } else {
+    let e = fit(card.explanation, 47, 47, 750, 795, 2, "");
+    if (e.lines.length > 2) e = fit(card.explanation, 44, 36, 750, 795, 3, card.id + " explanation");
+    card.e = e; card.elh = Math.round(e.size * 1.21); card.eTop = Math.round(150 + e.size * 1.17);
+    lastBase = card.eTop + (e.lines.length - 1) * card.elh;
+    card.srcY = lastBase + Math.round(70 + (e.size - 36) * 2.3);
   }
+  card.s = fit(card.source, 32, 26, 700, 798, 1, card.id + " source");
+  card.verdictH = card.srcY + 31;
+  const tallest = Math.max(card.quoteH, card.verdictH);
+  card.top = Math.max(PANEL_MIN_TOP, Math.min(PANEL_TOP, PANEL_MAX_BOTTOM - tallest));
+  if (card.top + tallest > PANEL_MAX_BOTTOM) warnings.push(card.id + " evidence panel runs into the disclosure; shorten the explanation");
+  card.t = fit(card.topic, 43, 32, 770, 790 - measure("00   /   ", 43, 770), 1, card.id + " topic");
+}
 
-  function verdictBadge(card, cls, parent) {
-    const badge = el("div", cls + " v-" + card.verdict, parent);
-    icon("v-" + card.verdict, badge);
-    text("span", "", card.label, badge);
-    return badge;
-  }
+// ---- layers ----
+function background() {
+  if (!S.wide) return;
+  const v = S.video;
+  c.save(); c.beginPath(); c.rect(0, 0, 1080, 1920); c.rect(v.x, v.y, v.w, v.h); c.clip("evenodd");
+  box(0, 0, 1080, 1920, shell);
+  for (let j = 0; j < 26; j++) box(j * 46, 0, 2, 1920, "#293655");
+  c.restore();
+  box(0, 908, 1080, 8, base());
+  box(0, 1468, 1080, 452, dock);
+}
+const accent = () => STYLES[S.style][0];
+const base = () => STYLES[S.style][1];
 
-  function buildCard(card, index, root) {
-    const box = S.layout.cards;
-    const node = el("div", "card abs", root);
-    node.style.width = box.w + "px";
-    const inner = el("div", "in", node);
-    const head = el("div", "", inner);
-    if (card.speaker) {
-      const who = text("div", "who", card.speaker, head);
-      void who;
-    }
-    const quote = text("div", "quote", card.quote, head);
-    const details = el("div", "details", inner);
-    const stamp = verdictBadge(card, "stamp", details);
-    const expl = text("div", "expl", card.explanation, details);
-    let src = null;
-    if (card.sources.length) {
-      src = el("div", "src", details);
-      icon("book", src);
-      text("span", "", "Fuente" + (card.sources.length > 1 ? "s" : ""), src);
-      src.appendChild(document.createTextNode(card.sources.join(" · ")));
-    }
-
-    const chip = el("div", "chip abs", root);
-    chip.style.width = box.w + "px";
-    verdictBadge(card, "mini", chip);
-    text("p", "", card.claim, chip);
-
-    // Fit the type so the full card fits the room it has while it is active.
-    const room = box.h - (index > 0 ? S.max_chips * (CHIP_H + GAP) : 0);
-    let q = 52, e = 36;
-    const apply = () => { quote.style.fontSize = q + "px"; expl.style.fontSize = e + "px"; };
-    apply();
-    while (node.scrollHeight > room && q > 32) { q -= 2; e = Math.max(27, e - 1); apply(); }
-    if (node.scrollHeight > room) { node.style.maxHeight = room + "px"; node.classList.add("clamped"); }
-    const fullH = Math.min(node.scrollHeight, room);
-    const top = node.getBoundingClientRect().top;
-    const headH = Math.min(head.getBoundingClientRect().bottom - top + 28, fullH);
-    cards.push({ data: card, node, details, stamp, expl, src, chip, fullH, headH });
-  }
-
-  function buildEnd(root) {
-    endNode = el("div", "abs", root); endNode.id = "end";
-    endIn = el("div", "abs", endNode); endIn.id = "endin";
-    const safe = S.layout.safe;
-    Object.assign(endIn.style, { left: safe.x + "px", top: (safe.y + 20) + "px", width: safe.w + "px" });
-    const pill = el("div", "pill", endIn);
-    icon("mark", pill);
-    const label = el("span", "", pill);
-    text("b", "", "Chequeo automático", label);
-    if (S.draft) text("div", "pill draft", "BORRADOR · SIN REVISIÓN", endIn);
-    text("h1", "", S.cards.length ? "Lo que chequeamos" : "Sin chequeos en este clip", endIn);
-    for (const card of S.cards) {
-      const row = el("div", "row", endIn);
-      verdictBadge(card, "mini", row).classList.add("chipmini");
-      text("p", "", card.claim, row);
-    }
-    if (S.sources.length) {
-      text("h2", "", "Fuentes", endIn);
-      for (const source of S.sources) {
-        const row = text("div", "srcrow", source.name, endIn);
-        if (source.host) text("span", "", source.host, row);
+function hook(f, cover) {
+  const H = S.hook; if (!H) return;
+  const compact = H.compact && !cover;
+  const scale = compact ? 0.7 : 1, h = cover ? 524 : 434;
+  const y = cover ? 818 : compact ? 905 - Math.round(h * scale) : 905;
+  const p = cover ? 1 : 1 - ease(f, H.clear, H.end - H.clear);
+  group(60, y, scale, p, () => {
+    const W = 870 / scale;
+    box(0, 0, W, h, shell, 30 / scale);
+    if (H.kicker) type(H.kicker, 36, 62, 32, accent(), 780, W - 72);
+    if (H.number) {
+      const pre = fit(H.pre, 106, 64, 900, W - 64, 1, "");
+      type(pre.lines.join(" "), 32, 178, pre.size, ink, 900, W - 64);
+      let nz = 152; while (nz > 90 && measure(H.number, nz, 950) > 440) nz -= 2;
+      const bw = Math.max(320, Math.round(measure(H.number, nz, 950) + 60));
+      const k = cover || LM ? 1 : 0.78 + 0.27 * ease(f, 0, 6) - 0.05 * ease(f, 6, 4);
+      group(37 + bw / 2, 300, k, 1, () => {
+        box(-bw / 2, -99, bw, 184, base(), 19);
+        type(H.number, 0, 55, nz, ink, 950, bw - 22, "center");
+      });
+      if (H.post) {
+        const px = 37 + bw + 23, room = W - 36 - px;
+        const post = fit(H.post, 92, 48, 900, room, 1, "");
+        type(post.lines.join(" "), px, 336, post.size, ink, 900, room);
       }
+    } else {
+      const q = fit(H.pre, 106, 60, 900, W - 64, 3, "hook question");
+      const lh = Math.round(q.size * 1.04);
+      const first = q.lines.length === 1 ? 260 : q.lines.length === 2 ? 210 : 165;
+      q.lines.forEach((l, j) => type(l, 32, first + j * lh, q.size, ink, 900, W - 64));
     }
-    const note = S.reviewed && !S.draft
-      ? "Chequeo hecho con herramientas automáticas y revisado por una persona antes de publicar. Las etiquetas resumen la evidencia encontrada; no son un fallo."
-      : "Chequeo automático sin revisión humana. Puede tener errores.";
-    text("p", "note", note, endIn);
-    // Shrink the end card if it does not fit the safe area.
-    let scale = 1;
-    const avail = safe.h - 20;
-    if (endIn.scrollHeight > avail) scale = avail / endIn.scrollHeight;
-    endIn.style.transformOrigin = "0 0";
-    endIn.dataset.scale = String(scale);
-  }
+    if (cover) stamp(S.cards[0], 335, 449, 12);
+  });
+}
 
-  function init(data) {
-    S = data;
-    const root = document.getElementById("root");
-    root.innerHTML = "";
-    cards.length = 0;
-    buildBackground(root);
-    buildCaption(root);
-    S.cards.forEach((card, index) => buildCard(card, index, root));
-    buildHeader(root);
-    buildEnd(root);
-    setTime(0);
-    return { cards: cards.map((c) => ({ id: c.data.id, fullH: c.fullH, headH: c.headH })) };
-  }
+function caption(f) {
+  const page = S.captions.find((p) => f >= p.start && f < p.end); if (!page) return false;
+  const words = page.words, wd = words.map((w) => measure(w.text, 62, 850) + 38);
+  const total = wd.reduce((a, b) => a + b, 0);
+  let active = -1;
+  words.forEach((w, j) => { if (w.start <= f) active = j; });
+  group(495, 984, Math.min(1, 850 / (total + 28)), 1, () => {
+    let x = -total / 2; box(x - 14, -58, total + 28, 116, shell, 25);
+    words.forEach((w, j) => {
+      const isActive = j === active;
+      const next = j + 1 < words.length ? words[j + 1].start : page.end;
+      const age = f - w.start;
+      const pop = isActive && next - w.start >= 5 && !LM;
+      const k = pop ? 1 + 0.075 * (ease(age, 0, 2) - ease(age, 2, 3)) : 1;
+      group(x + wd[j] / 2, 0, k, 1, () => {
+        if (isActive) box(-wd[j] / 2, -45, wd[j], 90, accent(), 16);
+        type(w.text, 0, 22, 62, isActive ? shell : j > active ? muted : ink, 850, 800, "center");
+      });
+      x += wd[j];
+    });
+  });
+  return true;
+}
 
-  function setCaption(t) {
-    const inEnd = t >= S.end_start_ms;
-    const page = inEnd ? null : capPages.find((p) => p.start <= t && t < p.end);
-    if (!page) { capbox.style.visibility = "hidden"; capbox.dataset.page = ""; return; }
-    capbox.style.visibility = "visible";
-    const key = String(page.start);
-    if (capbox.dataset.page !== key) {
-      capbox.dataset.page = key;
-      capbox.innerHTML = "";
-      capNodes = [];
-      for (const line of page.lines) {
-        const l = el("span", "l", capbox);
-        line.forEach((word, i) => {
-          if (i) l.appendChild(document.createTextNode(" "));
-          const w = text("span", "", word.text, l);
-          capNodes.push({ w, word });
+function stamp(card, x, y, age) {
+  const i = card.shape, fg = V_INK[i], bg = V_FILL[i];
+  const k = LM ? 1 : 1.18 - 0.22 * ease(age, 0, 4) + 0.04 * ease(age, 4, 4);
+  const alpha = LM ? clamp((age + 1) / 4) : clamp((age + 1) / 3);
+  group(x, y, k, alpha, () => {
+    if (!LM) c.rotate(-0.055 * (1 - ease(age, 0, 7)));
+    box(-290, -56, 580, 112, fg, 20); box(-285, -51, 570, 102, bg, 16);
+    shape(i, -222, 0, 38, fg); type(card.label.toUpperCase(), -158, 22, 62, fg, 950, 420);
+  });
+}
+
+function evidence(card, f) {
+  const age = f - card.hit, intro = ease(f, card.appear, 8), leave = ease(f, card.leave - 7, 7);
+  group(60, card.top + move(30 * (1 - intro)), 1, intro * (1 - leave), () => {
+    const h = age < 0 ? card.quoteH : card.quoteH + (card.verdictH - card.quoteH) * ease(age, 0, 6);
+    box(0, 0, 870, h, shell, 30); box(0, 32, 9, h - 64, age < 0 ? accent() : V_INK[card.shape], 5);
+    if (age < 0) {
+      type(card.kicker, 36, 65, 30, accent(), 800, 798);
+      card.q.lines.forEach((l, j) => type(l, 34, 151 + j * card.qlh, card.q.size, ink, 850, 798));
+      return;
+    }
+    const p = ease(age, 6, 8);
+    stamp(card, S.style === 1 ? 534 : 336, 77, age);
+    group(0, move(16 * (1 - p)), 1, p, () => {
+      if (card.bars) {
+        const B = card.bars;
+        [0, 1].forEach((j) => {
+          const y = 185 + j * 56;
+          type(B.labels[j], 36, y, 34, muted, 650, 180);
+          box(224, y - 25, 401, 23, line, 10);
+          const grow = LM ? 1 : ease(age, 8 + 3 * j, 13);
+          if (B.ratio[j] > 0) box(224, y - 25, Math.max(10, 401 * B.ratio[j]) * grow, 23, j ? accent() : ink, 10);
+          type(j ? B.data : B.said, 825, y + 5, 50, j ? accent() : ink, 900, 170, "right");
         });
+        card.e.lines.forEach((l, j) => type(l, 36, card.eTop + j * card.elh, card.e.size, ink, 720, 798));
+      } else {
+        card.e.lines.forEach((l, j) => type(l, 36, card.eTop + j * card.elh, card.e.size, ink, 750, 795));
       }
+      type(card.s.lines.join(" "), 36, card.srcY, card.s.size, accent(), 700, 798);
+    });
+  });
+}
+
+function topicStrip(card) {
+  box(60, 945, 870, 92, shell, 20);
+  const prefix = String(card.n).padStart(2, "0") + "   /   ";
+  type(prefix, 92, 1006, 43, ink, 770, 790);
+  type(card.t.lines.join(" "), 92 + measure(prefix, 43, 770), 1006, card.t.size, ink, 770, 790 - measure(prefix, 43, 770));
+}
+
+function summary(f) {
+  const E = S.end, pages = E.pages;
+  let k = 0; pages.forEach((p, j) => { if (f >= p.start) k = j; });
+  const page = pages[k], age = f - page.start;
+  group(0, 0, 1, ease(f, S.endStart, 7), () => {
+    box(0, 0, 1080, 1920, shell);
+    const head = fit(E.heading, 120, 64, 920, 860, 1, "");
+    type(head.lines.join(" "), 60, 444, head.size, ink, 920, 860);
+    if (pages.length > 1) type((k + 1) + "/" + pages.length, 930, 444, 37, muted, 700, 120, "right");
+    page.rows.forEach((row, j) => {
+      const p = ease(age, 3 + j * 3, 8);
+      group(60, 504 + j * 124 + move(26 * (1 - p)), 1, p, () => {
+        box(0, 0, 870, 110, V_FILL[row.shape], 20); shape(row.shape, 57, 55, 34, V_INK[row.shape]);
+        type(row.label, 115, 70, 41, V_INK[row.shape], 850, 258);
+        const t = row.fit;
+        if (t.lines.length === 1) type(t.lines[0], 393, 69, t.size, ink, 670, 450);
+        else t.lines.forEach((l, i) => type(l, 393, 48 + i * Math.round(t.size * 1.12), t.size, ink, 670, 450));
+      });
+    });
+    if (page.sources.length) {
+      type("FUENTES", 62, 1070, 31, accent());
+      page.sources.forEach((src, i) => {
+        const hw = src.host ? Math.min(355, measure(src.host, 33, 600)) : 0;
+        type(src.name, 62, 1135 + i * 63, 40, ink, 740, 863 - hw - (hw ? 24 : 0));
+        if (src.host) type(src.host, 925, 1135 + i * 63, 33, muted, 600, 355, "right");
+      });
     }
-    let current = -1;
-    capNodes.forEach((item, i) => { if (item.word.start <= t) current = i; });
-    capNodes.forEach((item, i) => { item.w.className = i < current ? "said" : i === current ? "now" : ""; });
+    const p = k === 0 ? ease(age, 19, 9) : 1;
+    group(60, 1330 + move(22 * (1 - p)), 1, p, () => {
+      box(0, 0, 870, 108, base(), 22); type(E.cta, 435, 70, 48, ink, 820, 810, "center");
+    });
+  });
+}
+
+function header(f, cover, current) {
+  box(60, 174, 870, 12, line, 6);
+  if (S.progressInScene) box(60, 174, 870 * (cover ? 1 : (f + 1) / S.frames), 12, accent(), 6);
+  box(60, 201, 870, 80, shell, 21);
+  group(83, 214, 1.65, 1, () => path("M3 14v5m6-12v18m6-22v11m0 7 5 5 10-17", accent(), 3.6));
+  const cards = S.cards, pageNo = Math.floor(Math.max(0, current) / 4);
+  const slots = cards.slice(pageNo * 4, pageNo * 4 + 4);
+  const firstX = 868 - (slots.length - 1) * 84;
+  let label = S.series;
+  if (cards.length > 4) {
+    const done = cards.filter((d) => (cover ? d.n === 1 : f >= d.hit + 4)).length;
+    label += "  ·  " + done + "/" + cards.length;
   }
+  type(label, 158, 253, 33, ink, 850, slots.length ? firstX - 42 - 168 : 760);
+  slots.forEach((d, j) => {
+    const x = firstX + j * 84, done = cover ? d.n === 1 : f >= d.hit + 4;
+    if (done) shape(d.shape, x, 241, cover || LM ? 26 : 26 + 7 * (1 - ease(f, d.hit + 4, 6)), V_INK[d.shape]);
+    else type(String(d.n).padStart(2, "0"), x, 252, 30, d.n - 1 === current ? accent() : muted, 800, 65, "center");
+  });
+}
 
-  function setTime(t) {
-    const A = S.anim;
-    const L = S.layout;
-    const box = L.cards;
-    setCaption(t);
-
-    // Per-card state, then stack positions from each element's current extent.
-    const fulls = [], chips = [];
-    for (const c of cards) {
-      const d = c.data;
-      const pIn = easeOut((t - d.appear) / A.quote_in);
-      const pOut = t >= d.compact_at ? easeInOut((t - d.compact_at) / A.compact) : 0;
-      const visible = t >= d.appear && pOut < 1;
-      const grow = easeInOut((t - d.verdict_at) / A.grow);
-      const height = t >= d.verdict_at ? lerp(c.headH, c.fullH, grow) : c.headH;
-      c.node.style.display = visible ? "block" : "none";
-      if (visible) {
-        c.node.style.height = height + "px";
-        c.node.style.opacity = String(pIn * (1 - pOut));
-        c.node.style.transform = `translateY(${(1 - pIn) * 36}px) scale(${1 - 0.05 * pOut})`;
-        fulls.push({ c, extent: (1 - pOut) * (height + GAP), height });
-      }
-      const s = clamp((t - d.verdict_at - A.stamp_delay) / A.stamp);
-      c.details.style.visibility = t >= d.verdict_at ? "visible" : "hidden";
-      c.stamp.style.opacity = String(t >= d.verdict_at + A.stamp_delay ? clamp(s * 3) : 0);
-      const pop = easeOut(s);
-      c.stamp.style.transform = `scale(${lerp(1.9, 1, pop)}) rotate(${lerp(-9, -2, pop)}deg)`;
-      const dp = easeOut((t - d.verdict_at - A.details_delay) / A.details_in);
-      for (const n of [c.expl, c.src]) {
-        if (!n) continue;
-        n.style.opacity = String(dp);
-        n.style.transform = `translateY(${(1 - dp) * 14}px)`;
-      }
-      const chipIn = t >= d.compact_at ? easeInOut((t - d.compact_at) / A.compact) : 0;
-      const chipOut = t >= d.exit_at ? easeInOut((t - d.exit_at) / A.exit) : 0;
-      const presence = chipIn * (1 - chipOut);
-      const chipVisible = t >= d.compact_at && chipOut < 1 && t < S.end_start_ms + A.end_in;
-      c.chip.style.display = chipVisible ? "flex" : "none";
-      if (chipVisible) {
-        c.chip.style.opacity = String(presence);
-        chips.push({ c, extent: presence * (CHIP_H + GAP) });
-      }
-    }
-    if (L.anchor === "top") {
-      let y = box.y;
-      for (const item of chips) { item.c.chip.style.top = y + "px"; y += item.extent; }
-      for (const item of fulls) { item.c.node.style.top = y + "px"; y += item.extent; }
-    } else {
-      let y = box.y + box.h;
-      for (const item of fulls.slice().reverse()) { item.c.node.style.top = (y - item.height) + "px"; y -= item.extent; }
-      for (const item of chips.slice().reverse()) { item.c.chip.style.top = (y - CHIP_H) + "px"; y -= item.extent; }
-    }
-
-    const pe = t >= S.end_start_ms ? easeOut((t - S.end_start_ms) / A.end_in) : 0;
-    endNode.style.display = pe > 0 ? "block" : "none";
-    endNode.style.opacity = String(pe);
-    // The end card is translucent over the held frame; the live layer fades out under it.
-    document.getElementById("header").style.opacity = String(1 - pe);
-    const scale = Number(endIn.dataset.scale || 1);
-    endIn.style.transform = `translateY(${(1 - pe) * 40}px) scale(${scale})`;
-    return t;
+function disclosure() {
+  if (S.draft) {
+    box(60, 1475, 870, 63, "#502139", 18);
+    type("BORRADOR · SIN REVISIÓN · Chequeo automático", 495, 1518, 31, "#ffbcd0", 800, 826, "center");
+  } else {
+    box(60, 1475, 870, 63, shell, 18);
+    type(S.reviewed ? "Chequeo automático con revisión humana" : "Chequeo automático", 495, 1518, 33, ink, 680, 826, "center");
   }
+}
 
-  window.__scene = { init, setTime };
+function draw(f, cover = false) {
+  c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1;
+  c.clearRect(0, 0, 1080, 1920);
+  c.lineJoin = "round"; c.lineCap = "round";
+  let current = -1;
+  S.cards.forEach((d, j) => { if (d.appear <= f) current = j; });
+  if (cover) current = 0;
+  background();
+  if (cover) hook(f, true);
+  else if (f < S.endStart) {
+    if (S.hook && f < S.hook.end) hook(f, false);
+    const captioned = caption(f);
+    const card = S.cards[current];
+    if (card && f < card.leave) {
+      evidence(card, f);
+      if (!captioned && f >= card.hit && f < card.leave - 1) topicStrip(card);
+    }
+  } else summary(f);
+  header(f, cover, current);
+  disclosure();
+}
+
+function recorder() {
+  const log = [], stack = [];
+  let st = { globalAlpha: 1 };
+  const fmt = (a) => (typeof a === "number" ? Math.round(a * 1e4) / 1e4 : a && a.__d ? a.__d : String(a));
+  const ctx = new Proxy({}, {
+    get(_, p) {
+      if (p === "save") return () => { stack.push({ ...st }); log.push("s"); };
+      if (p === "restore") return () => { st = stack.pop() || st; log.push("r"); };
+      if (p in st) return st[p];
+      return (...a) => { log.push(p + "(" + a.map(fmt).join(",") + ")"); };
+    },
+    set(_, p, v) { st[p] = v; log.push(p + "=" + fmt(v)); return true; },
+  });
+  return { ctx, log };
+}
+
+function init(data) {
+  S = data; LM = !!S.lowMotion; warnings = [];
+  S.cards.forEach(layoutCard);
+  for (const page of S.end.pages) for (const row of page.rows) row.fit = fit(row.topic, 37, 28, 670, 450, 2, "recap topic “" + row.topic + "”");
+  draw(0);
+  return { warnings };
+}
+function render(f) { draw(f, false); return f; }
+function cover() { draw(0, true); return true; }
+function changes() {
+  const frames = [];
+  let prev = null;
+  for (let f = 0; f < S.frames; f++) {
+    const r = recorder(); c = r.ctx;
+    try { draw(f, false); } finally { c = real; }
+    const key = r.log.join("|");
+    if (key !== prev) frames.push(f);
+    prev = key;
+  }
+  return frames;
+}
+window.__scene = { init, render, cover, changes };
 })();
 </script>
 </body>

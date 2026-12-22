@@ -1,31 +1,24 @@
-"""Everything render decides before drawing: layout, card schedule, captions, frames.
+"""Everything render decides before drawing, in integer output frames.
 
-Pure functions of `cards.json` and the source video size, so they are unit-tested.
-The HTML scene (`scene/scene.html`) only interpolates what this module decides.
+Pure functions of `cards.json` and the source size, so they are unit-tested. The
+canvas scene (`scene/scene.html`) only draws what this module decides, following
+`design/TIKTOK-MOTION.md` ("En foco").
 
-Canvas: 1080x1920 (9:16). TikTok, Reels and Shorts draw their own interface over
-the right edge (like, comment, share), the bottom (handle, caption, music) and the
-top (tabs). Text stays inside `SAFE` so none of it sits under that interface.
+Clocks: card and word times in `cards.json` are source milliseconds. They are
+snapped up to source frames and mapped once to output frames through `TimeMap`,
+which knows about the single hold at the lead verdict (see `timemap.py`).
 
-Two layouts:
-- `stack` (horizontal or square source): the video sits in the upper part, at full
-  width, with the live caption under it and the cards below that, on a solid
-  background. Its height is capped so a square source leaves room for the cards.
-- `fill` (vertical source, aspect up to `FILL_MAX_ASPECT`): the video covers the
-  whole frame (cropped at the sides if needed), and caption and cards are drawn
-  over it inside the safe area, on solid surfaces.
-
-Card schedule, per included card, in source time (ms):
-- `appear`: the quote comes in when it starts being said (`start_ms`), unless the
-  previous card still needs reading time; then it waits, but never past the point
-  where its own quote ends.
-- `verdict_at`: the verdict stamps in after the quote has been said and has been
-  on screen at least `MIN_QUOTE_MS`.
-- `compact_at`: the card shrinks to a one-line chip (badge and short claim) when the
-  next card appears, or `HOLD_MS` after its verdict if nothing follows sooner.
-- `exit_at`: the chip leaves when a newer chip pushes it out (`MAX_CHIPS`), or when
-  the end card starts.
-After the source ends the last frame holds and the end card lists every source.
+Schedule per included card, in output frames:
+- `appear`: the quote panel comes in when the quote starts being said, unless the
+  previous finding still needs reading time; then it waits ("keep the previous
+  finding while the next speech is captioned"). Captions always follow speech.
+- `hit`: the verdict stamp. At least `AIR_FRAMES` after the quote's last word and
+  `QUOTE_MIN_FRAMES` after the quote appeared. Never early; late only when waiting.
+- `ready`: `hit` + reveal + reading budget (75 frames or 12 per explanation word).
+- `leave`: the panel fades over the `PANEL_FADE` frames before the next quote or
+  the recap.
+After the source ends the last frame holds until every finding has been read,
+then the recap (one page per four findings or three publishers) closes the video.
 """
 
 from __future__ import annotations
@@ -35,7 +28,9 @@ import re
 from dataclasses import asdict, dataclass, field
 from urllib.parse import urlsplit
 
+from factclip import editorial
 from factclip.cards import VERDICT_LABELS, Card, CardsFile
+from factclip.timemap import TimeMap
 from factclip.transcript import Turn
 
 CANVAS_W = 1080
@@ -59,87 +54,72 @@ class Box:
         return self.y + self.h
 
 
-# Text never goes outside this box: 60 px from the left, 150 px clear of the right
-# action column, 170 px clear of the top tabs, 380 px clear of the bottom caption area.
-SAFE = Box(60, 170, CANVAS_W - 60 - 150, CANVAS_H - 170 - 380)
-
+# Meaningful pixels stay inside x 60-930, y 170-1540: 150 px clear of the right
+# action column, 170 px of the top tabs, 380 px of the bottom account/caption area.
+SAFE = Box(60, 170, 870, 1370)
 FILL_MAX_ASPECT = 0.85
-STACK_MAX_VIDEO_H = 700
-STACK_VIDEO_TOP = 110
-GAP = 22
-CAPTION_H = 136
+WINDOW = Box(0, 300, CANVAS_W, 608)  # 16:9 window for horizontal sources, 8 px seam below
 
-# Schedule (ms).
-MIN_QUOTE_MS = 1200
-VERDICT_DELAY_MS = 300
-MIN_READ_MS = 2500
-HOLD_MS = 7000
-MAX_CHIPS = 1
-# When the next card forces an early exit, the verdict shows at least this long first.
-EARLY_STAMP_MS = 900
-END_CARD_BASE_MS = 4500
-END_CARD_PER_SOURCE_MS = 500
-END_CARD_MAX_MS = 8000
+STYLES = ("pulso", "indice", "noche")
+DEFAULT_STYLE = "pulso"
+VERDICT_ORDER = ("refuted", "misleading", "supported", "uncertain")  # shape index in the scene
 
-# Animation lengths (ms). The scene uses exactly these; frames inside them are
-# captured one by one, frames outside them only when something changes.
-ANIM = {
-    "quote_in": 350,
-    "grow": 260,  # the card opens to make room for the verdict
-    "stamp_delay": 160,
-    "stamp": 450,
-    "details_delay": 420,  # explanation and sources, once the card is open
-    "details_in": 350,
-    "compact": 400,
-    "exit": 300,
-    "end_in": 500,
+# Edit timing (frames at 30 fps).
+HOOK_FRAMES = 54
+HOOK_CLEAR = 47
+AIR_FRAMES = 4
+QUOTE_MIN_FRAMES = 36
+HOLD_FRAMES = 12
+HOLD_HANDLE_MS = 70  # no speech this close to the hold boundary (room for the 3 ms fades)
+PANEL_FADE = 7
+REVEAL_FRAMES = 6
+READ_MIN_FRAMES = 75
+READ_FRAMES_PER_WORD = 12
+END_PAGE_FRAMES = 150
+END_ROWS_PER_PAGE = 4
+END_SOURCES_PER_PAGE = 3
+SLOTS_PER_PAGE = 4
+
+# Captions: pages of 2-5 words, cleared at phrase end.
+CAPTION_MAX_WORDS = 5
+CAPTION_MAX_CHARS = 24
+CAPTION_PAUSE_MS = 600
+CAPTION_MIN_FRAMES = 10
+_PHRASE_END = re.compile(r"[.,;:?!…]['\")»]*$")
+_NUMBERISH = re.compile(r"^[\d.,]+$")
+_NUMBER_WORDS = {
+    "un", "uno", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez",
+    "once", "doce", "quince", "veinte", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta",
+    "ochenta", "noventa", "cien", "ciento", "doscientos", "doscientas", "trescientos", "trescientas",
+    "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos",
+    "mil", "millón", "millones", "por",
 }
 
-# Caption pages: at most two lines of about this many characters.
-CAPTION_LINE_CHARS = 30
-CAPTION_LINES = 2
-CAPTION_PAUSE_MS = 700
-CAPTION_LINGER_MS = 600
+# Sound cues: peak offset (dB) from the speech peak, after loudness calibration.
+CUE_LEVELS = {"whoosh": -18.0, "impact_hold": -10.0, "impact": -16.0, "tick_low": -21.0, "tick_high": -21.0, "chime": -18.0}
+CUE_REPEAT_FRAMES = 30
 
 
 @dataclass(frozen=True)
 class Layout:
-    mode: str  # "stack" | "fill"
-    video: Box  # where the scaled source lands on the canvas (may exceed it in fill mode)
-    header: Box
-    caption: Box
-    cards: Box
-    anchor: str  # "top" | "bottom": which edge of `cards` the stack grows from
+    mode: str  # "fill" (vertical source covers the frame) | "stack" (16:9 window)
+    video: Box  # where the scaled source lands (may exceed the canvas in fill mode)
 
 
 def layout_for(width: int, height: int) -> Layout:
-    """Place the source and the text areas for a source of `width` x `height` (display size)."""
-
     if width <= 0 or height <= 0:
         raise ValueError("video size must be positive")
     aspect = width / height
-    header = Box(SAFE.x, SAFE.y, SAFE.w, 64)
     if aspect <= FILL_MAX_ASPECT:
         scale = max(CANVAS_W / width, CANVAS_H / height)
         vw, vh = _even(width * scale), _even(height * scale)
-        video = Box((CANVAS_W - vw) // 2, (CANVAS_H - vh) // 2, vw, vh)
-        caption = Box(SAFE.x, SAFE.bottom - CAPTION_H, SAFE.w, CAPTION_H)
-        cards_top = 700
-        cards = Box(SAFE.x, cards_top, SAFE.w, caption.y - GAP - cards_top)
-        return Layout("fill", video, header, caption, cards, "bottom")
-
-    vw, vh = CANVAS_W, _even(CANVAS_W / aspect)
-    if vh > STACK_MAX_VIDEO_H:
-        vh = STACK_MAX_VIDEO_H
-        vw = _even(vh * aspect)
-    # The video may run under the top tabs (it is picture, not text); the disclosure
-    # label sits over its top-left corner inside the safe area.
-    video_top = STACK_VIDEO_TOP
-    video = Box((CANVAS_W - vw) // 2, video_top, vw, vh)
-    caption = Box(SAFE.x, video.bottom + GAP, SAFE.w, CAPTION_H)
-    cards_top = caption.bottom + GAP
-    cards = Box(SAFE.x, cards_top, SAFE.w, SAFE.bottom - cards_top)
-    return Layout("stack", video, header, caption, cards, "top")
+        return Layout("fill", Box((CANVAS_W - vw) // 2, (CANVAS_H - vh) // 2, vw, vh))
+    # Contain in the window: cropping a wide shot could change its context.
+    if aspect >= WINDOW.w / WINDOW.h:
+        vw, vh = WINDOW.w, min(WINDOW.h, _even(WINDOW.w / aspect))
+    else:
+        vw, vh = min(WINDOW.w, _even(WINDOW.h * aspect)), WINDOW.h
+    return Layout("stack", Box((CANVAS_W - vw) // 2, WINDOW.y + (WINDOW.h - vh) // 2, vw, vh))
 
 
 def _even(value: float) -> int:
@@ -147,105 +127,164 @@ def _even(value: float) -> int:
     return rounded + (rounded % 2)
 
 
+def source_frames(duration_ms: int, fps: int = FPS) -> int:
+    return max(1, round(duration_ms * fps / 1000))
+
+
+def words_of(turns: list[Turn], duration_ms: int) -> list[tuple[str, int, int]]:
+    out = []
+    for turn in turns:
+        for word in turn.words:
+            text = word.text.strip()
+            if text and word.start_ms < duration_ms:
+                out.append((text, word.start_ms, min(max(word.end_ms, word.start_ms), duration_ms)))
+    out.sort(key=lambda item: item[1])
+    return out
+
+
+def natural_hit(card: Card, timemap: TimeMap) -> int:
+    """Earliest stamp frame for `card` on the output clock: after the speech and the quote's reading time."""
+
+    start = timemap.event_ms(card.start_ms)
+    end = timemap.event_ms(card.end_ms)
+    return max(end + AIR_FRAMES, start + QUOTE_MIN_FRAMES)
+
+
+def plan_hold(
+    cards: list[Card], words: list[tuple[str, int, int]], frames: int, fps: int = FPS, *, enabled: bool = True
+) -> TimeMap:
+    """The time map: one hold at the lead card's stamp when it lands in a clean pause."""
+
+    plain = TimeMap(fps, frames)
+    if not enabled or not cards:
+        return plain
+    at = natural_hit(cards[0], plain)
+    if not 1 <= at < frames - 1:
+        return plain
+    boundary_ms = at * 1000 / fps
+    for _, start, end in words:
+        if start < boundary_ms + HOLD_HANDLE_MS and end > boundary_ms - HOLD_HANDLE_MS:
+            return plain
+    return TimeMap(fps, frames, at, HOLD_FRAMES)
+
+
+def read_frames(card: Card) -> int:
+    return REVEAL_FRAMES + max(READ_MIN_FRAMES, READ_FRAMES_PER_WORD * len(card.explanation.split()))
+
+
 @dataclass
-class CardTiming:
+class Slot:
     id: str
     appear: int
-    verdict_at: int
-    compact_at: int
-    exit_at: int
+    hit: int
+    ready: int
+    leave: int = 0
 
 
-def schedule(cards: list[Card], duration_ms: int, end_start_ms: int | None = None) -> list[CardTiming]:
-    """Timings for `cards` (already filtered to included ones). See the module docstring."""
+def schedule(cards: list[Card], timemap: TimeMap) -> tuple[list[Slot], int]:
+    """Slots for the included cards (in order) and the frame the recap starts."""
 
-    ordered = sorted(cards, key=lambda card: (card.start_ms, card.id))
-    end_start = duration_ms if end_start_ms is None else end_start_ms
-    timings: list[CardTiming] = []
+    slots: list[Slot] = []
     previous_ready: int | None = None
-    for card in ordered:
-        appear = card.start_ms
-        if previous_ready is not None and appear < previous_ready:
-            latest = max(card.start_ms, card.end_ms - 300)
-            appear = min(previous_ready, latest)
-        appear = min(appear, max(0, end_start - MIN_QUOTE_MS - VERDICT_DELAY_MS))
-        verdict = max(card.end_ms, appear + MIN_QUOTE_MS) + VERDICT_DELAY_MS
-        verdict = min(verdict, end_start)
-        timings.append(CardTiming(card.id, appear, verdict, end_start, end_start))
-        previous_ready = verdict + MIN_READ_MS
-
-    for index, timing in enumerate(timings):
-        nxt = timings[index + 1].appear if index + 1 < len(timings) else end_start
-        timing.compact_at = max(timing.appear, min(nxt, timing.verdict_at + HOLD_MS, end_start))
-        # A card pushed out before its verdict was due still stamps, at the last moment.
-        if timing.verdict_at > timing.compact_at - EARLY_STAMP_MS:
-            timing.verdict_at = max(timing.appear, min(timing.verdict_at, timing.compact_at - EARLY_STAMP_MS))
-    for index, timing in enumerate(timings):
-        pusher = index + MAX_CHIPS
-        timing.exit_at = timings[pusher].compact_at if pusher < len(timings) else end_start
-        timing.exit_at = max(timing.exit_at, timing.compact_at)
-    return timings
+    for card in cards:
+        start = timemap.event_ms(card.start_ms)
+        hit = natural_hit(card, timemap)
+        appear = start if previous_ready is None else max(start, previous_ready + PANEL_FADE)
+        if appear > start:
+            hit = max(hit, appear + QUOTE_MIN_FRAMES)
+        slot = Slot(card.id, appear, hit, hit + read_frames(card))
+        slots.append(slot)
+        previous_ready = slot.ready
+    end_start = timemap.output_frames
+    if slots:
+        end_start = max(end_start, slots[-1].ready + PANEL_FADE)
+    for index, slot in enumerate(slots):
+        slot.leave = slots[index + 1].appear if index + 1 < len(slots) else end_start
+    return slots, end_start
 
 
 @dataclass
 class CaptionWord:
     text: str
-    start: int
-    end: int
+    start: int  # output frame the word becomes active
+    end: int  # output frame its speech ends
 
 
 @dataclass
 class CaptionPage:
     start: int
     end: int
-    lines: list[list[CaptionWord]] = field(default_factory=list)
+    words: list[CaptionWord] = field(default_factory=list)
 
 
-def caption_pages(turns: list[Turn], duration_ms: int) -> list[CaptionPage]:
-    """Split the transcript into short caption pages that follow speech."""
+def _keep_together(left: str, right: str) -> bool:
+    """Quantities stay with their unit: `800 viviendas`, `dos por ciento`, `10 %`."""
 
+    bare = left.lower().strip(",.;:¿?¡!")
+    nxt = right.lower().strip(",.;:¿?¡!")
+    if _PHRASE_END.search(left):
+        return False
+    return bool(_NUMBERISH.match(bare)) or bare in _NUMBER_WORDS or nxt in {"%", "por", "ciento", "mil", "millones"}
+
+
+def group_words(texts: list[str], gaps: list[bool]) -> list[list[int]]:
+    """Group word indexes into caption pages. `gaps[i]` marks a pause before word i."""
+
+    pages: list[list[int]] = []
+    current: list[int] = []
+    for i, text in enumerate(texts):
+        if current:
+            chars = sum(len(texts[j]) + 1 for j in current) + len(text)
+            together = _keep_together(texts[current[-1]], text)
+            full = len(current) >= CAPTION_MAX_WORDS or chars > CAPTION_MAX_CHARS
+            phrase = len(current) >= 2 and _PHRASE_END.search(texts[current[-1]])
+            if gaps[i] or phrase or (full and not (together and len(current) < CAPTION_MAX_WORDS + 1)):
+                pages.append(current)
+                current = []
+        current.append(i)
+    if current:
+        pages.append(current)
+    # A lone trailing word joins the page before it when that stays short.
+    merged: list[list[int]] = []
+    for page in pages:
+        if (
+            merged
+            and len(page) == 1
+            and not gaps[page[0]]
+            and len(merged[-1]) < CAPTION_MAX_WORDS
+            and not _PHRASE_END.search(texts[merged[-1][-1]])
+            and sum(len(texts[j]) + 1 for j in merged[-1] + page) <= CAPTION_MAX_CHARS + 4
+        ):
+            merged[-1] = merged[-1] + page
+        else:
+            merged.append(page)
+    return merged
+
+
+def caption_pages(turns: list[Turn], timemap: TimeMap, duration_ms: int) -> list[CaptionPage]:
     pages: list[CaptionPage] = []
     for turn in turns:
-        lines: list[list[CaptionWord]] = [[]]
-        last_end: int | None = None
-
-        def close() -> None:
-            words = [word for line in lines for word in line]
-            if words:
-                pages.append(CaptionPage(words[0].start, words[-1].end, [line for line in lines if line]))
-
-        for word in turn.words:
-            text = word.text.strip()
-            if not text or word.start_ms >= duration_ms:
-                continue
-            item = CaptionWord(text, word.start_ms, min(word.end_ms, duration_ms))
-            line = lines[-1]
-            length = sum(len(w.text) + 1 for w in line) + len(text)
-            paused = last_end is not None and word.start_ms - last_end >= CAPTION_PAUSE_MS
-            if paused:
-                close()
-                lines = [[item]]
-            elif line and length > CAPTION_LINE_CHARS:
-                if len(lines) >= CAPTION_LINES:
-                    close()
-                    lines = [[item]]
-                else:
-                    lines.append([item])
-            else:
-                line.append(item)
-            last_end = item.end
-        close()
-
+        words = [w for w in turn.words if w.text.strip() and w.start_ms < duration_ms]
+        if not words:
+            continue
+        texts = [w.text.strip() for w in words]
+        gaps = [i > 0 and w.start_ms - words[i - 1].end_ms >= CAPTION_PAUSE_MS for i, w in enumerate(words)]
+        for group in group_words(texts, gaps):
+            items = [
+                CaptionWord(texts[j], timemap.event_ms(words[j].start_ms), timemap.event_ms(min(words[j].end_ms, duration_ms)))
+                for j in group
+            ]
+            for a, b in zip(items, items[1:]):
+                b.start = max(b.start, a.start)
+            pages.append(CaptionPage(items[0].start, max(w.end for w in items), items))
     pages.sort(key=lambda page: page.start)
     for index, page in enumerate(pages):
-        limit = pages[index + 1].start if index + 1 < len(pages) else duration_ms
-        page.end = max(page.end, min(page.end + CAPTION_LINGER_MS, limit))
-        page.end = min(page.end, limit) if limit > page.start else page.end
-    return pages
-
-
-def end_card_ms(source_count: int) -> int:
-    return min(END_CARD_MAX_MS, END_CARD_BASE_MS + END_CARD_PER_SOURCE_MS * source_count)
+        limit = pages[index + 1].start if index + 1 < len(pages) else None
+        page.end = max(page.end, page.start + CAPTION_MIN_FRAMES)
+        if limit is not None:
+            page.end = min(page.end, limit)
+        page.end = max(page.end, page.start + 1)
+    return [page for page in pages if page.end > page.start]
 
 
 def _host(url: str) -> str:
@@ -273,151 +312,194 @@ def _tidy(text: str) -> str:
     return re.sub(r"(\d) (%|‰)", "\\1\u00a0\\2", " ".join(text.split()))
 
 
-def short_claim(card: Card, limit: int = 70) -> str:
-    text = " ".join((card.claim or card.quote).split())
-    if len(text) <= limit:
-        return text
-    cut = text[: limit - 1].rsplit(" ", 1)[0]
-    return cut.rstrip(",;:.") + "…"
+@dataclass
+class Cue:
+    kind: str
+    frame: int
+    level_db: float  # peak relative to the speech peak
+
+
+def plan_cues(slots: list[Slot], bars: list[bool], hold_card: int | None, hook: bool, end_start: int, total: int) -> list[Cue]:
+    raw: list[Cue] = []
+    if hook:
+        raw.append(Cue("whoosh", 0, CUE_LEVELS["whoosh"]))
+    for index, slot in enumerate(slots):
+        raw.append(Cue("whoosh", slot.hit - 3, CUE_LEVELS["whoosh"]))
+        held = index == hold_card
+        raw.append(Cue("impact", slot.hit + 4, CUE_LEVELS["impact_hold" if held else "impact"]))
+        if bars[index]:
+            raw.append(Cue("tick_low", slot.hit + 11, CUE_LEVELS["tick_low"]))
+            raw.append(Cue("tick_high", slot.hit + 24, CUE_LEVELS["tick_high"]))
+    raw.append(Cue("chime", end_start + 19, CUE_LEVELS["chime"]))
+    kept: list[Cue] = []
+    last: dict[str, int] = {}
+    for cue in sorted(raw, key=lambda cue: cue.frame):
+        if not 0 <= cue.frame < total:
+            continue
+        if cue.frame - last.get(cue.kind, -10**9) < CUE_REPEAT_FRAMES:
+            continue
+        last[cue.kind] = cue.frame
+        kept.append(cue)
+    return kept
 
 
 @dataclass
 class Timeline:
     fps: int
+    timemap: TimeMap
     duration_ms: int
-    total_ms: int
-    end_start_ms: int
+    end_start: int
+    total_frames: int
     layout: Layout
+    style: str
     draft: bool
     reviewed: bool
+    low_motion: bool
+    punch_at: int | None
+    hook: dict | None
     cards: list[dict]
+    slots: list[Slot]
     captions: list[CaptionPage]
-    sources: list[dict[str, str]]
-    anim: dict[str, int] = field(default_factory=lambda: dict(ANIM))
+    end: dict
+    cues: list[Cue]
+    series: str
+    cover_source_frame: int
 
     @property
     def frame_count(self) -> int:
-        return math.ceil(self.total_ms * self.fps / 1000)
+        return self.total_frames
 
-    def to_scene(self) -> dict:
+    @property
+    def tail_frames(self) -> int:
+        return self.total_frames - self.timemap.output_frames
+
+    def to_scene(self, *, cover: bool = False) -> dict:
         return {
-            "canvas": {"w": CANVAS_W, "h": CANVAS_H},
             "fps": self.fps,
-            "duration_ms": self.duration_ms,
-            "total_ms": self.total_ms,
-            "end_start_ms": self.end_start_ms,
-            "layout": {
-                "mode": self.layout.mode,
-                "anchor": self.layout.anchor,
-                "video": asdict(self.layout.video),
-                "header": asdict(self.layout.header),
-                "caption": asdict(self.layout.caption),
-                "cards": asdict(self.layout.cards),
-                "safe": asdict(SAFE),
-            },
+            "frames": self.total_frames,
+            "endStart": self.end_start,
+            "wide": self.layout.mode == "stack",
+            "video": asdict(self.layout.video),
+            "style": STYLES.index(self.style),
             "draft": self.draft,
             "reviewed": self.reviewed,
-            "max_chips": MAX_CHIPS,
+            "lowMotion": self.low_motion,
+            "series": self.series,
+            "hook": self.hook,
             "cards": self.cards,
             "captions": [asdict(page) for page in self.captions],
-            "sources": self.sources,
-            "anim": self.anim,
+            "end": self.end,
+            "progressInScene": cover,
         }
 
 
-def build_timeline(cards_file: CardsFile, *, draft: bool = False, fps: int = FPS) -> Timeline:
+def build_timeline(
+    cards_file: CardsFile, *, draft: bool = False, style: str = DEFAULT_STYLE, low_motion: bool = False, fps: int = FPS
+) -> Timeline:
+    if style not in STYLES:
+        raise ValueError(f"style must be one of {', '.join(STYLES)}")
     included = cards_file.included()
     duration = cards_file.video.duration_ms
-    sources = unique_sources(included)
-    end_ms = end_card_ms(len(sources))
-    timings = {timing.id: timing for timing in schedule(included, duration)}
-    speakers = cards_file.speakers
+    frames = source_frames(duration, fps)
+    words = words_of(cards_file.transcript, duration)
+    edit = cards_file.editorial
+    timemap = plan_hold(included, words, frames, fps, enabled=edit.freeze and not low_motion)
+    slots, end_start = schedule(included, timemap)
+    captions = caption_pages(cards_file.transcript, timemap, duration)
+
+    total_cards = len(included)
     scene_cards = []
-    for card in included:
-        timing = timings[card.id]
+    bars_flags = []
+    for index, (card, slot) in enumerate(zip(included, slots)):
+        compare = card.compare if card.compare is not None and card.compare.drawable() else None
+        bars = None
+        if compare is not None:
+            said, data = float(compare.said or 0), float(compare.data or 0)
+            top = max(said, data)
+            bars = {
+                "said": editorial.format_measure(said, compare.unit),
+                "data": editorial.format_measure(data, compare.unit),
+                "labels": ["Dijo", " ".join((compare.data_label or compare.source).split())],
+                "ratio": [said / top, data / top],
+            }
+            source = f"Fuente · {compare.source.strip()}" + (f" · {compare.period.strip()}" if compare.period.strip() else "")
+        elif card.sources:
+            source = f"Fuente · {card.sources[0].name}"
+        else:
+            source = "Sin fuente citada"
+        bars_flags.append(bars is not None)
+        speaker = cards_file.speakers.get(card.speaker_id, "").strip()
+        kicker = f"{index + 1:02d}  /  {total_cards:02d}     LO QUE DIJO" + (f" {speaker.upper()}" if speaker else "")
         scene_cards.append(
             {
                 "id": card.id,
-                "speaker": speakers.get(card.speaker_id, "").strip(),
-                "quote": _tidy(card.quote),
-                "claim": short_claim(card),
-                "verdict": card.verdict,
+                "n": index + 1,
+                "shape": VERDICT_ORDER.index(card.verdict),
                 "label": VERDICT_LABELS[card.verdict],
+                "kicker": kicker,
+                "quote": "“" + _tidy(card.quote) + "”",
+                "topic": editorial.topic(card),
                 "explanation": _tidy(card.explanation),
-                "sources": [source.name for source in card.sources],
-                "appear": timing.appear,
-                "verdict_at": timing.verdict_at,
-                "compact_at": timing.compact_at,
-                "exit_at": timing.exit_at,
+                "source": source,
+                "bars": bars,
+                "appear": slot.appear,
+                "hit": slot.hit,
+                "leave": slot.leave,
             }
         )
+
+    hook = None
+    if edit.hook and included:
+        before, figure, after = editorial.split_hook(editorial.hook_question(cards_file))
+        first_speech = min([page.start for page in captions] + [slots[0].appear])
+        hook = {
+            "kicker": editorial.hook_kicker(cards_file),
+            "pre": before,
+            "number": figure,
+            "post": after,
+            "compact": first_speech < HOOK_FRAMES,
+            "clear": HOOK_CLEAR,
+            "end": HOOK_FRAMES,
+        }
+
+    sources = unique_sources(included)
+    pages = max(1, math.ceil(total_cards / END_ROWS_PER_PAGE), math.ceil(len(sources) / END_SOURCES_PER_PAGE))
+    rows = [{"shape": VERDICT_ORDER.index(c.verdict), "label": VERDICT_LABELS[c.verdict], "topic": editorial.topic(c)} for c in included]
+    end = {
+        "heading": editorial.recap_heading(total_cards),
+        "cta": editorial.cta(cards_file),
+        "pages": [
+            {
+                "start": end_start + page * END_PAGE_FRAMES,
+                "rows": rows[page * END_ROWS_PER_PAGE:(page + 1) * END_ROWS_PER_PAGE],
+                "sources": sources[page * END_SOURCES_PER_PAGE:(page + 1) * END_SOURCES_PER_PAGE],
+                "of": pages,
+            }
+            for page in range(pages)
+        ],
+    }
+    total = end_start + pages * END_PAGE_FRAMES
+    hold_card = 0 if timemap.hold_at is not None and included else None
+    punch_at = slots[0].hit if hold_card is not None and edit.punch and not low_motion else None
+    cover_frame = timemap.source_frame(slots[0].hit) if slots else timemap.source_frames - 1
     return Timeline(
         fps=fps,
+        timemap=timemap,
         duration_ms=duration,
-        total_ms=duration + end_ms,
-        end_start_ms=duration,
+        end_start=end_start,
+        total_frames=total,
         layout=layout_for(cards_file.video.width, cards_file.video.height),
+        style=style,
         draft=draft,
         reviewed=bool(included) and all(card.reviewed for card in included),
+        low_motion=low_motion,
+        punch_at=punch_at,
+        hook=hook,
         cards=scene_cards,
-        captions=caption_pages(cards_file.transcript, duration),
-        sources=sources,
+        slots=slots,
+        captions=captions,
+        end=end,
+        cues=plan_cues(slots, bars_flags, hold_card, hook is not None, end_start, total),
+        series=editorial.series(cards_file),
+        cover_source_frame=cover_frame,
     )
-
-
-def _windows(timeline: Timeline) -> list[tuple[int, int]]:
-    """Time spans (ms) during which something on screen moves continuously."""
-
-    a = timeline.anim
-    spans: list[tuple[int, int]] = []
-    for card in timeline.cards:
-        spans.append((card["appear"], card["appear"] + a["quote_in"]))
-        spans.append((card["verdict_at"], card["verdict_at"] + a["grow"]))
-        stamp = card["verdict_at"] + a["stamp_delay"]
-        spans.append((stamp, stamp + a["stamp"]))
-        details = card["verdict_at"] + a["details_delay"]
-        spans.append((details, details + a["details_in"]))
-        spans.append((card["compact_at"], card["compact_at"] + a["compact"]))
-        spans.append((card["exit_at"], card["exit_at"] + a["exit"]))
-    spans.append((timeline.end_start_ms, timeline.end_start_ms + a["end_in"]))
-    return spans
-
-
-def _events(timeline: Timeline) -> list[int]:
-    """Instants (ms) at which the picture changes in a step: caption words and pages."""
-
-    points: list[int] = []
-    for page in timeline.captions:
-        points.append(page.start)
-        points.append(page.end)
-        for line in page.lines:
-            for word in line:
-                points.append(word.start)
-    return points
-
-
-def frames_to_capture(timeline: Timeline) -> list[int]:
-    """Indexes of the frames whose picture may differ from the frame before.
-
-    Frame `i` shows time `i * 1000 / fps`. A frame is captured when it falls inside
-    an animation window (or one frame after it, to land on the final pose), or when
-    a step event happened since the previous frame. Every other frame repeats the
-    last captured picture. Frame 0 is always captured.
-    """
-
-    fps = timeline.fps
-    count = timeline.frame_count
-    needed = {0}
-
-    def frame_at(ms: float) -> int:
-        return math.ceil(ms * fps / 1000 - 1e-9)
-
-    for start, end in _windows(timeline):
-        first = max(0, frame_at(start))
-        last = min(count - 1, frame_at(end) + 1)
-        needed.update(range(first, last + 1))
-    for point in _events(timeline):
-        index = frame_at(point)
-        if 0 <= index < count:
-            needed.add(index)
-    return sorted(needed)
