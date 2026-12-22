@@ -1,0 +1,36 @@
+User-agent: *
+Allow: /el-explicador/
+Allow: /verificacionfb/
+Allow: /ultimas-noticias/
+Allow: /
+
+# Block system files
+Disallow: /wp-admin/
+Disallow: /wp-includes/
+Disallow: /wp-content/plugins/
+Disallow: /wp-content/themes/
+Disallow: /*.php$
+Disallow: /*?*
+Disallow: /handle-token*
+Disallow: /feed/
+
+# OpenAI/ChatGPT
+User-agent: ChatGPT-User
+Crawl-delay: 30
+Disallow: /wp-*
+Disallow: /feed/
+Allow: /el-explicador/
+Allow: /verificacionfb/
+
+# Meta/Facebook
+User-agent: meta-externalagent  
+Crawl-delay: 10
+
+# Google
+User-agent: Googlebot
+Crawl-delay: 5
+
+# RSS Readers
+User-agent: UniversalFeedParser
+Crawl-delay: 15
+Allow: /feed/
