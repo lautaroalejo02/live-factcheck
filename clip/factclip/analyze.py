@@ -33,6 +33,7 @@ from live_factcheck.providers.mock import UtteranceGold
 from live_factcheck.session import services_from_lanes
 
 from factclip.cards import Card, CardsFile, Source, VideoInfo, source_name
+from factclip.editorial import prefill_compare
 from factclip.media import MediaInfo, extract_audio, probe
 from factclip.transcript import Transcript, Turn, locate_quote, transcript_from_batch
 
@@ -94,6 +95,8 @@ def card_from_alert(alert: AlertCard, turns: dict[str, Turn], index: int) -> Car
         verdict=alert.verdict if alert.verdict in {"refuted", "misleading", "supported", "uncertain"} else "uncertain",  # type: ignore[arg-type]
         explanation=alert.explanation,
         sources=sources,
+        # Only the figure the speaker said, when it is unambiguous; the data side is for the reviewer.
+        compare=prefill_compare(alert.quote),
         confidence=round(alert.confidence, 3),
         escalated=alert.escalated,
         utterance_id=alert.utterance_id,

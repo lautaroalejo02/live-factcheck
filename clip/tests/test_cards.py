@@ -107,3 +107,54 @@ def test_round_trip_keeps_edits(tmp_path):
 )
 def test_source_names(url, name):
     assert source_name(url, "Fuente X") == name
+
+
+def test_motion_fields_are_optional_and_round_trip(tmp_path):
+    old = CardsFile.model_validate(base())  # a file written before these fields existed
+    assert old.cards[0].topic == "" and old.cards[0].compare is None
+    assert old.editorial.hook and old.editorial.freeze and old.editorial.punch
+    data = base(topic="Inflación", compare={"said": 2, "data": 4.8, "unit": "%", "period": "2026", "source": "INDEC"})
+    data["editorial"] = {"series": "En foco", "hook_question": "¿Posta 2 %?", "cta": "Seguinos"}
+    path = tmp_path / "cards.json"
+    save_cards(CardsFile.model_validate(data), path)
+    again = load_cards(path)
+    assert again.cards[0].compare.data == 4.8 and again.cards[0].compare.drawable()
+    assert again.editorial.hook_question == "¿Posta 2 %?"
+
+
+@pytest.mark.parametrize(
+    "override",
+    [{"compare": {"said": 2, "dato": 3}}, {"compare": {"said": "dos"}}, {"topik": "x"}],
+)
+def test_motion_fields_are_strict(override):
+    with pytest.raises(ValidationError):
+        CardsFile.model_validate(base(**override))
+
+
+def test_unknown_editorial_key_fails():
+    data = base()
+    data["editorial"] = {"hook_text": "¿?"}
+    with pytest.raises(ValidationError):
+        CardsFile.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("compare", "reason"),
+    [
+        ({"said": 2, "unit": "%", "source": "INDEC"}, "both"),
+        ({"said": 2, "data": 3, "source": "INDEC"}, "unit"),
+        ({"said": 2, "data": 3, "unit": "%"}, "source"),
+        ({"said": -2, "data": 3, "unit": "%", "source": "INDEC"}, "negative"),
+        ({"said": 0, "data": 0, "unit": "%", "source": "INDEC"}, "zero"),
+    ],
+)
+def test_incomplete_comparisons_fall_back_to_text_with_an_advisory(compare, reason):
+    cards = CardsFile.model_validate(base(compare=compare))
+    assert not cards.cards[0].compare.drawable()
+    assert reason in cards.cards[0].compare.problem()
+    assert any("compare" in note for note in advisories(cards))
+
+
+def test_compare_source_must_be_a_card_source():
+    cards = CardsFile.model_validate(base(compare={"said": 2, "data": 3, "unit": "%", "source": "Otra"}))
+    assert any("compare.source" in note for note in advisories(cards))

@@ -74,9 +74,15 @@ def print_review(cards: CardsFile) -> None:
         print(f"  explanation: {card.explanation}")
         for source in card.sources:
             print(f"  source:      {source.name}  {source.url}")
+        if card.topic:
+            print(f"  topic:       {card.topic}")
+        if card.compare is not None:
+            c = card.compare
+            print(f"  compare:     said {c.said} / data {c.data} {c.unit} ({c.period or 'no period'}; {c.source or 'no source'})")
         if card.confidence is not None:
             print(f"  pipeline:    confidence {card.confidence:.2f}, escalated {card.escalated}")
         print()
+    print_copy(cards)
     notes = advisories(cards)
     if notes:
         print("check before publishing:")
@@ -84,6 +90,19 @@ def print_review(cards: CardsFile) -> None:
             print(f"  - {note}")
     pending = cards.unreviewed()
     print(f"\n{len(cards.included())} card(s) will be rendered, {len(pending)} not reviewed yet.")
+
+
+def print_copy(cards: CardsFile) -> None:
+    """The on-screen copy render will use (editorial fields, or the template when empty)."""
+
+    from factclip import editorial
+
+    hook = editorial.hook_question(cards) if cards.editorial.hook and cards.included() else "(no hook)"
+    print("on-screen copy (edit `editorial` in cards.json; empty fields use these templates):")
+    print(f"  series:      {editorial.series(cards)}")
+    print(f"  hook:        {editorial.hook_kicker(cards) or '(no kicker)'} / {hook}")
+    print(f"  recap:       {editorial.recap_heading(len(cards.included()))} / {editorial.cta(cards)}")
+    print()
 
 
 def cmd_review(args: argparse.Namespace) -> int:

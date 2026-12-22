@@ -95,7 +95,7 @@ def tick(freq: float) -> list[float]:
 
     n = int(0.036 * RATE)
     attack = int(0.002 * RATE)
-    return [math.sin(2 * math.pi * freq * i / RATE) * ((i / attack) if i < attack else (n - i) / (n - attack)) for i in range(n)]
+    return _normalize([math.sin(2 * math.pi * freq * i / RATE) * ((i / attack) if i < attack else (n - i) / (n - attack)) for i in range(n)])
 
 
 def chime() -> list[float]:

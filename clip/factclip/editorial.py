@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+from decimal import ROUND_HALF_UP, Decimal
 
 from factclip.cards import Card, CardsFile, Compare
 
@@ -28,9 +29,9 @@ def format_number(value: float) -> str:
     if not math.isfinite(value):
         raise ValueError("number must be finite")
     negative = value < 0
-    rounded = round(abs(value), 2)
+    rounded = Decimal(repr(abs(value))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     whole = int(rounded)
-    fraction = f"{rounded - whole:.2f}"[2:].rstrip("0")
+    fraction = f"{rounded:.2f}".split(".")[1].rstrip("0")
     digits = f"{whole:,}".replace(",", ".")
     text = digits + ("," + fraction if fraction else "")
     return ("−" if negative else "") + text
