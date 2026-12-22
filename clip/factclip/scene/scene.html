@@ -266,7 +266,7 @@ async function init(data) {
     if (!document.fonts.check(face)) warnings.push("bundled font did not load (" + face + "); using the system fallback");
   }
   DK = 1; widths.clear();
-  real.font = fontOf(100, true);
+  real.font = fontOf(100, true); real.textBaseline = "alphabetic";
   const cap = real.measureText("H").actualBoundingBoxAscent;
   DK = cap > 0 ? (CAP * 100) / cap : 1;
   widths.clear();

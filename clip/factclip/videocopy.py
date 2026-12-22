@@ -68,6 +68,8 @@ for _stem, _value in (("doscient", 200), ("trescient", 300), ("cuatrocient", 400
                       ("seiscient", 600), ("setecient", 700), ("ochocient", 800), ("novecient", 900)):
     _SMALL[_stem + "os"] = _SMALL[_stem + "as"] = _value
 _WORD = re.compile(r"[a-záéíóúüñ]+", re.IGNORECASE)
+_ATTRIBUTION = re.compile(r"^(?:según|de acuerdo con|de acuerdo a)\b[^,]{1,60},\s*", re.IGNORECASE)
+_TRAILING = {"a", "al", "con", "de", "del", "el", "en", "la", "las", "lo", "los", "por", "para", "que", "y", "o", "un", "una", "su", "sus", "se"}
 
 COPY_SYSTEM = (
     "Escribís el texto en pantalla de un video vertical de chequeo (TikTok, Reels) a partir de chequeos que ya "
@@ -257,19 +259,22 @@ def fit_sentences(text: str, limit: int = COPY_LIMIT) -> tuple[str, bool]:
     if out:
         return out, False
     first = sentences[0] if sentences else clean
+    # The source line on screen carries the attribution: a leading "Según X," can go.
+    bare = _ATTRIBUTION.sub("", first, count=1)
+    if bare != first and bare:
+        first = bare[0].upper() + bare[1:]
+        if fits(first):
+            return first, False
     words = first.split()
     best = ""
     for end in range(1, len(words) + 1):
-        candidate = " ".join(words[:end]).rstrip(",;:.—-") + "…"
+        kept = words[:end]
+        while len(kept) > 1 and kept[-1].lower().strip(",;:") in _TRAILING:
+            kept = kept[:-1]
+        candidate = " ".join(kept).rstrip(",;:.—-") + "…"
         if not fits(candidate):
             break
         best = candidate
-    # Prefer ending at the last clause mark when it keeps at least half the text.
-    for mark in (";", ","):
-        head = best[:-1]
-        index = head.rfind(mark)
-        if index >= len(head) // 2:
-            return head[:index].rstrip() + "…", True
     return best or (first[: limit - 1] + "…"), True
 
 

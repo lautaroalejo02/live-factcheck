@@ -305,8 +305,8 @@ def _place(cards: list[Card], words: list[tuple[str, int, int]], frames: int, fp
             while boundary < frames and speech_after(boundary, words, frames, fps) - boundary < length:
                 boundary = clean_boundary(boundary + 1, words, frames, fps)
             delayed = boundary > natural
-        if delayed:
-            played, held = 0, length
+        if delayed and freeze:
+            played, held = 0, length  # its own neutral still: the footage now shows other speech
         else:
             gap = speech_after(boundary, words, frames, fps) - boundary
             played = min(gap, length)
@@ -438,16 +438,27 @@ def group_words(texts: list[str], gaps: list[bool]) -> list[list[int]]:
     limit_words, limit_chars = editorial.CAPTION_MAX_WORDS, editorial.CAPTION_MAX_CHARS
     pages: list[list[int]] = []
     current: list[int] = []
+    def quantity_span(i: int) -> int:
+        n = 1
+        while i + n < len(texts) and n < limit_words and not gaps[i + n] and _keep_together(texts[i + n - 1], texts[i + n]):
+            n += 1
+        return n
+
     for i, text in enumerate(texts):
         if current:
             chars = sum(len(texts[j]) + 1 for j in current) + len(text)
             together = _keep_together(texts[current[-1]], text) and chars <= TOGETHER_MAX_CHARS
             full = len(current) >= limit_words or chars > limit_chars
             phrase = _PHRASE_END.search(texts[current[-1]])
-            if gaps[i] or phrase or (full and not (together and len(current) < limit_words)):
+            span = quantity_span(i)
+            no_room = span > 1 and len(current) + span > limit_words  # start the quantity on a fresh page
+            if gaps[i] or phrase or no_room or (full and not (together and len(current) < limit_words)):
                 carry: list[int] = []
                 if not gaps[i] and not phrase:
-                    while len(current) > 1 and texts[current[-1]].lower() in _FUNCTION_WORDS:
+                    if not no_room and len(current) > 1 and _keep_together(texts[current[-1]], text):
+                        carry.insert(0, current.pop())  # a quantity moves to the page of its unit
+                    room = limit_words - (span if no_room else 1)
+                    while len(current) > 1 and len(carry) < room and texts[current[-1]].lower() in _FUNCTION_WORDS:
                         carry.insert(0, current.pop())
                 pages.append(current)
                 current = carry

@@ -3,7 +3,8 @@
 The folder holds:
   video.mp4      re-encoded: H.264 High, yuv420p, 1080x1920, 30 fps CFR, AAC 48 kHz stereo,
                  +faststart, loudness normalized to -14 LUFS with a -1.5 dBTP true-peak ceiling
-  cover.jpg      1080x1920, the first verdict moment (or --cover-at)
+  cover.jpg      1080x1920, the designed cover render wrote (<render>.cover.png: the lead
+                 finding's neutral still, the question and the verdict), or --cover-at
   caption.txt    post text in Rioplatense Spanish with hashtags, within CAPTION_LIMIT
   hashtags.txt   the hashtags alone
   sources.txt    every source URL, for the description or the first comment
@@ -11,7 +12,9 @@ The folder holds:
   manifest.json  ffprobe of video.mp4, settings, provenance
 
 Captions come from templates only. No model is called.
-Export refuses a draft, a render older than its cards.json, or any unreviewed card.
+Export refuses a draft, a render older than its cards.json, any unreviewed or
+unsourced card, and a render whose length or end card (the final sourced fact,
+`timeline.end_card`) does not match what the reviewed cards produce.
 Platform limits are in clip/README.md ("Upload targets"), with where they come from.
 """
 
@@ -26,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from factclip.cards import VERDICT_LABELS, Card, CardsFile, load_cards
+from factclip.cards import Card, CardsFile, load_cards
 from factclip.media import MediaError, probe, require
 
 # TikTok Content Posting API: title "Maximum: 2,200 UTF-16 runes". Instagram: 2,200 characters.
@@ -37,7 +40,8 @@ SAFE_MAX_DURATION_S = 180
 LOUDNESS_I = -14.0
 LOUDNESS_TP = -1.5
 LOUDNESS_LRA = 11.0
-COVER_SETTLE_MS = 900  # the stamp animation settles after its start
+END_CARD_MIN_FRAMES = 90  # the final sourced fact stays at least 3 s
+LENGTH_TOLERANCE_MS = 100
 
 VERDICT_EMOJI = {"refuted": "❌", "misleading": "⚠️", "supported": "✅", "uncertain": "❓"}
 VERDICT_HASHTAG = {"refuted": "#falso", "misleading": "#engañoso", "supported": "#verdadero", "uncertain": "#chequeo"}
@@ -62,6 +66,9 @@ def check_exportable(cards: CardsFile, cards_path: Path, video: Path) -> None:
     pending = cards.unreviewed()
     if pending:
         raise ExportRefused(f"cards not reviewed: {', '.join(card.id for card in pending)}. Review them, render the final video, then export")
+    unsourced = cards.unsourced()
+    if unsourced:
+        raise ExportRefused(f"cards without a source: {', '.join(card.id for card in unsourced)}; a public verdict names its source")
     if not video.is_file():
         raise ExportRefused(f"{video} does not exist; render the final video first (factclip render, without --draft)")
     if "draft" in video.stem.lower():
@@ -70,12 +77,39 @@ def check_exportable(cards: CardsFile, cards_path: Path, video: Path) -> None:
         raise ExportRefused(f"{cards_path.name} changed after {video.name} was rendered; render again so the video matches the reviewed cards")
 
 
-def check_render(cards: CardsFile, video: Path) -> None:
+def check_render(cards: CardsFile, video: Path) -> tuple[int, int]:
+    """The render is 1080x1920, as long as the reviewed cards' timeline, and ends on the
+    final sourced fact. Returns the end card as (start_ms, end_ms) on the render's clock."""
+
+    from factclip.timeline import build_timeline
+
     media = probe(video)
     if media.display_size != (1080, 1920):
         raise ExportRefused(f"{video.name} is {media.display_size[0]}x{media.display_size[1]}, not a factclip render (1080x1920)")
-    if media.duration_ms < cards.video.duration_ms + 3000:
-        raise ExportRefused(f"{video.name} has no end card (it is not longer than the source clip); is it the factclip render?")
+    timeline = build_timeline(cards)
+    expected_ms = round(timeline.total_frames * 1000 / timeline.fps)
+    if abs(media.duration_ms - expected_ms) > LENGTH_TOLERANCE_MS:
+        raise ExportRefused(
+            f"{video.name} is {media.duration_ms} ms long but the reviewed cards make a {expected_ms} ms video; "
+            "render again so the video matches cards.json"
+        )
+    if timeline.end_card is None:
+        raise ExportRefused("the timeline has no end card (no included finding)")
+    start, end = timeline.end_card
+    if end != timeline.total_frames or end - start < END_CARD_MIN_FRAMES:
+        raise ExportRefused(f"the end card ({start}-{end} of {timeline.total_frames} frames) is not a final sourced fact of at least 3 s")
+    return round(start * 1000 / timeline.fps), round(end * 1000 / timeline.fps)
+
+
+def designed_cover(cards_path: Path, video: Path) -> Path:
+    """The cover render wrote next to the video; refused when missing or older than cards.json."""
+
+    cover = video.with_suffix(".cover.png")
+    if not cover.is_file():
+        raise ExportRefused(f"{cover.name} not found: render without --no-cover (or pass --cover-at to grab a frame)")
+    if cover.stat().st_mtime + 1 < cards_path.stat().st_mtime:
+        raise ExportRefused(f"{cover.name} is older than {cards_path.name}; render again")
+    return cover
 
 
 # --- text --------------------------------------------------------------------------
@@ -103,7 +137,7 @@ def _card_block(cards: CardsFile, card: Card, *, explanation: bool, quote_limit:
         quote = quote[: quote_limit - 1].rsplit(" ", 1)[0] + "…"
     who = speaker_name(cards, card)
     lines = [f"{who} dijo: “{quote}”" if who else f"“{quote}”"]
-    verdict = f"{VERDICT_EMOJI[card.verdict]} {VERDICT_LABELS[card.verdict]}"
+    verdict = f"{VERDICT_EMOJI[card.verdict]} {card.word.capitalize()}"
     lines.append(f"{verdict}. {' '.join(card.explanation.split())}" if explanation else f"{verdict}.")
     ext = card.external
     if ext is not None:
@@ -223,7 +257,8 @@ def checklist(cards: CardsFile, *, caption_len: int, duration_s: float, warnings
         "- [ ] I watched the whole video.mp4 with sound, start to end.",
         "- [ ] Each quote on screen is what the person says in the clip, at that moment.",
         "- [ ] The disclosure label \"Chequeo automático · con revisión humana\" is visible, and the caption says so.",
-        "- [ ] The cover (cover.jpg) does not misrepresent the verdict or the person.",
+        "- [ ] The cover (cover.jpg) does not misrepresent the verdict or the person: check the expression and the crop.",
+        "- [ ] Watched on a phone with sound off, in mono, and with the right rail and caption overlays visible.",
         "- [ ] I have the right to use this clip (my own recording, or a use the source allows).",
         "- [ ] I picked the privacy level by hand in the TikTok app.",
         "- [ ] sources.txt is pasted as the first comment or in the description.",
@@ -236,7 +271,7 @@ def checklist(cards: CardsFile, *, caption_len: int, duration_s: float, warnings
             lines.append("- [ ] **No card matched Chequeado's statement.** Confirm the clip is the right one.")
     for card in disagreements:
         lines.append(
-            f"- [ ] **{card.id}: the tool says {VERDICT_LABELS[card.verdict]}, Chequeado says «{card.external.label}».** "
+            f"- [ ] **{card.id}: the tool says {card.word.capitalize()}, Chequeado says «{card.external.label}».** "
             "Resolve this before posting."
         )
     if warnings:
@@ -245,21 +280,6 @@ def checklist(cards: CardsFile, *, caption_len: int, duration_s: float, warnings
 
 
 # --- media -------------------------------------------------------------------------
-
-
-def cover_time_ms(cards: CardsFile) -> int:
-    """When the first verdict has stamped. Uses render's own schedule so the frame matches."""
-
-    included = cards.included()
-    if not included:
-        return 0
-    from factclip.timeline import build_timeline
-
-    # The render's own timeline, on the output clock (it includes the freeze at the stamp).
-    timeline = build_timeline(cards)
-    verdict_at = round(timeline.slots[0].hit * 1000 / timeline.fps)
-    rendered_ms = round(timeline.total_frames * 1000 / timeline.fps)
-    return min(verdict_at + COVER_SETTLE_MS, max(0, rendered_ms - 100))
 
 
 def measure_loudness(video: Path) -> dict | None:
@@ -307,10 +327,17 @@ def encode_command(source: Path, out: Path, audio_filter: str | None, *, crf: in
 
 
 def cover_command(video: Path, out: Path, at_ms: int) -> list[str]:
+    """A frame of the export at `at_ms` (only with --cover-at)."""
+
     return [
         require("ffmpeg"), "-y", "-nostdin", "-v", "error", "-ss", f"{at_ms / 1000:.3f}", "-i", str(video),
         "-frames:v", "1", "-vf", "scale=1080:1920", "-q:v", "2", str(out),
     ]
+
+
+def cover_from_png(png: Path, out: Path) -> list[str]:
+    return [require("ffmpeg"), "-y", "-nostdin", "-v", "error", "-i", str(png), "-frames:v", "1",
+            "-vf", "scale=1080:1920,format=yuvj420p", "-q:v", "2", str(out)]
 
 
 def ffprobe_json(path: Path) -> dict:
@@ -348,7 +375,8 @@ def export(
 ) -> ExportResult:
     cards = load_cards(cards_path)
     check_exportable(cards, cards_path, video)
-    check_render(cards, video)
+    end_card = check_render(cards, video)
+    designed = designed_cover(cards_path, video) if cover_at_ms is None else None
     folder = out_root / (name or (cards.reference.item_id if cards.reference else video.parent.name or video.stem))
     if folder.exists() and any(folder.iterdir()):
         if not force:
@@ -364,9 +392,12 @@ def export(
     out_video = folder / "video.mp4"
     _run(encode_command(video, out_video, loudnorm_filter(measured) if media.has_audio else None), "encode")
 
-    at = cover_time_ms(cards) if cover_at_ms is None else cover_at_ms
     cover = folder / "cover.jpg"
-    _run(cover_command(out_video, cover, at), "cover")
+    if designed is not None:
+        _run(cover_from_png(designed, cover), "cover")
+    else:
+        assert cover_at_ms is not None
+        _run(cover_command(out_video, cover, cover_at_ms), "cover")
 
     tags = hashtags(cards, topics)
     text = caption(cards, tags)
@@ -393,7 +424,8 @@ def export(
         "cards": str(cards_path),
         "render": str(video),
         "reference": cards.reference.model_dump(mode="json") if cards.reference else None,
-        "cover_at_ms": at,
+        "cover": str(designed) if designed is not None else {"at_ms": cover_at_ms},
+        "end_card_ms": {"start": end_card[0], "end": end_card[1]},
         "caption_utf16_len": utf16_len(text),
         "loudness_target": {"I": LOUDNESS_I, "TP": LOUDNESS_TP, "LRA": LOUDNESS_LRA},
         "loudness_measured_before": measured,

@@ -158,3 +158,42 @@ def test_incomplete_comparisons_fall_back_to_text_with_an_advisory(compare, reas
 def test_compare_source_must_be_a_card_source():
     cards = CardsFile.model_validate(base(compare={"said": 2, "data": 3, "unit": "%", "source": "Otra"}))
     assert any("compare.source" in note for note in advisories(cards))
+
+
+def test_display_label_is_a_small_allowed_list_per_verdict():
+    card = CardsFile.model_validate(base(verdict="misleading", label="exagerado")).cards[0]
+    assert card.label == "EXAGERADO" and card.word == "EXAGERADO"
+    assert CardsFile.model_validate(base(verdict="misleading")).cards[0].word == "ENGAÑOSO"
+    for verdict in ("refuted", "supported", "uncertain"):
+        with pytest.raises(ValidationError):
+            CardsFile.model_validate(base(verdict=verdict, label="EXAGERADO"))
+    with pytest.raises(ValidationError):
+        CardsFile.model_validate(base(verdict="misleading", label="MENTIRA"))
+
+
+def test_an_external_rating_is_only_suggested():
+    from factclip.cards import label_suggestion
+
+    data = base(verdict="misleading", external={"publisher": "Chequeado", "label": "Exagerado", "verdict": "misleading"})
+    card = CardsFile.model_validate(data).cards[0]
+    hint = label_suggestion(card)
+    assert hint and '"label": "EXAGERADO"' in hint
+    assert not card.label and card.word == "ENGAÑOSO"  # never applied by itself
+    refuted = CardsFile.model_validate(base(external={"publisher": "Chequeado", "label": "Exagerado"})).cards[0]
+    assert label_suggestion(refuted) is None  # not an allowed label for that verdict
+
+
+def test_unsourced_card_blocks_a_final_render():
+    cards = CardsFile.model_validate(base(reviewed=True, sources=[]))
+    with pytest.raises(RenderRefused, match="source"):
+        check_ready(cards, draft=False)
+    check_ready(cards, draft=True)
+
+
+def test_framing_defaults_and_bounds():
+    cards = CardsFile.model_validate(base())
+    assert (cards.framing.mode, cards.framing.focus_x, cards.framing.focus_y) == ("fill", 0.5, 0.30)
+    with pytest.raises(ValidationError):
+        CardsFile.model_validate({**base(), "framing": {"focus_x": 1.5}})
+    with pytest.raises(ValidationError):
+        CardsFile.model_validate({**base(), "framing": {"mode": "stretch"}})

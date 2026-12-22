@@ -13,7 +13,8 @@ from factclip.export import (
     caption,
     check_exportable,
     checklist,
-    cover_time_ms,
+    check_render,
+    designed_cover,
     encode_command,
     hashtags,
     loudnorm_filter,
@@ -140,7 +141,7 @@ def test_caption_is_rioplatense_attributes_chequeado_and_fits():
     tags = hashtags(cards, ["ana-perez", "exportaciones"])
     text = caption(cards, tags)
     assert "Ana Pérez dijo: “La exportación de trigo creció cuarenta por ciento en 2026.”" in text
-    assert "❌ Refutado. Según el INDEC" in text
+    assert "❌ Falso. Según el INDEC" in text
     assert "Chequeado lo calificó como «Falso»." in text
     assert "Basado en un chequeo de Chequeado (chequeado.com)." in text
     assert "Fuentes: INDEC, Chequeado. Los links están en el primer comentario." in text
@@ -182,7 +183,7 @@ def test_checklist_flags_disagreement_and_attribution():
     attach_reference(cards, chequeado_item())
     text = checklist(cards, caption_len=300, duration_s=30.0, warnings=[])
     assert "[x] Attribution to Chequeado" in text
-    assert "the tool says Respaldado, Chequeado says «Falso»" in text
+    assert "the tool says Verdadero, Chequeado says «Falso»" in text
     assert "- [ ] I watched the whole video.mp4" in text
 
 
@@ -230,7 +231,46 @@ def test_second_loudnorm_pass_uses_measurements():
     assert "measured_I=-23.1" in text and "linear=true" in text and "offset=0.3" in text
 
 
-def test_cover_is_after_the_first_verdict():
+def _probe_as(monkeypatch, duration_ms, size=(1080, 1920)):
+    from factclip.media import MediaInfo
+
+    monkeypatch.setattr("factclip.export.probe", lambda path: MediaInfo(size[0], size[1], duration_ms, 30, True))
+
+
+def test_render_must_match_the_timeline_and_end_on_the_sourced_fact(monkeypatch, tmp_path):
+    from factclip.timeline import build_timeline
+
     cards = cards_file()
-    at = cover_time_ms(cards)
-    assert 4000 < at < 6500
+    timeline = build_timeline(cards)
+    total_ms = round(timeline.total_frames * 1000 / 30)
+    _probe_as(monkeypatch, total_ms)
+    start_ms, end_ms = check_render(cards, tmp_path / "final.mp4")
+    start, end = timeline.end_card
+    assert end == timeline.total_frames and end - start >= 90
+    assert (start_ms, end_ms) == (round(start * 1000 / 30), total_ms)
+    _probe_as(monkeypatch, total_ms - 2000)
+    with pytest.raises(ExportRefused, match="render again"):
+        check_render(cards, tmp_path / "final.mp4")
+    _probe_as(monkeypatch, total_ms, size=(1080, 1080))
+    with pytest.raises(ExportRefused, match="not a factclip render"):
+        check_render(cards, tmp_path / "final.mp4")
+
+
+def test_export_uses_the_designed_cover_not_a_fixed_offset(tmp_path):
+    cards_path, video = _files(tmp_path, cards_file())
+    with pytest.raises(ExportRefused, match="cover.png not found"):
+        designed_cover(cards_path, video)
+    cover = video.with_suffix(".cover.png")
+    cover.write_bytes(b"png")
+    assert designed_cover(cards_path, video) == cover
+    old = time.time() - 60
+    os.utime(cover, (old, old))
+    with pytest.raises(ExportRefused, match="older than"):
+        designed_cover(cards_path, video)
+
+
+def test_export_refuses_an_unsourced_card(tmp_path):
+    cards = cards_file()
+    cards.cards[0].sources = []
+    with pytest.raises(ExportRefused, match="without a source"):
+        check_exportable(cards, *_files(tmp_path, cards))
