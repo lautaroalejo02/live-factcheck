@@ -77,8 +77,9 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 
     from live_factcheck.providers.base import ProviderNotConfigured, ProviderUnavailable
 
-    from factclip.analyze import analyze
+    from factclip.analyze import analyze, prepare_for_video
     from factclip.media import MediaError
+    from factclip.selection import context_from_item
 
     try:
         video, original, item, trim_info = resolve_clip(args)
@@ -112,6 +113,13 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         update_item(args.queue, item.id, status="analyzed", clip_path=str(original), workdir=str(out.parent.resolve()),
                     start=args.start if args.start is not None else item.start,
                     end=args.end if args.end is not None else item.end)
+    context = context_from_item(
+        item, speaker=getattr(args, "speaker", None), role=getattr(args, "speaker_role", None),
+        date=getattr(args, "date", None), event=getattr(args, "event", None),
+    )
+    result.warnings.extend(
+        asyncio.run(prepare_for_video(result.cards, settings=settings, context=context, max_cards=getattr(args, "max_cards", None)))
+    )
     save_cards(result.cards, out)
     save_transcript(result.transcript, out.with_name("transcript.json"))
     print(f"wrote {out} ({len(result.cards.cards)} cards) and {out.with_name('transcript.json')}")
@@ -151,7 +159,13 @@ def print_review(cards: CardsFile) -> None:
         print(f"  quote:       \"{card.quote}\"")
         if card.claim:
             print(f"  claim:       {card.claim}")
-        print(f"  explanation: {card.explanation}")
+        print(f"  on screen:   {card.explanation}  ({len(card.explanation)} chars)")
+        if card.pipeline_explanation and card.pipeline_explanation != card.explanation:
+            print(f"  full check:  {card.pipeline_explanation}")
+        if card.copy_note:
+            print(f"  copy:        {card.copy_note}")
+        if card.selection:
+            print(f"  selection:   {card.selection}")
         for source in card.sources:
             print(f"  source:      {source.name}  {source.url}")
         if card.external is not None:
@@ -175,6 +189,7 @@ def print_review(cards: CardsFile) -> None:
             print(f"  pipeline:    confidence {card.confidence:.2f}, escalated {card.escalated}")
         print()
     print_copy(cards)
+    print_length(cards)
     notes = advisories(cards)
     if notes:
         print("check before publishing:")
@@ -194,6 +209,17 @@ def print_copy(cards: CardsFile) -> None:
     print(f"  series:      {editorial.series(cards)}")
     print(f"  hook:        {editorial.hook_kicker(cards) or '(no kicker)'} / {hook}")
     print(f"  recap:       {editorial.recap_heading(len(cards.included()))} / {editorial.cta(cards)}")
+    print()
+
+
+def print_length(cards: CardsFile) -> None:
+    """How long the video will be, and why (the render's timeline, computed without rendering)."""
+
+    from factclip.timeline import build_timeline, describe_length
+
+    print("video length:")
+    for line in describe_length(build_timeline(cards, draft=bool(cards.unreviewed()))):
+        print(f"  {line}")
     print()
 
 
@@ -228,6 +254,7 @@ def cmd_review(args: argparse.Namespace) -> int:
 
 
 def cmd_render(args: argparse.Namespace) -> int:
+    from factclip.media import MediaError
     from factclip.render import RenderRefused, render
 
     video = Path(args.video)
@@ -249,6 +276,12 @@ def cmd_render(args: argparse.Namespace) -> int:
         return 3
     except ValidationError as exc:
         print(f"{cards_path} is not valid:\n{exc}", file=sys.stderr)
+        return 1
+    except MediaError as exc:
+        print(f"render failed: {exc}", file=sys.stderr)
+        return 1
+    if not stats.output.is_file():
+        print(f"render failed: {stats.output} was not written", file=sys.stderr)
         return 1
     print(
         f"wrote {stats.output}  ({stats.frames_captured}/{stats.frames_total} frames captured in "
@@ -273,6 +306,21 @@ def motion_kwargs(args: argparse.Namespace) -> dict:
     }
 
 
+ANALYZE_CONTEXT_KEYS = ("speaker", "speaker_role", "date", "event", "max_cards")
+
+
+def analyzed_video(cards: CardsFile, original: Path) -> Path:
+    """The video the cards were timed against: the trimmed clip when analyze cut one.
+
+    analyze records that file in `video.path`. Rendering the untrimmed original
+    against cards made for a cut fails render's duration check.
+    """
+
+    if cards.video.path and Path(cards.video.path).is_file():
+        return Path(cards.video.path)
+    return original
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     item = _queue_item(args)
     original = Path(args.video or (item.clip_path if item else ""))
@@ -295,6 +343,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 start=args.start,
                 end=args.end,
                 workdir=str(workdir),
+                **{key: getattr(args, key, None) for key in ANALYZE_CONTEXT_KEYS},
             )
         )
         if code:
@@ -306,13 +355,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     if code:
         return code
     cards = load_cards(cards_path)
-    # A trimmed clip is what the cards were timed against.
-    video = Path(cards.video.path) if cards.reference and cards.reference.trim and cards.video.path else original
+    video = analyzed_video(cards, original)
     draft = bool(cards.unreviewed())
     if draft:
         print("\nrendering a watermarked DRAFT: edit cards.json, set \"reviewed\": true on each card you checked")
         print(f"(or run: factclip review {cards_path} --approve), then run this command again for the final video.")
     out = workdir / ("draft.mp4" if draft else "final.mp4")
+    print(f"rendering {video} -> {out}")
     return cmd_render(
         argparse.Namespace(
             video=str(video), cards=str(cards_path), out=str(out), draft=draft, keep_frames=None, crf=args.crf, preset=args.preset,
@@ -474,6 +523,12 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--providers", choices=["auto", "mock", "live"], default="auto",
                        help="auto: live lanes when TRIAGE_PROVIDER is not mock (default)")
         p.add_argument("--ledger", default=":memory:", help="DuckDB file for the claim cache (default: in memory)")
+        p.add_argument("--speaker", help="display name of the main speaker (with --item: the item's speaker)")
+        p.add_argument("--speaker-role", help="role shown in the hook kicker, e.g. \"presidente\"")
+        p.add_argument("--date", help="when it was said (YYYY-MM-DD or free text; with --item: the item's date)")
+        p.add_argument("--event", help="where it was said, e.g. \"cadena nacional\"")
+        p.add_argument("--max-cards", type=int,
+                       help="findings included by default (default: about 3 per 45 s); the rest stay in cards.json")
 
     def queue_options(p: argparse.ArgumentParser) -> None:
         p.add_argument("--queue", default=DEFAULT_QUEUE, help=f"queue file (default: {DEFAULT_QUEUE})")

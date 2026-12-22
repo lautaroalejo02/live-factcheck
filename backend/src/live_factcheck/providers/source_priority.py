@@ -12,6 +12,14 @@ Tiers, best first (`TIERS`):
   Congress, the official gazette.
 - `international`: multilateral bodies that publish comparable statistics.
 - `fact_checker`: Chequeado, AFP Factual, LatamChequea.
+- `government_statement`: the government's own communication: press releases,
+  news and speeches (`casarosada.gob.ar`, and paths such as
+  `argentina.gob.ar/noticias/...` or a ministry's `/prensa/` pages on the
+  executive hosts in `GOVERNMENT_PRESS_HOSTS`). It is what the claimant says
+  about itself, not independent evidence: ranked below fact-checkers, never
+  authoritative, and tagged for the judge as such. Statistics and legal sources
+  (INDEC, BCRA, Boletín Oficial, datos.gob.ar, Infoleg...) stay `official`
+  whatever their path.
 - `media`: reference outlets. Ranked above unlisted domains, below all of the
   above, and never tagged for the judge.
 
@@ -42,7 +50,7 @@ from live_factcheck.providers.prompts import SOURCE_TIER_TAGS
 
 logger = logging.getLogger(__name__)
 
-TIERS: tuple[str, ...] = ("official", "international", "fact_checker", "priority", "media")
+TIERS: tuple[str, ...] = ("official", "international", "fact_checker", "priority", "government_statement", "media")
 # Tiers that count as "authoritative": a result from one of them satisfies the
 # policy, and only they are sent in the second search's allowlist. `media` is
 # ranked above unlisted domains but is not enough to skip the second search.
@@ -92,6 +100,9 @@ DEFAULT_PRIORITY_DOMAINS: dict[str, tuple[str, ...]] = {
         "factual.afp.com",
         "latamchequea.com",
     ),
+    "government_statement": (
+        "casarosada.gob.ar",  # presidency: speeches, announcements, press
+    ),
     "media": (
         "lanacion.com.ar",
         "clarin.com",
@@ -106,6 +117,23 @@ DEFAULT_PRIORITY_DOMAINS: dict[str, tuple[str, ...]] = {
         "bbc.com",
     ),
 }
+
+# Executive-branch hosts whose press, news and speech pages are the government's own
+# statements. A URL on one of these hosts (or a subdomain) whose path has one of the
+# segments below is `government_statement`; the rest of the host keeps its tier.
+# Statistical and legal hosts (indec, bcra, boletinoficial, datos, infoleg, ...) are
+# deliberately absent: their releases are the data.
+GOVERNMENT_PRESS_HOSTS: tuple[str, ...] = (
+    "argentina.gob.ar",
+    "economia.gob.ar",
+    "trabajo.gob.ar",
+    "anses.gob.ar",
+    "arca.gob.ar",
+    "afip.gob.ar",
+)
+GOVERNMENT_PRESS_SEGMENTS: frozenset[str] = frozenset(
+    {"noticias", "noticia", "prensa", "discursos", "discurso", "comunicados", "comunicado", "gacetillas", "gacetilla", "anuncios"}
+)
 
 # Perplexity documents at most 200 entries in `search_domain_filter`.
 MAX_DOMAIN_FILTER_ENTRIES = 200
@@ -141,6 +169,28 @@ def host_of(url: str) -> str | None:
     if not host:
         return None
     return _ascii_host(host.rstrip(".").lower()) or None
+
+
+def path_segments(url: str) -> list[str]:
+    """Lowercase, non-empty path segments of `url` (no query or fragment)."""
+
+    text = url.strip()
+    if "://" not in text and not text.startswith("//"):
+        text = f"//{text}"
+    try:
+        path = urlsplit(text).path
+    except ValueError:
+        return []
+    return [segment for segment in path.lower().split("/") if segment]
+
+
+def is_government_press(url: str) -> bool:
+    """True for a press, news or speech page on an executive-branch host (see `GOVERNMENT_PRESS_HOSTS`)."""
+
+    host = host_of(url)
+    if host is None or not any(host_matches(host, domain) for domain in GOVERNMENT_PRESS_HOSTS):
+        return False
+    return any(segment in GOVERNMENT_PRESS_SEGMENTS for segment in path_segments(url))
 
 
 def normalize_domain(value: str) -> str | None:
@@ -251,11 +301,19 @@ class SourcePolicy:
         return host is not None and any(host_matches(host, domain) for domain in self.blocked)
 
     def tier_of(self, url: str) -> str | None:
-        """Tier of the best matching listed domain, or None. A blocked host has no tier."""
+        """Tier of the best matching listed domain, or None. A blocked host has no tier.
+
+        A government press, news or speech path (`is_government_press`) is
+        `government_statement` before any host entry is consulted, so
+        `argentina.gob.ar/noticias/...` is not `official` while
+        `argentina.gob.ar/economia/ipc` is.
+        """
 
         host = host_of(url)
         if host is None or any(host_matches(host, domain) for domain in self.blocked):
             return None
+        if is_government_press(url):
+            return "government_statement"
         for domain, tier in self._lookup:
             if host_matches(host, domain):
                 return tier

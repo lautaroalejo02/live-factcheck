@@ -51,7 +51,7 @@ python -m factclip render clip.mp4 clip-factclip/cards.json    # -> final.mp4 (r
 python -m factclip render clip.mp4 clip-factclip/cards.json --draft   # watermarked preview
 ```
 
-Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`.
+Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Analyze and run also take `--speaker "Nombre"`, `--speaker-role`, `--date` (YYYY-MM-DD or free text) and `--event`, which name the main speaker on the cards and build the hook kicker (with `--item` they default to the queue item's speaker and date), and `--max-cards N` (findings included by default; about three per 45 s otherwise). Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`.
 
 ### Try it with no key
 
@@ -74,6 +74,10 @@ The sample is an invented exchange spoken by `say`, in a horizontal (1280x720) a
 3. Words are grouped into turns. A turn breaks on a change of speaker, on a pause of 1.2 s or more, at the end of a sentence once the turn is 8 s long, and in any case at 30 s.
 4. The turns go through the backend's replay path (`Pipeline.iter_fixture`): rolling buffer, triage, claim extraction with the verbatim quote guard, claim cache, fact-check, escalation, and contradiction retrieval. Every live card rule therefore applies here too. A fast `supported` verdict is not shown without escalation. Quotes must be verbatim. Irony, jokes, hypotheticals, and quotations pass through the noise gate and produce no card. Confidence floors apply. Only fact-check cards go into `cards.json`. Rhetoric and contradiction cards are not rendered.
 5. Each card's time range is narrowed from the whole turn to the words of its quote.
+6. Every verdict is escalated. The live socket escalates only numerical, `supported`, `uncertain` or low-confidence verdicts, to save latency; offline there is no latency budget, so analyze sets `FACTCHECK_ESCALATE_ALL` on its own copy of the settings and every card carries the reasoning model's explanation. A card whose escalation failed keeps the fast lane's placeholder text and is set to `include: false`.
+7. Speaker context (`--speaker`, `--speaker-role`, `--date`, `--event`): the speaker with the most cards (then the most speech) gets the display name, and `editorial.hook_kicker` becomes "Nombre, cargo · evento · 1/3/2025" from those confirmed values only.
+8. Ranking (`factclip/selection.py`). A short video makes one point; generic statements dilute it. Cards are ordered: matched to a published check first, then non-supported verdicts, then specific claims (a figure, a date or period, a measured quantity); generic or doctrinal statements ("abrir la economía permite bienes de mejor calidad a menor precio") last. Generic cards are dropped when a specific one exists, and only the top `--max-cards` (default about three per 45 s, at least one) stay included. Dropped cards stay in `cards.json` with `include: false` and the reason in `selection`; set `include: true` to bring one back.
+9. Video copy (`factclip/videocopy.py`). The fact-check explanation is written for a side panel (220-400 characters with `[2]` markers). One model call per clip, through `CHAT_PROVIDER` with `ESCALATION_MODEL` (else `REWRITE_MODEL`), writes for every card an on-screen `explanation` of at most about 140 characters that states the decisive fact and names the source in words, a 2-4 word `topic`, and `compare` when the evidence text has both figures; and the clip's `hook_question` ("¿No aumentó el desempleo?"). The original goes to `pipeline_explanation`. The model may only rephrase: every figure it writes (digits or Spanish number words, compared by value) must appear in that card's evidence (full explanation, claim, quote, source names and titles), `compare.said` must be in the quote and `compare.data` in the explanation or source titles, and the hook may only use figures the speaker said. Copy that fails a check, a failed call, or no configured chat provider falls back to the original explanation cut at a sentence boundary, without citation markers; `copy_note` says which. With `--providers mock` no chat call is made. Nothing is marked reviewed.
 
 Providers: `--providers auto` (the default) uses the live lanes when `TRIAGE_PROVIDER` is not `mock`. They are configured from the environment and the repo `.env`, the same way as the backend (see `.env.example`; the two-key Perplexity + ElevenLabs setup works). With mock providers, cards come only from `gold` blocks in the transcript.
 
@@ -143,18 +147,21 @@ This is the checkpoint. The video publicly labels a real person's statement, so 
 | `start_ms`, `end_ms` | Move the card. `start_ms` is when the quote appears (later if the previous finding is still being read). The verdict stamps four frames after `end_ms`, once the quote has been on screen at least 1.2 s. At least 400 ms apart, and the card must start inside the video. |
 | `quote` | The words shown in quotation marks. Keep them verbatim; review warns when they are not in the transcript. Aim for under 140 characters. |
 | `verdict` | `refuted` (Refutado), `misleading` (Engañoso), `supported` (Respaldado), `uncertain` (Incierto). These are the same words as the extension. |
-| `explanation` | One or two short sentences, in Rioplatense Spanish. It wraps to at most three lines (two with comparison bars), shrinking down to 36 px; aim for under 130 characters. Each word adds 0.4 s of reading time. |
+| `explanation` | The on-screen text: one or two short sentences, in Rioplatense Spanish, naming the source. Analyze's video-copy step writes it (see Stage 1). It wraps to at most three lines (two with comparison bars) at the largest size from 47 px down to 36 px that fits above the disclosure; longer text is split into pages, at sentence ends when possible, shown in turn during the reading time, and render warns. Aim for under 140 characters (90 with bars). Each word adds `editorial.read_s_per_word` of reading time. |
+| `pipeline_explanation` | The fact-check's full explanation, for you. Render ignores it. |
+| `copy_note`, `selection` | How analyze wrote the on-screen copy (model, or template and why) and why it included or dropped the card. Render ignores them. |
 | `sources[].name` | The name burned into the video. URLs are never shown; the end card shows the name and the bare domain. `url` and `title` are for you. |
 | `claim` | The rewritten claim. Shown only as the fallback for an empty `topic`. |
 | `topic` | Optional. The short subject (about 3 words, "Inflación interanual") shown in the strip under the speaker after the stamp and in the recap row. Empty uses the shortened claim; review flags it. |
 | `compare` | Optional. Reviewed figures for the comparison bars, see below. |
-| `speakers` | Display names. An empty name hides the speaker line. A diarization id is never shown. |
+| `speakers` | Display names. An empty name hides the speaker line. A diarization id is never shown. `--speaker` fills the main speaker's. |
+| `context` | `speaker`, `speaker_role`, `date`, `event` as given to analyze. Informational; the kicker is already written into `editorial.hook_kicker`. |
 | `confidence`, `escalated`, `utterance_id`, `note` | Information from analyze, plus a free note. Render ignores them. |
 | `transcript` | Drives the word-by-word captions, with each word's own `start_ms`. Fix a misheard word here (`text` and the word's `text`). |
 | `editorial` | Optional clip-level copy and edit choices, see below. |
 | `video` | Written by analyze. Render checks that the clip's duration matches, within 0.5 s. |
 
-`factclip review` also lists things to look at: long quotes or explanations, cards without sources, quotes not found in the transcript, overlapping cards, incomplete comparisons, missing topics and hook figures the lead card does not back. It prints the on-screen copy that will render (series label, hook, recap heading, call to action).
+`factclip review` also lists things to look at: long quotes or explanations, cards without sources, quotes not found in the transcript, overlapping cards, incomplete comparisons, missing topics and hook figures the lead card does not back. It prints the on-screen copy that will render (series label, hook, recap heading, call to action), and how long the video will be and why: "34.1 s = 22.7 s clip + 0.4 s freeze + 6.0 s last frame held for reading + 5.0 s recap", each finding's reading time, and whether the cap cut them.
 
 ### Comparison bars (`compare`, optional)
 
@@ -176,8 +183,11 @@ Two bars ("Dijo" and the data label) are drawn from the same zero, with the fina
 ### On-screen copy (`editorial`, optional)
 
 ```json
-"editorial": {"series": "", "hook": true, "hook_kicker": "", "hook_question": "", "cta": "", "freeze": true, "punch": true}
+"editorial": {"series": "", "hook": true, "hook_kicker": "", "hook_question": "", "cta": "", "freeze": true, "punch": true,
+              "read_min_s": 2.5, "read_s_per_word": 0.4, "max_overrun_s": 6.0, "read_floor_s": 1.5}
 ```
+
+Analyze fills `hook_question` (video copy) and `hook_kicker` (speaker context) when it can; edit or empty them freely.
 
 Empty strings use templates built from the reviewed cards, in Rioplatense Spanish, with no model call:
 
@@ -187,6 +197,8 @@ Empty strings use templates built from the reviewed cards, in Rioplatense Spanis
 | `hook_question` | `¿Posta 800 viviendas?` from the lead card's `compare.said` and `unit`; without figures, `¿Es cierto lo que dijo?`. The first figure in the question gets the highlighted block. Editorial copy, never a quotation. |
 | `hook_kicker` | The lead speaker's display name. Add a role or date only if confirmed ("INTENDENTE / 12 JUN 2026"). |
 | `cta` | `Seguinos para más chequeos`. |
+
+Pacing: each finding stays up `max(read_min_s, words × read_s_per_word)` after its explanation appears. When the findings would keep the last frame held more than `max_overrun_s` after the clip ends, every reading time is cut by the same factor, never below `read_floor_s`; review says when that happened, and when even the floor leaves the tail over the cap (drop a finding or shorten the copy). The recap's 5 s per page comes after.
 
 `hook: false` drops the opening question. `freeze: false` drops the hold at the lead verdict (use it when the boundary falls on a cut, music or a reaction). `punch: false` drops the punch-in on the held frame (use it when the zoom crops context).
 
@@ -201,14 +213,14 @@ Times below are output frames at 30 fps (see `design/TIKTOK-MOTION.md` for the f
 - **Quote panel**: when a claim starts being said, its quote rises into the evidence panel (numbered, "LO QUE DIJO").
 - **Verdict impact**: four frames after the last word and at least 36 frames after the quote appeared, the panel grows and a shape-coded stamp lands (octagon with a cross, half disk, circled check, diamond with a question mark; same shape in the index and the recap). Then the explanation, the comparison bars when reviewed, and the source credit. In the silence after the stamp a topic strip ("01 / Inflación interanual") replaces the caption.
 - **Hold**: at the lead verdict only, when it falls in a clean pause, picture and sound freeze for 12 frames (400 ms) and the held frame punches in slightly. Everything after it moves 400 ms later; the audio keeps every original sample in order.
-- **Reading time**: each finding stays at least 75 frames after its explanation appears, or 12 frames per word if longer. A later claim's panel waits for it while its speech is captioned; the stamp is never early, only late. After the clip ends the last frame holds until the last finding has been read.
+- **Reading time**: each finding stays at least 75 frames after its explanation appears, or 12 frames per word if longer (`editorial.read_min_s`, `read_s_per_word`). A later claim's panel waits for it while its speech is captioned; the stamp is never early, only late. After the clip ends the last frame holds until the last finding has been read, at most `editorial.max_overrun_s` (6 s): past that, every reading time is shortened by one factor down to `read_floor_s`.
 - **Index and progress**: the top bar shows the series label and one numbered slot per finding (pages of four); each slot turns into its verdict shape at the stamp. A thin progress line fills continuously.
 - **Recap**: "N chequeos", one row per finding (verdict and topic), the distinct publishers with bare domains, and the call to action, 5 s per page of four findings or three publishers.
 - **Disclosure**: "Chequeo automático con revisión humana" on every frame; a draft shows "BORRADOR · SIN REVISIÓN · Chequeo automático" instead, on the cover and the recap too.
 - **Sound**: original cues synthesized at render time (filtered noise, sine glides and blips; no samples or music) under the speech: a whoosh at frame 0 and before each stamp, an impact on each stamp (−10 dB from the speech peak during the hold, −16 dB otherwise), two blips as the bars finish, a soft chime with the call to action. Speech is brought to about −16 LUFS and the mix is limited below −1 dBTP. `--no-sfx` keeps only the speech.
 - **Cover**: `<output>.cover.png`, 1080x1920: the held frame, the settled hook and the lead stamp.
 
-Layouts. A **vertical source** (aspect up to 0.85) fills the frame and every text sits on a solid surface. **Any other source** is contained, uncropped, in a 16:9 window at y 300-908 with an 8 px seam; the lower field carries captions, panels and the disclosure. Text stays inside x 60-930 and y 170-1540: clear of TikTok, Reels and Shorts' right action column, top tabs and bottom caption area.
+Layouts. A **vertical source** (aspect up to 0.85) fills the frame and every text sits on a solid surface. **Any other source** is contained, uncropped, in a 16:9 window at y 300-908 with an 8 px seam; the lower field carries captions, panels and the disclosure. Below the disclosure (y 1540-1920) stays empty on purpose: the platforms put the account name, description and music there. Text stays inside x 60-930 and y 170-1540: clear of TikTok, Reels and Shorts' right action column, top tabs and bottom caption area.
 
 Series looks (`--style`): `pulso` (blue, default), `indice` (mint, stamp on the right), `noche` (violet). Color never changes a verdict's meaning. `--low-motion` removes the hold, punch, scale, rotation and slides and uses short dissolves.
 
@@ -407,21 +419,22 @@ What the owner would need: a TikTok developer account and app, a privacy policy 
 ## Tests
 
 ```bash
-cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, timeline, analyze (mock), discover, queue, export
-cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards schema, time map, timeline, captions, cues, analyze (mock)
+cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, timeline, analyze (mock), selection, video copy, run, discover, queue, export
 cd backend && .venv/bin/python -m pytest              # includes test_elevenlabs_batch.py
 ```
 
-No test calls a vendor or Chequeado. The batch Scribe client is tested over `httpx.MockTransport`; discover runs against saved response shapes in `tests/fixtures/chequeado/` through a fake transport and a fake clock. The clip tests do not need ffmpeg or Chrome.
+No test calls a vendor or Chequeado. The batch Scribe client is tested over `httpx.MockTransport`; discover runs against saved response shapes in `tests/fixtures/chequeado/` through a fake transport and a fake clock; video copy uses fake chat clients. Only one test needs ffmpeg and Chrome (`test_run.py`, a real draft render of a generated clip); it is skipped when either is missing. Every other clip test runs without them.
 
 ## Known limits
 
 - The batch Scribe request follows the API reference as read on 2026-12-21. It has not been run against the live API. The reference gives no list of model ids (its examples use `scribe_v2`) and no maximum duration.
 - Turn segmentation and quote timing come from word timestamps. If diarization merges two people, fix `speaker_id` or the times by hand.
-- Findings are shown one at a time with a full reading budget. Back-to-back claims push later panels (and the end of the video) later; the captions still follow the speech, so a later panel can appear after its words were said.
+- Findings are shown one at a time. Back-to-back claims push later panels later; the captions still follow the speech, so a later panel can appear after its words were said. The overrun cap shortens reading times rather than dropping a finding.
+- The ranking is a keyword heuristic (figures, dates, measured quantities, doctrinal verbs). It can misjudge a card; that is why dropped cards stay in the file with the reason.
+- The video-copy check catches invented figures, not invented words: a rephrasing that changes a qualifier passes it. Read the on-screen text against `pipeline_explanation`.
 - The hold needs a pause of about 4 frames plus 70 ms after the lead quote; otherwise there is none. Render cannot see cuts, music or reaction shots: set `editorial.freeze: false` when the boundary lands on one.
 - Render cannot measure the punch-in against the picture: set `editorial.punch: false` when it crops something that matters.
-- Text that does not fit after shrinking to the minimum sizes is reported as a render warning; edit the copy. Long topics and source names are squeezed horizontally as a last resort.
+- Text that does not fit after shrinking to the minimum sizes is split into pages (explanations) or reported as a render warning; edit the copy. Long topics and source names are squeezed horizontally as a last resort.
 - A 4:5 or 3:4 vertical source is cropped at the sides to fill the frame. Other shapes are never cropped.
 - Pixel (0, 0), under the platform UI, is left transparent in every overlay frame so Chrome keeps the alpha channel.
 - Fonts are the system UI font (SF Pro on macOS). Another OS renders different fonts, and therefore different wrapping.

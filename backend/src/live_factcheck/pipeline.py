@@ -564,6 +564,8 @@ class Pipeline:
         """
 
         cached = self.ledger.get_cached(normalized)
+        if cached is not None and self.settings.factcheck_escalate_all and not cached.escalated:
+            cached = None  # an unreviewed fast verdict is not good enough in escalate-all mode
         if cached is not None:
             return FactCheckResult(
                 verdict=cached.verdict,  # type: ignore[arg-type]
@@ -619,7 +621,7 @@ class Pipeline:
         except _LANE_ERRORS as exc:
             self._degrade(session_id, "factcheck", exc, out)
             return None
-        if not should_escalate(
+        if not self.settings.factcheck_escalate_all and not should_escalate(
             numerical_or_temporal=decision.numerical_or_temporal,
             verdict=fast.verdict,
             confidence=fast.confidence,

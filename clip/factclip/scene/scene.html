@@ -98,33 +98,75 @@ function shape(i, x, y, r, color) {
 }
 
 // ---- layout precomputed at init ----
+// Explanation geometry for `n` lines at `size`: where the text starts, its line
+// height, the source baseline and the verdict panel height (prototype metrics).
+function textGeometry(bars, size, n) {
+  if (bars) {
+    // One line keeps the prototype rows (185, 241); two lines tighten the rows to stay under 410.
+    const two = n > 1, elh = Math.round(size * 1.2), eTop = two ? 286 : 304;
+    const srcY = eTop + (n - 1) * elh + (two ? 46 : 53);
+    return { eTop, elh, srcY, barY: two ? [178, 228] : [185, 241], h: srcY + (two ? 27 : 31) };
+  }
+  const elh = Math.round(size * 1.21), eTop = Math.round(150 + size * 1.17);
+  const srcY = eTop + (n - 1) * elh + Math.round(70 + (size - 36) * 2.3);
+  return { eTop, elh, srcY, h: srcY + 31 };
+}
+// The explanation must fit between the caption lane and the disclosure. Largest size
+// whose wrap fits both the width and that height; else pages of the same size,
+// shown one after the other during the reading time ("a second evidence page").
+function layoutExplanation(card, room) {
+  const bars = !!card.bars, weight = bars ? 720 : 750, width = bars ? 798 : 795;
+  const sizes = bars ? [39, 38, 37, 36] : [47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36];
+  const maxLines = bars ? 2 : 3;
+  for (const z of sizes) {
+    const lines = wrap(card.explanation, z, weight, width);
+    if (lines.length > maxLines || !lines.every((l) => measure(l, z, weight) <= width)) continue;
+    const g = textGeometry(bars, z, lines.length);
+    if (g.h <= room) return { size: z, pages: [lines], g };
+  }
+  // Paginate: the largest size at which a full page still fits the room.
+  let z = sizes[sizes.length - 1], per = maxLines;
+  for (const size of sizes) { if (textGeometry(bars, size, maxLines).h <= room) { z = size; break; } }
+  while (per > 1 && textGeometry(bars, z, per).h > room) per -= 1;
+  // Pages end at a sentence when one fits; a sentence longer than a page is cut by lines.
+  const pages = [];
+  let cur = "";
+  const chunk = (text) => {
+    const lines = wrap(text, z, weight, width);
+    for (let i = 0; i < lines.length; i += per) pages.push(lines.slice(i, i + per));
+  };
+  for (const sentence of card.explanation.split(/(?<=[.!?…])\s+/).filter(Boolean)) {
+    const candidate = cur ? cur + " " + sentence : sentence;
+    if (wrap(candidate, z, weight, width).length <= per) { cur = candidate; continue; }
+    if (cur) pages.push(wrap(cur, z, weight, width));
+    cur = "";
+    if (wrap(sentence, z, weight, width).length <= per) cur = sentence; else chunk(sentence);
+  }
+  if (cur) pages.push(wrap(cur, z, weight, width));
+  warnings.push(card.id + " explanation shown in " + pages.length + " pages; shorter copy reads better");
+  return { size: z, pages, g: textGeometry(bars, z, per) };
+}
 function layoutCard(card) {
   const q = fit(card.quote, 56, 44, 850, 798, 3, card.id + " quote");
   const qlh = Math.round(q.size * 1.13);
   card.q = q; card.qlh = qlh;
   card.quoteH = 151 + (q.lines.length - 1) * qlh + 61;
-  let lastBase;
-  if (card.bars) {
-    const e = fit(card.explanation, 39, 36, 720, 798, 2, card.id + " explanation");
-    // One line keeps the prototype rows (185, 241); two lines tighten the rows to stay under 410.
-    const two = e.lines.length > 1;
-    card.barY = two ? [178, 228] : [185, 241];
-    card.e = e; card.elh = Math.round(e.size * 1.2); card.eTop = two ? 286 : 304;
-    lastBase = card.eTop + (e.lines.length - 1) * card.elh;
-    card.srcY = lastBase + (two ? 46 : 53);
-  } else {
-    let e = fit(card.explanation, 47, 47, 750, 795, 2, "");
-    if (e.lines.length > 2) e = fit(card.explanation, 44, 36, 750, 795, 3, card.id + " explanation");
-    card.e = e; card.elh = Math.round(e.size * 1.21); card.eTop = Math.round(150 + e.size * 1.17);
-    lastBase = card.eTop + (e.lines.length - 1) * card.elh;
-    card.srcY = lastBase + Math.round(70 + (e.size - 36) * 2.3);
-  }
-  card.s = fit(card.source, 32, 26, 700, 798, 1, card.id + " source");
-  card.verdictH = card.srcY + (card.bars && card.e.lines.length > 1 ? 27 : 31);
+  card.s = fit(card.source, 32, 26, 700, 708, 1, card.id + " source");  // room for a page marker
+  const e = layoutExplanation(card, PANEL_MAX_BOTTOM - PANEL_MIN_TOP);
+  card.e = { size: e.size, lines: e.pages[0] }; card.pages = e.pages;
+  card.elh = e.g.elh; card.eTop = e.g.eTop; card.srcY = e.g.srcY; card.verdictH = e.g.h;
+  if (e.g.barY) card.barY = e.g.barY;
   const tallest = Math.max(card.quoteH, card.verdictH);
   card.top = Math.max(PANEL_MIN_TOP, Math.min(PANEL_TOP, PANEL_MAX_BOTTOM - tallest));
   if (card.top + tallest > PANEL_MAX_BOTTOM) warnings.push(card.id + " evidence panel runs into the disclosure; shorten the explanation");
   card.t = fit(card.topic, 43, 32, 770, 790 - measure("00   /   ", 43, 770), 1, card.id + " topic");
+}
+// Which explanation page is up at frame f: equal shares of the reading window.
+function pageAt(card, f) {
+  const n = card.pages.length;
+  if (n < 2) return 0;
+  const start = card.hit + 6, end = Math.max(start + n, card.leave - 7);
+  return Math.max(0, Math.min(n - 1, Math.floor(((f - start) * n) / (end - start))));
 }
 
 // ---- layers ----
@@ -223,6 +265,7 @@ function evidence(card, f) {
     }
     const p = ease(age, 6, 8);
     stamp(card, S.style === 1 ? 534 : 336, 77, age);
+    const k = pageAt(card, f), lines = card.pages[k];
     group(0, move(16 * (1 - p)), 1, p, () => {
       if (card.bars) {
         const B = card.bars;
@@ -235,11 +278,12 @@ function evidence(card, f) {
           if (B.ratio[j] > 0) box(224, y - 25, Math.max(10, 401 * B.ratio[j]) * grow, 23, j ? accent() : ink, 10);
           type(j ? B.data : B.said, 825, y + 5, 50, j ? accent() : ink, 900, 170, "right");
         });
-        card.e.lines.forEach((l, j) => type(l, 36, card.eTop + j * card.elh, card.e.size, ink, 720, 798));
+        lines.forEach((l, j) => type(l, 36, card.eTop + j * card.elh, card.e.size, ink, 720, 798));
       } else {
-        card.e.lines.forEach((l, j) => type(l, 36, card.eTop + j * card.elh, card.e.size, ink, 750, 795));
+        lines.forEach((l, j) => type(l, 36, card.eTop + j * card.elh, card.e.size, ink, 750, 795));
       }
-      type(card.s.lines.join(" "), 36, card.srcY, card.s.size, accent(), 700, 798);
+      type(card.s.lines.join(" "), 36, card.srcY, card.s.size, accent(), 700, 708);
+      if (card.pages.length > 1) type((k + 1) + "/" + card.pages.length, 834, card.srcY, 30, muted, 700, 90, "right");
     });
   });
 }
