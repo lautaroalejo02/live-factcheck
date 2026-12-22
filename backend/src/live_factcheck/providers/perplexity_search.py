@@ -42,6 +42,7 @@ the default request body is the same as before the filter existed.
 """
 
 from collections.abc import Sequence
+from datetime import date as Date
 
 import httpx
 
@@ -51,6 +52,9 @@ from live_factcheck.providers.base import ProviderNotConfigured, ProviderUnavail
 from live_factcheck.providers.http import SEARCH_TIMEOUT_S, bearer, post_json
 from live_factcheck.providers.prompts import SOURCE_PRIORITY_NOTE
 from live_factcheck.providers.source_priority import MAX_DOMAIN_FILTER_ENTRIES, SourcePolicy
+from live_factcheck.statement_context import parse_statement_date
+
+AFTER_STATEMENT_TAG = "POSTERIOR A LA DECLARACIÓN"
 
 DEFAULT_BASE_URL = "https://api.perplexity.ai"
 # Keeps each page's extracted text short so the evidence judge stays fast.
@@ -94,13 +98,22 @@ def parse_search_results(payload: dict[str, object]) -> list[SourceLink]:
     return sources
 
 
-def render_snippets(payload: dict[str, object], policy: SourcePolicy | None = None) -> str:
+def render_snippets(
+    payload: dict[str, object],
+    policy: SourcePolicy | None = None,
+    statement_date: Date | None = None,
+) -> str:
     """Numbered snippets for the evidence judge and the escalator.
 
     With a `policy`, a snippet from an official source, an international body, or
     a fact-checker is tagged in Spanish (`FUENTE OFICIAL` and so on), and one
     note line explains how to weigh the tags. The note is added only when at
     least one snippet carries a tag, so a search that found none costs no tokens.
+
+    With a `statement_date`, a snippet whose own ISO date is later than it carries
+    `POSTERIOR A LA DECLARACIÓN` next to its date. Snippets without a parseable date
+    are left as they are: nothing is guessed about them. Without a date the output
+    is unchanged.
     """
 
     raw = payload.get("results")
@@ -120,6 +133,10 @@ def render_snippets(payload: dict[str, object], policy: SourcePolicy | None = No
         if len(snippet) > SNIPPET_CHAR_LIMIT:
             snippet = snippet[:SNIPPET_CHAR_LIMIT].rstrip() + "…"
         dated = f" [{date}]" if isinstance(date, str) and date else ""
+        if dated and statement_date is not None:
+            published = parse_statement_date(date) if isinstance(date, str) else None
+            if published is not None and published > statement_date:
+                dated = f" [{date} · {AFTER_STATEMENT_TAG}]"
         label = f"{tag} · " if tag else ""
         lines.append(f"[{index}] {label}{title} ({url}){dated}\n{snippet}".strip())
     if tagged:

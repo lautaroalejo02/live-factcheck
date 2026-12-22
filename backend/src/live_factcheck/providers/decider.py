@@ -134,7 +134,7 @@ class DeciderEvidenceJudge(EvidenceJudge):
         return {
             "model": self.model,
             "state": evidence_state(request, snippets),
-            "questions": build_evidence_questions(),
+            "questions": build_evidence_questions(request.context),
         }
 
     def parse_response(self, payload: dict[str, object]) -> FactCheckResult:

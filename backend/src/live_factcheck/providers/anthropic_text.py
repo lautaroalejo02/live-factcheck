@@ -34,7 +34,16 @@ from live_factcheck.providers.base import (
     RewriteRequest,
 )
 from live_factcheck.providers.http import ESCALATION_TIMEOUT_S, REWRITE_TIMEOUT_S, post_json
-from live_factcheck.providers.prompts import ESCALATION_SYSTEM, REWRITE_SYSTEM, extract_system
+from live_factcheck.providers.prompts import (
+    CONTEXT_CLAIM_NOTE,
+    CONTEXT_QUOTE_NOTE,
+    ESCALATION_SYSTEM,
+    REWRITE_SYSTEM,
+    context_block,
+    extract_system,
+    period_rules,
+)
+from live_factcheck.statement_context import usable
 from live_factcheck.taxonomy import VERDICT_LABELS
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -78,16 +87,18 @@ def clean_rewrite(text: str) -> str:
 
 
 def build_rewrite_body(request: RewriteRequest, model: str) -> dict[str, object]:
+    content = f"Window:\n{request.window_text}\n\nCurrent turn:\n{request.text}"
+    system = REWRITE_SYSTEM
+    context = usable(request.context)
+    if context is not None:
+        # Only with a context: without one the body is exactly what it was.
+        system += CONTEXT_CLAIM_NOTE
+        content = f"{context_block(context)}\n\n{content}"
     return {
         "model": model,
         "max_tokens": 256,
-        "system": REWRITE_SYSTEM,
-        "messages": [
-            {
-                "role": "user",
-                "content": f"Window:\n{request.window_text}\n\nCurrent turn:\n{request.text}",
-            }
-        ],
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
     }
 
 
@@ -95,7 +106,9 @@ def build_extract_body(request: RewriteRequest, model: str) -> dict[str, object]
     """Multi-claim rewrite. Same user message as `build_rewrite_body`, JSON-list system prompt."""
 
     body = build_rewrite_body(request, model)
-    body["system"] = extract_system(request.max_claims)
+    body["system"] = extract_system(request.max_claims) + (
+        CONTEXT_CLAIM_NOTE + CONTEXT_QUOTE_NOTE if usable(request.context) else ""
+    )
     # Each item repeats a quote and a rewritten sentence; 256 tokens fits one or two.
     body["max_tokens"] = 256 + 192 * max(1, request.max_claims)
     return body
@@ -160,15 +173,19 @@ def _between(text: str, left: str, right: str) -> str:
 
 def build_escalation_body(request: EscalationRequest, model: str) -> dict[str, object]:
     sources = "\n".join(f"- {item.title}: {item.url}" for item in request.fast.sources) or "(none)"
+    context = usable(request.context)
+    # With a context the model also gets the statement date and the period rules.
+    system = ESCALATION_SYSTEM if context is None else f"{ESCALATION_SYSTEM} {period_rules(context)}"
+    preface = "" if context is None else f"{context_block(context)}\n\n"
     return {
         "model": model,
         "max_tokens": 512,
-        "system": ESCALATION_SYSTEM,
+        "system": system,
         "messages": [
             {
                 "role": "user",
                 "content": (
-                    f"Claim:\n{request.claim}\n\n"
+                    f"{preface}Claim:\n{request.claim}\n\n"
                     f"Fast verdict: {request.fast.verdict} ({request.fast.confidence})\n"
                     f"Fast explanation: {request.fast.explanation}\n"
                     f"Numerical or temporal: {request.numerical_or_temporal}\n"

@@ -4,6 +4,13 @@ The demo language is Spanish, Argentine Rioplatense by default. Verdict enums
 stay English so the wire protocol does not change with the copy.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from live_factcheck.statement_context import StatementContext
+
 RIO_PLATENSE_NOTE = (
     "The speech is primarily Spanish, Argentine Rioplatense by default. "
     "Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. "
@@ -74,3 +81,71 @@ SOURCE_PRIORITY_NOTE = (
     "dice, no es evidencia independiente. Si la afirmación es del gobierno o de un funcionario sobre sus "
     "propios resultados, esa comunicación no alcanza para darla por cierta: buscá el dato en la estadística."
 )
+
+
+# ---- Statement context (optional) -----------------------------------------------------
+# Used only when the operator gave who spoke and when (`StatementContext`). Without a
+# context none of this text is sent, and every request body is what it was before.
+
+
+def context_block(context: StatementContext) -> str:
+    """The context as Spanish lines for a prompt. Every field the operator gave appears verbatim."""
+
+    who = context.speaker
+    if who and context.role:
+        who = f"{who}, {context.role}"
+    elif context.role:
+        who = context.role
+    rows = (
+        ("Quién habla", who),
+        ("Fecha de la declaración", context.date),
+        ("Ocasión", context.event),
+        ("País", context.country),
+        ("Inicio del mandato o de la gestión", context.term_start),
+        ("Nota de quien opera el chequeo", context.note),
+    )
+    lines = [f"- {label}: {value}" for label, value in rows if value]
+    return "Contexto de la declaración (lo confirmó quien opera el chequeo):\n" + "\n".join(lines)
+
+
+CONTEXT_CLAIM_NOTE = (
+    " Hay un contexto de la declaración (quién habla, cuándo y dónde). Usalo para que cada afirmación se entienda "
+    "sola, sin la ventana ni el video: reemplazá \"nuestra gestión\", \"esta gestión\", \"este gobierno\", "
+    "\"mi gobierno\", \"el gobierno anterior\", \"hoy\", \"ahora\", \"actualmente\", \"este año\", \"el año pasado\" y "
+    "las fechas relativas parecidas por el sujeto y la fecha explícitos, con el nombre y el cargo del contexto, por "
+    "ejemplo \"Durante la presidencia de <nombre>, iniciada en <inicio del mandato>, ...\" (con \"gobernación\", "
+    "\"jefatura\" o \"ministerio\" si el cargo es otro), pero solo con lo que el contexto respalda. Calculá las "
+    "fechas relativas desde la fecha de la declaración (si es 2026-03-01, \"el año pasado\" es 2025). No inventes "
+    "fechas de inicio, cargos, períodos ni nombres que el contexto no da: si no trae el inicio del mandato, "
+    "nombrá a la persona y el cargo sin fecha de inicio. Si el contexto trae una nota, tomala tal cual. "
+    "Nunca escribas \"el hablante\", \"la gestión del hablante\" ni \"esa gestión\": usá el nombre."
+)
+CONTEXT_QUOTE_NOTE = " La quote sigue siendo un fragmento textual del turno, sin esos agregados."
+
+PERIOD_RULES = (
+    "Reglas de período. La afirmación se dijo en la fecha de la declaración. Evidencia sobre otro período o sobre "
+    "otro gobierno (otra presidencia u otro mandato) no respalda ni refuta la afirmación: no la uses para elegir "
+    "supported ni refuted. Compará el período de cada fuente, por su fecha y por lo que dice, con el período y el "
+    "gobierno que nombra la afirmación. Un dato publicado después de la fecha de la declaración solo puede citarse "
+    "como contexto posterior, con su fecha a la vista, y nunca como lo que se sabía cuando se dijo; tampoco sirve "
+    "para dar por falso lo que con los datos disponibles ese día era cierto. Si la única evidencia es de otro "
+    "período o de otro gobierno, o no podés confirmar a qué período corresponde, el veredicto es uncertain y la "
+    "explicación dice qué período cubre la evidencia. Fechá cada cifra que cites (mes y año, o trimestre)."
+)
+
+# Shorter wording of the same rules for the evidence judge's `verdict` question.
+PERIOD_JUDGE_NOTE = (
+    " La afirmación se dijo en la fecha de la declaración que figura en el estado. Evidencia sobre otro período o "
+    "sobre otro gobierno no respalda ni refuta la afirmación; un dato posterior a esa fecha no cuenta como lo que "
+    "se sabía cuando se dijo. Si los fragmentos solo cubren otro período u otro gobierno, o no se puede confirmar "
+    "el período, la respuesta es uncertain."
+)
+
+PERIOD_NO_DATE_NOTE = (
+    " El contexto no trae la fecha de la declaración: no supongas una. Si el período importa para el veredicto y "
+    "no se puede confirmar, el veredicto es uncertain."
+)
+
+
+def period_rules(context: StatementContext) -> str:
+    return PERIOD_RULES if context.date else PERIOD_RULES + PERIOD_NO_DATE_NOTE
