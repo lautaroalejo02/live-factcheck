@@ -149,3 +149,9 @@ def test_concat_list_durations_add_up():
     durations = [float(line.split()[1]) for line in text.splitlines() if line.startswith("duration")]
     assert durations == pytest.approx([5 / 30, 1 / 30, 24 / 30], abs=1e-6)
     assert text.splitlines()[-1] == "file 'f6.png'"
+
+
+def test_numbers_keep_their_unit_on_one_line():
+    from factclip.timeline import _tidy
+
+    assert _tidy("bajó al  2 % anual") == "bajó al 2\u00a0% anual"

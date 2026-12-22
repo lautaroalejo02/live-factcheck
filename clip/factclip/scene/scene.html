@@ -355,6 +355,8 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-li
     const pe = t >= S.end_start_ms ? easeOut((t - S.end_start_ms) / A.end_in) : 0;
     endNode.style.display = pe > 0 ? "block" : "none";
     endNode.style.opacity = String(pe);
+    // The end card is translucent over the held frame; the live layer fades out under it.
+    document.getElementById("header").style.opacity = String(1 - pe);
     const scale = Number(endIn.dataset.scale || 1);
     endIn.style.transform = `translateY(${(1 - pe) * 40}px) scale(${scale})`;
     return t;

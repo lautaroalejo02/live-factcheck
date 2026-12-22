@@ -31,6 +31,7 @@ After the source ends the last frame holds and the end card lists every source.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass, field
 from urllib.parse import urlsplit
 
@@ -266,6 +267,12 @@ def unique_sources(cards: list[Card]) -> list[dict[str, str]]:
     return out
 
 
+def _tidy(text: str) -> str:
+    """Collapse whitespace and keep a number with its unit (`2 %`) on one line."""
+
+    return re.sub(r"(\d) (%|‰)", "\\1\u00a0\\2", " ".join(text.split()))
+
+
 def short_claim(card: Card, limit: int = 70) -> str:
     text = " ".join((card.claim or card.quote).split())
     if len(text) <= limit:
@@ -332,11 +339,11 @@ def build_timeline(cards_file: CardsFile, *, draft: bool = False, fps: int = FPS
             {
                 "id": card.id,
                 "speaker": speakers.get(card.speaker_id, "").strip(),
-                "quote": " ".join(card.quote.split()),
+                "quote": _tidy(card.quote),
                 "claim": short_claim(card),
                 "verdict": card.verdict,
                 "label": VERDICT_LABELS[card.verdict],
-                "explanation": " ".join(card.explanation.split()),
+                "explanation": _tidy(card.explanation),
                 "sources": [source.name for source in card.sources],
                 "appear": timing.appear,
                 "verdict_at": timing.verdict_at,
