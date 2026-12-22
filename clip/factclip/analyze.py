@@ -48,7 +48,10 @@ from live_factcheck.providers.mock import UtteranceGold
 from live_factcheck.session import services_from_lanes
 from live_factcheck.statement_context import StatementContext, parse_statement_date
 
-from factclip.cards import Card, CardsFile, ClipContext, Source, VideoInfo, source_name
+from live_factcheck.protocol import SourceLink
+from live_factcheck.providers.primary_source import PrimarySourceResolver
+
+from factclip.cards import Card, CardsFile, ClipContext, PrimarySource, Source, VideoInfo, source_name
 from factclip.editorial import prefill_compare
 from factclip.media import MediaInfo, extract_audio, probe
 from factclip.period import evidence_dates, period_flags
@@ -230,9 +233,13 @@ async def analyze(
     ledger_path: str = ":memory:",
     escalate_all: bool = True,
     context: ClipContext | None = None,
+    primary_source: bool = True,
+    resolver: PrimarySourceResolver | None = None,
 ) -> AnalyzeResult:
     if escalate_all:
         settings = settings.model_copy(update={"factcheck_escalate_all": True})
+    # Offline there is time for the primary-source step; the live socket keeps it off.
+    settings = settings.model_copy(update={"primary_source_resolution": primary_source})
     media = probe(video)
     if transcript is None:
         transcript = await transcribe(video, settings)
@@ -269,7 +276,49 @@ async def analyze(
         evidence=evidence,
         context=context,
     )
+    if settings.primary_source_resolution and cards.cards:
+        if resolver is None:
+            # Mock lanes call no vendor: rules only, no search.
+            resolver = PrimarySourceResolver() if chosen == "mock" else PrimarySourceResolver.from_settings(settings)
+        warnings.extend(await attach_primary_sources(cards, resolver, evidence))
+        cards.providers["primary_source"] = primary_summary(resolver)
     return AnalyzeResult(cards=cards, transcript=transcript, warnings=warnings)
+
+
+def primary_summary(resolver: PrimarySourceResolver) -> str:
+    model = getattr(resolver.completer, "name", "") if resolver.completer is not None else ""
+    return (f"model {model}" if model else "rules") + (" + primary-domain search" if resolver.search is not None else ", no search")
+
+
+async def attach_primary_sources(cards: CardsFile, resolver: PrimarySourceResolver, evidence: dict[str, str]) -> list[str]:
+    """Mutates `cards`: `primary_source` and `intermediaries` on every card. Returns warnings.
+
+    Runs after the verdicts, one resolution per card, concurrently. A failure leaves that
+    card without the step (its source line names its first source), never loses the card."""
+
+    statement = parse_statement_date(cards.context.date)
+
+    async def one(card: Card) -> str | None:
+        explanation = card.pipeline_explanation or card.explanation
+        links = [SourceLink(title=s.title or s.name, url=s.url) for s in card.sources if s.url]
+        try:
+            found = await resolver.resolve(
+                claim=card.claim or card.quote,
+                explanation=explanation,
+                evidence=evidence.get(card.claim, ""),
+                sources=links,
+                statement_date=statement,
+            )
+        except Exception as exc:  # the step is an addition; it must not lose the analysis
+            return f"{card.id}: primary-source step failed ({type(exc).__name__}); the source line names the first source"
+        card.primary_source = PrimarySource.model_validate(
+            {**found.model_dump(exclude={"cited_via"}), "method": found.method}
+        )
+        card.intermediaries = [Source(name=source_name(link.url, link.title), url=link.url, title=link.title) for link in found.cited_via]
+        return None
+
+    results = await asyncio.gather(*(one(card) for card in cards.cards))
+    return [warning for warning in results if warning]
 
 
 async def prepare_for_video(

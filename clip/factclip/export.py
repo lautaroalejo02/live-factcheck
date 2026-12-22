@@ -123,11 +123,30 @@ def speaker_name(cards: CardsFile, card: Card) -> str:
 
 
 def source_names(cards: CardsFile) -> list[str]:
+    """Every source name, primary producers first: `INDEC (vía Chequeado)`, then the rest.
+
+    A card whose producer is known lists it with its intermediaries as "vía"; its other
+    sources follow. A card the primary-source step did not run on lists its sources as before."""
+
     names: list[str] = []
+
+    def add(name: str) -> None:
+        if name and name not in names:
+            names.append(name)
+
+    for card in cards.included():
+        primary = card.primary_source
+        if primary is not None and primary.name.strip():
+            vias = list(dict.fromkeys(s.name for s in card.intermediaries if s.name != primary.name))
+            add(primary.name + (f" (vía {', '.join(vias)})" if vias else ""))
+    covered: set[str] = set()
+    for card in cards.included():
+        if card.primary_source is not None and card.primary_source.name.strip():
+            covered |= {card.primary_source.name} | {s.name for s in card.intermediaries}
     for card in cards.included():
         for source in card.sources:
-            if source.name not in names:
-                names.append(source.name)
+            if source.name not in covered:
+                add(source.name)
     return names
 
 
@@ -211,9 +230,42 @@ def caption(cards: CardsFile, tags: list[str], limit: int = CAPTION_LIMIT) -> st
     return text
 
 
+def _primary_lines(card: Card, seen: set[str]) -> list[str]:
+    """The producer's document first, then who reported it ("vía Chequeado")."""
+
+    primary = card.primary_source
+    if primary is None or not primary.name.strip():
+        return []
+    label = primary.name
+    if primary.document and primary.document != primary.name:
+        label += f" — {primary.document}"
+    if primary.period and not fold_in(primary.period, primary.document):
+        label += f" ({primary.period})"
+    lines: list[str] = []
+    if primary.url:
+        seen.add(primary.url)
+        state = "" if primary.verified else " [documento original; la cifra no se pudo confirmar en el fragmento]"
+        lines.append(f"• {label}: {primary.url}{state}")
+    else:
+        lines.append(f"• {label} [documento original no encontrado; dato citado por los intermediarios]")
+    for via in card.intermediaries:
+        if not via.url or via.url in seen:
+            continue
+        seen.add(via.url)
+        title = f" — {via.title}" if via.title and via.title != via.name else ""
+        lines.append(f"  vía {via.name}{title}: {via.url}")
+    return lines
+
+
+def fold_in(needle: str, haystack: str) -> bool:
+    return bool(needle) and " ".join(needle.lower().split()) in " ".join(haystack.lower().split())
+
+
 def sources_text(cards: CardsFile) -> str:
     lines = ["Fuentes del chequeo:"]
     seen: set[str] = set()
+    for card in cards.included():
+        lines.extend(_primary_lines(card, seen))
     for card in cards.included():
         for source in card.sources:
             if not source.url or source.url in seen:

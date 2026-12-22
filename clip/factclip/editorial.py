@@ -226,6 +226,8 @@ def compare_source_ok(card: Card) -> bool:
     if card.compare is None:
         return False
     names = {source.name.strip().lower() for source in card.sources}
+    if card.primary_source is not None and card.primary_source.name.strip():
+        names.add(card.primary_source.name.strip().lower())
     return card.compare.source.strip().lower() in names
 
 
@@ -277,13 +279,40 @@ def evidence_words(card: Card) -> int:
     return len(card.explanation.split())
 
 
+def credit_kind(card: Card) -> str:
+    """Which source line a card gets.
+
+    `primary`: the producer of the data is known ("Fuente: INDEC (EPH, 3er trim. 2025)"),
+    whether or not its document was found (review flags an unverified one). `via`: the
+    primary-source step ran and found no producer, so the line credits the outlet honestly
+    ("Según Chequeado"). `legacy`: the step did not run; the line names the first source.
+    `none`: no source at all."""
+
+    if not card.sources:
+        return "none"
+    primary = card.primary_source
+    if primary is None:
+        return "legacy"
+    if primary.name.strip():
+        return "primary"
+    return "via" if card.intermediaries else "legacy"
+
+
 def credit_parts(card: Card) -> tuple[str, str] | None:
     """(publisher, period) for the source line, or None when the card has no source."""
 
-    if not card.sources:
+    kind = credit_kind(card)
+    if kind == "none":
         return None
+    period = " ".join(card.period.split())
+    if kind == "primary":
+        primary = card.primary_source
+        assert primary is not None
+        return primary.name.strip(), period or " ".join(primary.period_short.split())
+    if kind == "via":
+        return card.intermediaries[0].name, period
     publisher = card.compare.source.strip() if pair(card) is not None and card.compare else card.sources[0].name
-    period = " ".join(card.period.split()) or (" ".join(card.compare.period.split()) if card.compare else "")
+    period = period or (" ".join(card.compare.period.split()) if card.compare else "")
     return publisher, period
 
 
@@ -292,7 +321,18 @@ def credit(card: Card) -> str | None:
     if parts is None:
         return None
     publisher, period = parts
-    return f"Fuente: {publisher}" + (f" · {period}" if period else "")
+    kind = credit_kind(card)
+    if kind == "primary":
+        primary = card.primary_source
+        program = " ".join(primary.program.split()) if primary else ""
+        details = [f"{program}, {period}" if program and period else "", period, program]
+        for detail in details:
+            line = f"Fuente: {publisher} ({detail})"
+            if detail and visible(line) <= CREDIT_MAX_CHARS:
+                return line
+        return f"Fuente: {publisher}"
+    lead = "Según" if kind == "via" else "Fuente:"
+    return f"{lead} {publisher}" + (f" · {period}" if period else "")
 
 
 def copy_problems(cards: CardsFile) -> list[str]:
@@ -339,7 +379,8 @@ def copy_problems(cards: CardsFile) -> list[str]:
         if parts is not None:
             publisher, period = parts
             over(f"{card.id} source name", publisher, PUBLISHER_MAX_CHARS)
-            over(f"{card.id} period", period, PERIOD_MAX_CHARS)
+            if credit_kind(card) != "primary":  # the primary line drops its details to fit
+                over(f"{card.id} period", period, PERIOD_MAX_CHARS)
             over(f"{card.id} source line", credit(card) or "", CREDIT_MAX_CHARS)
     return notes
 

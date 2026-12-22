@@ -32,6 +32,9 @@ from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from live_factcheck.providers.primary_source import Period, fold, parse_period, period_in, periods_in
+from live_factcheck.providers.text_completion import AnthropicCompleter, ChatCompletionsCompleter, completer_for
+
 from factclip import editorial
 from factclip.cards import Card, CardsFile, Compare
 from factclip.editorial import (
@@ -80,8 +83,13 @@ COPY_SYSTEM = (
     "Los límites cuentan todos los caracteres visibles, con espacios y signos. "
     "Reglas para cada tarjeta. explanation: un solo dato decisivo que sostiene el veredicto, como máximo 9 "
     "palabras y 42 caracteres, que entre en dos renglones de hasta 21 caracteres cada uno, por ejemplo "
-    "\"Se entregaron 320 casas.\"; conservá el período y el alcance del dato (\"en junio\", \"en la "
-    "industria\"); no hace falta nombrar la fuente, la pantalla la muestra aparte; sin corchetes ni números de "
+    "\"Se entregaron 320 casas.\"; conservá el alcance del dato (\"en la industria\") y su período con la "
+    "misma precisión con que lo dicen la explicación o fuente_primaria.periodo: si dicen \"tercer trimestre de "
+    "2025\", escribí \"3er trim. 2025\" o \"tercer trimestre de 2025\", nunca solo \"en 2025\"; si dicen "
+    "un mes, el mes. Quien produjo el dato es fuente_primaria.productor (por ejemplo el INDEC): si nombrás el "
+    "origen del dato, nombrá a ese productor (\"El INDEC midió 6,6%\"); nunca presentes como origen a un "
+    "intermediario de la lista intermediarios (un verificador o un medio que solo lo reportó), y no escribas "
+    "\"según Chequeado\" ni \"citado por\"; la pantalla muestra la fuente aparte; sin corchetes ni números de "
     "cita como [1]; no uses ninguna cifra, fecha o porcentaje que no esté escrito en la explicación o en las "
     "fuentes de esa misma tarjeta; no cambies el veredicto, no lo repitas como etiqueta y no agregues matices "
     "nuevos. Si un matiz imprescindible no entra, escribilo igual: una persona lo revisa. "
@@ -207,6 +215,11 @@ def evidence_text(card: Card) -> str:
 
     parts = [card.pipeline_explanation or card.explanation, card.claim, card.quote]
     parts += [f"{source.name} {source.title}" for source in card.sources]
+    if card.primary_source is not None:
+        primary = card.primary_source
+        parts.append(f"{primary.name} {primary.document} {primary.period} {primary.period_short} {primary.figure}")
+    # "tercer trimestre de 2025" backs the short form "3er trim. 2025".
+    parts += [period.short() for period in periods_in(" ".join(parts)) if period.precise]
     return " ".join(parts)
 
 
@@ -278,6 +291,52 @@ def fit_sentences(text: str, limit: int = COPY_LIMIT) -> tuple[str, bool]:
     return best or (first[: limit - 1] + "…"), True
 
 
+def intermediary_named(text: str, card: Card) -> str | None:
+    """The intermediary `text` credits when the card knows the producer of the data, or None."""
+
+    primary = card.primary_source
+    if primary is None or not primary.name.strip():
+        return None
+    folded = fold(text)
+    for source in card.intermediaries:
+        name = fold(source.name)
+        if len(name) >= 3 and fold(primary.name) != name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", folded):
+            return source.name
+    if re.search(r"\bcitad[oa] por\b", folded):
+        return "citado por"
+    return None
+
+
+def reference_period(card: Card) -> Period | None:
+    """The most precise period the evidence gives the decisive fact: the primary source's, else the
+    first precise one in the full explanation."""
+
+    primary = card.primary_source
+    if primary is not None and primary.period.strip():
+        period = parse_period(primary.period)
+        if period is not None:
+            return period
+    for period in periods_in(card.pipeline_explanation or card.explanation):
+        if period.precise:
+            return period
+    return None
+
+
+def period_too_vague(text: str, card: Card) -> str | None:
+    """The year alone where the evidence gives a quarter, a month or a semester ("en 2025" for the
+    third quarter), or None. A fact with no date at all is fine: the source line carries it."""
+
+    period = reference_period(card)
+    if period is None or not period.precise:
+        return None
+    written = periods_in(text)
+    if not any(p.year == period.year for p in written) or period_in(text, period):
+        return None
+    if any(p.precise and p.year == period.year for p in written):
+        return None  # a precise period of the same year: the figure-check and review cover a mismatch
+    return f"period less precise than the evidence ({period.year} where it says {period.short()})"
+
+
 def check_explanation(text: str, card: Card) -> str | None:
     """Why the model's explanation cannot be used, or None."""
 
@@ -292,7 +351,10 @@ def check_explanation(text: str, card: Card) -> str | None:
     loose = unbacked(text, evidence_text(card))
     if loose:
         return f"figures not in the card's evidence: {', '.join(loose)}"
-    return None
+    via = intermediary_named(text, card)
+    if via:
+        return f"credits the intermediary ({via}) where {card.primary_source.name} produced the data"  # type: ignore[union-attr]
+    return period_too_vague(text, card)
 
 
 def check_topic(text: str, card: Card) -> str | None:
@@ -322,6 +384,8 @@ def parse_compare(raw: object, card: Card) -> tuple[Compare | None, str | None]:
     except (TypeError, ValueError):
         return None, "compare needs two numbers"
     names = {source.name.lower(): source.name for source in card.sources}
+    if card.primary_source is not None and card.primary_source.name.strip():
+        names[card.primary_source.name.strip().lower()] = card.primary_source.name.strip()
     source = names.get(str(raw.get("source") or "").strip().lower())
     if source is None:
         return None, "compare.source is not one of the card's sources"
@@ -401,6 +465,14 @@ def copy_request(cards: CardsFile, lead_id: str) -> str:
                 "fuentes": [{"nombre": s.name, "titulo": s.title} for s in card.sources],
             }
         )
+        primary = card.primary_source
+        if primary is not None and primary.name.strip():
+            items[-1]["fuente_primaria"] = {
+                k: v
+                for k, v in {"productor": primary.name, "documento": primary.document, "periodo": primary.period}.items()
+                if v
+            }
+            items[-1]["intermediarios"] = [s.name for s in card.intermediaries]
     context = cards.context
     who = {
         "orador": context.speaker,
@@ -524,71 +596,14 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
 
 # ---------------------------------------------------------------- chat clients
 
-
-class _AnthropicChat:
-    def __init__(self, api_key: str, model: str) -> None:
-        self.api_key, self.model, self.name = api_key, model, f"anthropic/{model}"
-
-    async def complete(self, system: str, user: str) -> str:
-        from live_factcheck.providers.anthropic_text import ANTHROPIC_URL, anthropic_headers, parse_anthropic_text
-        from live_factcheck.providers.http import ESCALATION_TIMEOUT_S, post_json
-
-        payload = await post_json(
-            "anthropic-copy",
-            ANTHROPIC_URL,
-            headers=anthropic_headers(self.api_key),
-            body={"model": self.model, "max_tokens": 2048, "system": system, "messages": [{"role": "user", "content": user}]},
-            timeout_s=ESCALATION_TIMEOUT_S,
-            secret=self.api_key,
-        )
-        return parse_anthropic_text("anthropic-copy", payload)
-
-
-class _CompletionsChat:
-    def __init__(self, provider: str, api_key: str, model: str, url: str, *, max_tokens: int | None, effort: str | None) -> None:
-        self.provider, self.api_key, self.model, self.url = provider, api_key, model, url
-        self.max_tokens, self.effort = max_tokens, effort
-        self.name = f"{provider}/{model}"
-
-    async def complete(self, system: str, user: str) -> str:
-        from live_factcheck.providers.http import ESCALATION_TIMEOUT_S
-        from live_factcheck.providers.openai_text import parse_chat_completion_text, post_chat
-
-        body: dict[str, object] = {
-            "model": self.model,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        }
-        if self.max_tokens:
-            body["max_tokens"] = self.max_tokens
-        if self.effort:
-            body["reasoning_effort"] = self.effort
-        payload = await post_chat(
-            f"{self.provider}-copy", self.url, self.api_key, body, timeout_s=ESCALATION_TIMEOUT_S, client=None
-        )
-        return parse_chat_completion_text(f"{self.provider}-copy", payload)
+# The clients live in the backend (`providers/text_completion.py`), shared with the
+# primary-source step. Reasoning is off on Perplexity: its reasoning tokens count against
+# max_tokens, and a reasoning model returned empty content at "low".
+_AnthropicChat = AnthropicCompleter
+_CompletionsChat = ChatCompletionsCompleter
 
 
 def chat_client_for(settings) -> ChatClient | None:
     """The configured chat provider with the escalation model (else the rewrite model), or None."""
 
-    model = (settings.escalation_model or settings.rewrite_model or "").strip()
-    if not model:
-        return None
-    if settings.chat_provider == "perplexity":
-        from live_factcheck.providers.perplexity_chat import perplexity_chat_url
-
-        key = settings.perplexity_api_key.strip()
-        if not key:
-            return None
-        url = perplexity_chat_url(settings.perplexity_base_url, settings.perplexity_chat_path)
-        # No reasoning here: on the Orchestrator API reasoning tokens count against
-        # max_tokens, and at "low" a reasoning model spent all 4096 on thinking and
-        # returned empty content. Rewriting copy to a length limit does not need it.
-        return _CompletionsChat("perplexity", key, model, url, max_tokens=4096, effort="none")
-    if settings.chat_provider == "openai":
-        from live_factcheck.providers.openai_text import OPENAI_URL
-
-        key = settings.openai_api_key.strip()
-        return _CompletionsChat("openai", key, model, OPENAI_URL, max_tokens=None, effort=None) if key else None
-    key = settings.anthropic_api_key.strip()
-    return _AnthropicChat(key, model) if key else None
+    return completer_for(settings)

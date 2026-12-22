@@ -105,6 +105,39 @@ class Source(_Strict):
         return value.strip()
 
 
+class PrimarySource(_Strict):
+    """Who produced the decisive fact (analyze's primary-source step, `providers/primary_source.py`).
+
+    `name` is the institution ("INDEC"); empty means none could be identified and the source
+    line credits the intermediary honestly ("Según Chequeado"). `url` and a found `document`
+    come only from a search result on the institution's own domain, never from a model.
+    `verified` is true only when that page's snippet showed the decisive `figure`; otherwise
+    the attribution rests on the intermediaries in `Card.intermediaries`. A reviewer who
+    opened the primary document may fill or correct any field and set `verified`.
+    """
+
+    name: str = ""
+    document: str = ""
+    program: str = ""  # short product label for the source line ("EPH")
+    period: str = ""  # as the evidence states it ("tercer trimestre de 2025")
+    period_short: str = ""  # for the source line ("3er trim. 2025")
+    figure: str = ""
+    url: str = ""
+    verified: bool = False
+    date: str = ""
+    after_statement: bool = False  # the primary page is dated after the statement
+    method: str = ""  # model | rules | none | reviewer
+    searched: bool = False  # the primary-domain search ran
+    notes: list[str] = Field(default_factory=list)
+
+    def status(self) -> str:
+        if not self.name.strip():
+            return "none"
+        if self.verified:
+            return "verified"
+        return "primary link, figure not confirmed" if self.url else "cited via intermediary"
+
+
 class ExternalRating(_Strict):
     """A published fact-checker's rating of the same statement (from the queue). Never drives the verdict."""
 
@@ -179,6 +212,10 @@ class Card(_Strict):
     verdict: Verdict
     explanation: str  # the on-screen copy (analyze's video-copy step writes a short one)
     sources: list[Source] = Field(default_factory=list)
+    # Who produced the decisive fact, and who reported it (analyze's primary-source step).
+    # None: the step did not run (an older file); the source line then names sources[0].
+    primary_source: PrimarySource | None = None
+    intermediaries: list[Source] = Field(default_factory=list)
     # Optional, reviewed copy for the motion design. Empty means a template default.
     topic: str = ""
     compare: Compare | None = None
@@ -376,12 +413,40 @@ def advisories(cards: CardsFile) -> list[str]:
             "(or the pipeline missed it)"
         )
     for card in included:
+        notes.extend(primary_source_advisories(card))
+    for card in included:
         for flag in card.period_flags:
             notes.append(f"{card.id}: period not confirmed: {flag}")
     for left, right in zip(included, included[1:]):
         if right.start_ms < left.end_ms:
             notes.append(f"{left.id} and {right.id} overlap in time; the later card waits for the earlier one's reading time")
     notes.extend(motion_advisories(cards))
+    return notes
+
+
+def primary_source_advisories(card: Card) -> list[str]:
+    """Attributions a reviewer should confirm by opening the primary document."""
+
+    primary = card.primary_source
+    if primary is None:
+        return []
+    via = ", ".join(source.name for source in card.intermediaries) or "an intermediary"
+    if not primary.name.strip():
+        return [f"{card.id}: no producer of the data identified; the source line credits {via} (\"Según ...\")"]
+    notes: list[str] = []
+    if not primary.verified:
+        if primary.url:
+            notes.append(
+                f"{card.id}: UNVERIFIED attribution to {primary.name}: its page matches the period but its snippet does "
+                f"not show the figure; open {primary.url} and set primary_source.verified if it does"
+            )
+        else:
+            notes.append(
+                f"{card.id}: UNVERIFIED attribution to {primary.name}: cited via {via} only; no {primary.name} document "
+                "confirmed the figure. Find it, or keep the line knowing it rests on the intermediary"
+            )
+    if primary.after_statement:
+        notes.append(f"{card.id}: the {primary.name} document is dated {primary.date}, after the statement: later context only")
     return notes
 
 
@@ -405,7 +470,7 @@ def label_suggestion(card: Card) -> str | None:
 def motion_advisories(cards: CardsFile) -> list[str]:
     """Checks for the optional motion-design fields (topic, compare, editorial) and the copy limits."""
 
-    from factclip.editorial import copy_problems, hook_problem
+    from factclip.editorial import compare_source_ok, copy_problems, hook_problem
 
     notes: list[str] = []
     for card in cards.included():
@@ -413,7 +478,7 @@ def motion_advisories(cards: CardsFile) -> list[str]:
             problem = card.compare.problem()
             if problem:
                 notes.append(f"{card.id}: compare {problem}; the card shows its explanation instead of figures")
-            elif card.sources and card.compare.source.strip().lower() not in {s.name.lower() for s in card.sources}:
+            elif card.sources and not compare_source_ok(card):
                 notes.append(f"{card.id}: compare.source is not one of the card's sources; the card shows its explanation")
         if not card.topic.strip():
             notes.append(f"{card.id}: no topic; the subject line uses the shortened claim")

@@ -107,7 +107,8 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     try:
         result = asyncio.run(
             analyze(video, settings=settings, transcript=transcript, providers=args.providers,
-                    ledger_path=args.ledger, context=context)
+                    ledger_path=args.ledger, context=context,
+                    primary_source=getattr(args, "primary_source", True))
         )
     except (ProviderNotConfigured, ProviderUnavailable, MediaError) as exc:
         print(f"analyze failed: {exc}", file=sys.stderr)
@@ -197,6 +198,7 @@ def print_review(cards: CardsFile) -> None:
             print(f"  copy:        {card.copy_note}")
         if card.selection:
             print(f"  selection:   {card.selection}")
+        print_primary_source(card)
         for source in card.sources:
             print(f"  source:      {source.name}  {source.url}")
         if card.external is not None:
@@ -245,6 +247,33 @@ def print_review(cards: CardsFile) -> None:
             print(f"  - {note}")
     pending = cards.unreviewed()
     print(f"\n{len(cards.included())} card(s) will be rendered, {len(pending)} not reviewed yet.")
+
+
+def print_primary_source(card) -> None:
+    """Who produced the fact, the document, whether its figure was confirmed, and who reported it."""
+
+    primary = card.primary_source
+    if primary is None:
+        return
+    if not primary.name.strip():
+        print("  primary:     none identified (the source line credits the intermediary)")
+    else:
+        status = "VERIFIED (figure found on the primary domain)" if primary.verified else "UNVERIFIED"
+        if not primary.verified:
+            status += " (primary page found, figure not in its snippet)" if primary.url else " (cited via the intermediary only)"
+        print(f"  primary:     {primary.name}  {status}")
+        if primary.document:
+            print(f"  document:    {primary.document}")
+        details = [f"period {primary.period}" if primary.period else "", f"figure {primary.figure}" if primary.figure else "",
+                   f"dated {primary.date}" + (" (AFTER the statement)" if primary.after_statement else "") if primary.date else ""]
+        if any(details):
+            print(f"  data:        {'; '.join(d for d in details if d)}")
+        print(f"  primary url: {primary.url or '(none found; never invented)'}")
+        print(f"  found by:    {primary.method or 'unknown'}" + (", primary-domain search ran" if primary.searched else ""))
+        for note in primary.notes:
+            print(f"  primary note: {note}")
+    for via in card.intermediaries:
+        print(f"  via:         {via.name}  {via.url}")
 
 
 def print_copy(cards: CardsFile) -> None:
@@ -676,6 +705,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--min-confidence", dest="min_confidence", type=_confidence, default=None,
                        help=f"cards below this confidence are not included by default (default {VIDEO_MIN_CONFIDENCE}); "
                             "the reason goes to the card's `selection`")
+        p.add_argument("--no-primary-source", dest="primary_source", action="store_false",
+                       help="skip the primary-source step (who produced each fact, and the link to their document); "
+                            "the source line then names the first source")
         p.add_argument("--max-cards", type=int,
                        help="findings included by default (default: about 3 per 45 s); the rest stay in cards.json")
 
