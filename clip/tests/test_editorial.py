@@ -164,3 +164,9 @@ def test_cue_track_places_cues_at_frame_times_and_levels():
 
 def test_cues_are_deterministic():
     assert cue_sound("impact_low") == cue_sound("impact_low")
+
+
+def test_a_short_question_without_a_figure_uses_the_fewest_lines():
+    from factclip.editorial import hook_lines
+
+    assert [slot["text"] for slot in hook_lines("¿Es cierto lo que dijo?")] == ["¿Es cierto", "lo que dijo?", ""]

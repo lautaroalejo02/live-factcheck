@@ -200,7 +200,9 @@ def hook_lines(question: str) -> list[dict[str, str]]:
     before, figure, after = split_hook(question)
     if figure:
         return [{"text": before, "role": "pre"}, {"text": figure, "role": "figure"}, {"text": after, "role": "post"}]
-    lines = balanced_lines(question, HOOK_MAX_LINES, HOOK_LINE_CHARS) or balanced_lines(question, HOOK_MAX_LINES, 99) or [question]
+    # The fewest lines that fit, so a short question is not chopped into three.
+    lines = next((found for count in range(1, HOOK_MAX_LINES + 1) if (found := balanced_lines(question, count, HOOK_LINE_CHARS))), None)
+    lines = lines or balanced_lines(question, HOOK_MAX_LINES, 99) or [question]
     if len(lines) == 1:
         slots = ["", lines[0], ""]
     elif len(lines) == 2:
