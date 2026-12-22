@@ -371,6 +371,9 @@ def _fallback(card: Card, reason: str) -> None:
     card.copy_note = note
 
 
+COPY_ATTEMPTS = 2
+
+
 async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyReport:
     """Mutates `cards`: short explanation, topic, compare per card; the hook question. Never raises for the model."""
 
@@ -384,14 +387,18 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
     payload: dict | None = None
     reason = "no chat provider configured (CHAT_PROVIDER key and ESCALATION_MODEL)"
     if chat is not None:
-        try:
-            reply = await chat.complete(copy_system(cards), copy_request(cards, lead.id if lead else ""))
-        except Exception as exc:  # a vendor failure must not lose the analysis
-            reason = f"chat call failed ({type(exc).__name__}: {str(exc)[:120]})"
-        else:
+        # Models occasionally answer in prose or get cut off; one more try is cheap next to
+        # falling back to truncated copy for the whole clip.
+        for _attempt in range(COPY_ATTEMPTS):
+            try:
+                reply = await chat.complete(copy_system(cards), copy_request(cards, lead.id if lead else ""))
+            except Exception as exc:  # a vendor failure must not lose the analysis
+                reason = f"chat call failed ({type(exc).__name__}: {str(exc)[:120]})"
+                continue
             payload = parse_reply(reply)
-            if payload is None:
-                reason = "the model reply was not JSON"
+            if payload is not None:
+                break
+            reason = "the model reply was not JSON"
     if payload is None:
         report = CopyReport(origin=f"template ({reason})")
         for card in cards.cards:
