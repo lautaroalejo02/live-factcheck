@@ -662,7 +662,8 @@ def normalize_period(label: str) -> str:
     """`3.er trim. 2023`, `3er trim. 2023`, `tercer trimestre de 2023` -> `3.er trim. 2023`; months and
     years as written. "" when no period can be read."""
 
-    period = parse_period(re.sub(r"(\d)\.(er|º|°|o)\b", r"\1\2", label))
+    label = re.sub(r"(\d)\.?\s*[º°]", r"\1", label)  # "2.º" folds to "2o", which reads as no ordinal
+    period = parse_period(re.sub(r"(\d)\.(er|o)\b", r"\1\2", label))
     if period is None:
         return ""
     if period.quarter:

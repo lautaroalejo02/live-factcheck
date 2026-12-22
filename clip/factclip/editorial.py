@@ -278,7 +278,9 @@ def evidence_words(card: Card) -> int:
 
     ba = before_after(card)
     if ba is not None:
-        return len(ba["before"]["period"].split()) + len(ba["after"]["period"].split()) + 2
+        # Two labelled values and the source line ("Fuente: INDEC (EPH)") are read together.
+        credit = credit_line(card) or ""
+        return len(ba["before"]["period"].split()) + len(ba["after"]["period"].split()) + 2 + len(credit.split())
     shown = pair(card)
     if shown is not None:
         return len(shown["unit"].split()) + 5  # Dijo, figure, El dato, figure
@@ -678,7 +680,8 @@ def opening(cards: CardsFile) -> dict[str, str]:
     """The opening and the claim bar: {"style", "kicker", "text"}."""
 
     if cards.editorial.hook_style == "question":
-        return {"style": "question", "kicker": "", "text": hook_question(cards) or default_question(cards)}
+        written = " ".join(cards.editorial.hook_question.split())
+        return {"style": "question", "kicker": "", "text": written or default_question(cards)}
     text = headline(cards)
     if not text:
         card = lead_card(cards)

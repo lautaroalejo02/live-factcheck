@@ -20,7 +20,7 @@ from factclip.cards import CardsFile, Framing
 from factclip.media import require
 from factclip.timeline import PUNCH_SECOND, placement_for
 
-SOFT_UPSCALE = 1.5  # past this enlargement a face looks soft on a phone
+SOFT_UPSCALE = 2.0  # a 16:9 1080p shot fills at 1.78x (1.92x with the punch-ins), the best it can do; 720p is 2.67x
 SAMPLE_W, SAMPLE_H = 160, 90
 SAMPLES = 12
 CORNER_W, CORNER_H = 0.24, 0.20  # fractions of the frame

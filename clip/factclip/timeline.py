@@ -880,15 +880,15 @@ def describe_structure(timeline: Timeline, cards_file: CardsFile | None = None) 
     under_final = 0
     if timeline.end_card:
         under_final = min(hold, timeline.end_card[1] - timeline.end_card[0])
+    if info is not None and info.tail_footage:
+        lines.append(f"after the out point: {info.tail_footage / fps:.1f} s of the source picture, muted")
     lines.append(
         f"total {total / fps:.1f} s"
         + (f"; verdict at {first.v / fps:.1f} s (target 7-{VERDICT_TARGET_FRAMES / fps:.0f} s)" if first else "")
         + f"; frozen stills {(stills + hold - under_final) / fps:.1f} s"
         + (f" (+{under_final / fps:.1f} s held under the final card)" if under_final else "")
-        + f"; no source speech {timeline.quiet / fps:.1f} s (the voice track can cover the fact and context)"
+        + f"; silent (no source speech) {timeline.quiet / fps:.1f} s (a recorded voice can cover the fact and context)"
     )
-    if info is not None and info.tail_footage:
-        lines.append(f"after the out point: {info.tail_footage / fps:.1f} s of the source picture, muted")
     return lines
 
 
