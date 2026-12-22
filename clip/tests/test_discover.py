@@ -262,3 +262,16 @@ def test_discover_respects_a_tiny_budget(tmp_path):
     assert len(site.requests) == 2
     assert any("archive" in note for note in result.notes)
     assert {item.id for item in result.queue.items} == {"chq-900101", "chq-900102"}
+
+
+def test_unrated_roundup_does_not_guess_a_statement():
+    post = {
+        "id": 1, "link": "https://chequeado.com/ultimas-noticias/ronda/", "date_gmt": "2026-12-20T10:00:00",
+        "title": {"rendered": "Chequeos a lo que dijeron dos ministros"},
+        "content": {"rendered": "<p>Repasamos frases: “cumplidas” y otras.</p>"},
+        "class_list": ["tipos-chequeos", "tipos-de-chequeos-frases"],
+    }
+    item = item_from_post(post, TODAY)
+    assert item.statement == "" and item.rating_label == "" and item.rating_verdict is None
+    assert any("roundup" in flag for flag in item.flags)
+    assert any("no single rating" in reason for reason in item.score_reasons)

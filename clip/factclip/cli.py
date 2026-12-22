@@ -65,7 +65,7 @@ def resolve_clip(args: argparse.Namespace):
         Path(args.out).parent if getattr(args, "out", None) else default_workdir(original_path)
     )
     label = f"{start_ms // 1000}s-{end_ms // 1000}s" if end_ms is not None else f"{start_ms // 1000}s-end"
-    out = workdir / f"{original_path.stem}-{label}.mp4"
+    out = (workdir / f"{original_path.stem}-{label}.mp4").resolve()
     print(f"trimming {original_path} to {start or '0'}..{end or 'end'} -> {out}")
     trim(original_path, out, start_ms, end_ms)
     trim_info = {"start_ms": start_ms} | ({"end_ms": end_ms} if end_ms is not None else {})

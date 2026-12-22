@@ -390,9 +390,12 @@ def score_item(item: QueueItem, today: date) -> tuple[int, list[str]]:
                 reasons.append(f"+{recency} published {age} day(s) ago")
         except ValueError:
             pass
-    if item.check_type == "frases":
+    if item.check_type == "frases" and item.rating_label:
         score += 10
         reasons.append("+10 a statement check (a person on camera is likely)")
+    if not item.rating_label:
+        score -= 15
+        reasons.append("-15 no single rating (roundup)")
     if any(flag.startswith("fabricated") for flag in item.flags):
         score -= 25
         reasons.append("-25 fabricated quote: no source video of the person exists")
@@ -422,15 +425,19 @@ def item_from_post(post: dict, today: date, review: ClaimReview | None = None) -
     parts = parse_title(title)
     flags: list[str] = []
 
+    rated = bool(rating_slug or (review and review.rating))
     statement = parts.statement
     if not statement and review and review.claim:
         statement = review.claim
-    if not statement:
-        quoted = QUOTE_RE.search(" ".join(paras[:2]))
+    if not statement and rated:
+        quoted = next((m.group(1).strip() for m in QUOTE_RE.finditer(" ".join(paras[:2])) if len(m.group(1).split()) >= 4), "")
         if quoted:
-            statement = quoted.group(1).strip()
+            statement = quoted
             flags.append("statement taken from the article's first quote; check it is the checked phrase")
-    if not statement:
+    if not rated:
+        check_type = check_type or "roundup"
+        flags.append("no single rating: a roundup of several checks or a promise tracker; pick one statement from the article")
+    elif not statement:
         flags.append("no quoted statement found; open the article")
     speaker = parts.speaker or (review.author if review else "")
     if not speaker:

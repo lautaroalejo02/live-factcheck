@@ -56,16 +56,16 @@ def utf16_len(text: str) -> int:
 
 
 def check_exportable(cards: CardsFile, cards_path: Path, video: Path) -> None:
-    if not video.is_file():
-        raise ExportRefused(f"{video} does not exist; render the final video first (factclip render, without --draft)")
-    if "draft" in video.stem.lower():
-        raise ExportRefused(f"{video.name} is a draft; export only a final render")
     included = cards.included()
     if not included:
         raise ExportRefused("no included cards; there is nothing to publish")
     pending = cards.unreviewed()
     if pending:
         raise ExportRefused(f"cards not reviewed: {', '.join(card.id for card in pending)}. Review them, render the final video, then export")
+    if not video.is_file():
+        raise ExportRefused(f"{video} does not exist; render the final video first (factclip render, without --draft)")
+    if "draft" in video.stem.lower():
+        raise ExportRefused(f"{video.name} is a draft; export only a final render")
     if video.stat().st_mtime + 1 < cards_path.stat().st_mtime:
         raise ExportRefused(f"{cards_path.name} changed after {video.name} was rendered; render again so the video matches the reviewed cards")
 
@@ -268,7 +268,7 @@ def measure_loudness(video: Path) -> dict | None:
     """First loudnorm pass. None if the file has no audio."""
 
     command = [
-        require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(video), "-vn",
+        require("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-i", str(video), "-vn",
         "-af", f"loudnorm=I={LOUDNESS_I}:TP={LOUDNESS_TP}:LRA={LOUDNESS_LRA}:print_format=json", "-f", "null", "-",
     ]
     result = subprocess.run(command, capture_output=True, text=True)
@@ -293,7 +293,7 @@ def encode_command(source: Path, out: Path, audio_filter: str | None, *, crf: in
         "scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos,"
         "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p"
     )
-    command = [require("ffmpeg"), "-y", "-v", "error", "-i", str(source), "-map", "0:v:0"]
+    command = [require("ffmpeg"), "-y", "-nostdin", "-v", "error", "-i", str(source), "-map", "0:v:0"]
     if audio_filter is not None:
         command += ["-map", "0:a:0"]
     command += [
@@ -310,7 +310,7 @@ def encode_command(source: Path, out: Path, audio_filter: str | None, *, crf: in
 
 def cover_command(video: Path, out: Path, at_ms: int) -> list[str]:
     return [
-        require("ffmpeg"), "-y", "-v", "error", "-ss", f"{at_ms / 1000:.3f}", "-i", str(video),
+        require("ffmpeg"), "-y", "-nostdin", "-v", "error", "-ss", f"{at_ms / 1000:.3f}", "-i", str(video),
         "-frames:v", "1", "-vf", "scale=1080:1920", "-q:v", "2", str(out),
     ]
 
@@ -324,7 +324,7 @@ def ffprobe_json(path: Path) -> dict:
 
 
 def _run(command: list[str], what: str) -> None:
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         raise MediaError(f"ffmpeg failed ({what}): {result.stderr.strip()[-600:]}")
 
