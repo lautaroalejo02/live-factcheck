@@ -10,7 +10,7 @@ Three stages, with files between them:
 video.mp4 ──analyze──▶ cards.json (+ transcript.json) ──review (a person)──▶ cards.json ──render──▶ final.mp4
 ```
 
-Only `analyze` calls APIs. `render` never does.
+Only `analyze` calls APIs. `render` never does. Around it, `discover` builds a queue of candidates from Chequeado's published checks and `export` packages a reviewed render for TikTok, Reels and Shorts (see "Content workflow").
 
 ## Install
 
@@ -173,14 +173,193 @@ The overlay is an HTML and CSS scene (`factclip/scene/scene.html`) driven only b
 
 On this Mac (sample, 22.7 s clip plus a 6 s end card, 861 frames), render captured 179 frames. Capture took about 10 s for vertical and 16 s for horizontal (60 to 95 ms per frame). Encoding took about 3 s. The whole render takes 14 to 20 s, faster than real time. Speech-to-text and the live lanes add their own API time to analyze.
 
+## Content workflow: from Chequeado to TikTok
+
+Five commands. The person in the middle does the work only a person should: they find and save the clip, read the cards, and post.
+
+```bash
+python -m factclip discover                                   # -> factclip-queue/queue.json + queue.md
+# open queue.md, pick an item, find the video (link or one-click search), download it yourself
+python -m factclip queue set chq-120910 --clip ~/clips/bianco.mp4 --start 0:42 --end 1:05
+python -m factclip run --item chq-120910                      # trims, analyzes, links Chequeado, renders a draft
+python -m factclip review ~/clips/bianco-factclip/cards.json --approve   # after reading every card
+python -m factclip run --item chq-120910                      # renders final.mp4
+python -m factclip export ~/clips/bianco-factclip            # -> exports/chq-120910/ (video, cover, caption, sources, checklist)
+python -m factclip queue set chq-120910 --post-url https://www.tiktok.com/@.../video/...   # status: posted
+```
+
+The tool never fetches a video file and never requests YouTube, X or TikTok. It has no downloader and must not get one (no yt-dlp or similar). You download the clip, from a source you are allowed to use, and give its local path.
+
+### Chequeado: what we read and under what terms
+
+Checked on 2026-12-21.
+
+- **robots.txt** (`https://chequeado.com/robots.txt`). For generic agents (`User-agent: *`) it allows `/`, `/el-explicador/`, `/verificacionfb/` and `/ultimas-noticias/`. It disallows `/feed/`, any URL with a query string (`/*?*`), `/*.php$`, `/wp-admin/`, `/wp-includes/` and the plugin and theme folders. Named crawlers get crawl delays: Googlebot 5 s, meta-externalagent 10 s, UniversalFeedParser 15 s (and `/feed/` allowed for it), ChatGPT-User 30 s with `/wp-*` disallowed. `/wp-json/` is not disallowed for generic agents.
+- **Feeds**: the RSS feed exists (`/feed/`), but robots.txt disallows it for generic agents, so the tool does not read it. The WordPress REST API is public. Checks live in the custom post type `nota` (`/wp-json/wp/v2/nota`, about 13,700 items); `/wp-json/wp/v2/posts` holds only institutional posts. Pagination and filters need a query string, which robots.txt disallows, so the tool reads only the bare collection: the newest 10 notes, with full content and taxonomy classes (`calificaciones-falso`, `tipos-de-chequeos-frases`, `tag-...`).
+- **Archives**: `https://chequeado.com/tipo-de-chequeos/frases/` (statement checks) and `/viral/` are plain pages that robots.txt allows. They list the latest checks.
+- **ClaimReview**: each check page carries schema.org `ClaimReview` JSON-LD: `claimReviewed`, `itemReviewed.author.name` (who said it), and `reviewRating.alternateName` (the rating label, on a 1 to 8 scale). Chequeado is IFCN-certified (`/codigo-de-principios`).
+- **Terms and license**: there is no terms-of-use page (`/terminos-y-condiciones/` and `/aviso-legal/` return 404), and no Creative Commons or other license statement was found. The footer says "Copyright © 2026". The only reuse clause is in the privacy policy (`/politica-de-confidencialidad/`, clause 10), in Spanish: the material is protected by copyright; "Queda prohibida su publicación" and "su redistribución directa o indirecta por cualquier medio"; "Queda prohibido su almacenamiento total o parcial en computadoras, excepto para uso personal y sin fines comerciales." Nothing addresses automated access, crawling or the API. Rating definitions: `https://chequeado.com/metodo/`.
+
+What this means for the tool, and how it complies:
+
+- Automated access is not forbidden, so discover runs. It obeys robots.txt (its own matcher handles `*` and `$`), never requests a URL with a query string or `/feed/`, sends a generic User-Agent that names the tool (`factclip/0.1 (offline fact-check video tool; low-rate, cached)`), and makes at most 6 requests per run, at least 1.5 s apart (`--max-requests`, `--interval`, minimum 1 s). Everything is cached on disk: robots.txt for 24 h, the REST collection for 30 min, archives for 2 h, articles for 7 days. `--offline` uses only the cache.
+- The cache and the queue store Chequeado text on your computer. The privacy policy allows that only "para uso personal y sin fines comerciales".
+- The video and the caption do not republish Chequeado's text. They show the politician's own words (from the clip), the tool's own verdict and explanation, and Chequeado's rating label with credit and a link ("Chequeado lo calificó como «Falso»", "Basado en un chequeo de Chequeado").
+- The test fixtures keep the real response structure but use invented text (`tests/fixtures/chequeado/README.md`).
+- **The owner must decide**: if the TikTok account is monetized or otherwise commercial, the storage clause and the ban on redistribution are a reason to ask Chequeado for permission first (they publish a contact page). The tool does not settle that.
+
+### Discover: what each run does
+
+1. robots.txt (cached).
+2. `GET /wp-json/wp/v2/nota`: the newest 10 notes. Explainers and investigations are skipped; only items with the `tipos-chequeos` class or a rating class are kept.
+3. `GET /tipo-de-chequeos/frases/` (`--archive viral` adds the viral archive, `--no-archive` skips it): article links the queue does not know yet.
+4. Up to `--articles` (default 3) article pages that are not cached: first REST items missing a speaker or statement, then new archive links, then the best REST candidates. Cached pages are free. Links left over are read on a later run.
+
+That is at most 6 requests. Because the REST collection cannot be paged, the queue grows by running discover regularly (it merges; it never drops items or your edits), not by reaching back in time.
+
+From each check it extracts:
+
+| Field | From |
+| --- | --- |
+| `statement` | The title (`Nombre: “frase”`, `Es falso que X dijo: “frase”`), else ClaimReview `claimReviewed`, else the first quoted phrase of 4+ words (flagged). Roundups get none. |
+| `speaker` | The title, else ClaimReview author. |
+| `context`, `said_on` | Chequeado's first sentence up to the quote ("afirmó en una entrevista con Radio X el 15 de diciembre"), and a date found in it. |
+| `rating_label` | ClaimReview `alternateName`, else the `calificaciones-*` class. Kept verbatim. |
+| `video_links` | Links and embeds in the article body: YouTube (watch, youtu.be, embed, shorts, live), X/Twitter status, TikTok video, Instagram reel/post, Facebook video, Vimeo, and `.gob.ar` pages about a video or speech. Chequeado's own accounts are ignored. ClaimReview `appearance` URLs too. |
+| `search_queries`, `search_links` | When there is no video link: the exact phrase plus speaker, a looser query, the interviewer's outlet when the context names one, and the official channel name (Casa Rosada for the president, Diputados or Senado) when the context points there. Links open YouTube, Google Videos, X video search and TikTok search. The tool does not open them. |
+
+### Ranking
+
+`score` (shown with its reasons) adds: a video link +40 (a post link that may hold the video +22); a statement of 120 characters or less +20 (up to 200: +10); rating Falso +20, Engañoso +18, Exagerado +12, Insostenible +10, Verdadero pero +8, Verdadero +6; recency up to +20, falling to 0 at 30 days; a statement check (`frases`) +10. It subtracts 15 for an item with no single rating (a roundup or promise tracker) and 25 for a fabricated quote ("Es falso que X dijo..."): no video of the person saying it exists, so the clip could only be the fake post.
+
+### Rating mapping
+
+Chequeado's label is never used as the verdict. It is shown next to the tool's verdict in review, and a mismatch is flagged.
+
+| Chequeado | Tool verdict | Clean? | Why not |
+| --- | --- | --- | --- |
+| Falso | refuted | yes | |
+| Verdadero | supported | yes | |
+| Engañoso | misleading | yes | |
+| Discutible | uncertain | yes | |
+| Exagerado | misleading | **no** | Not strictly true, but the trend it points to is. |
+| Verdadero, pero... | supported | **no** | Consistent with the data but omits context; could read as misleading. |
+| Apresurado | uncertain | **no** | A projection, not a measured fact. |
+| Insostenible | uncertain | **no** | No support or serious method errors; close to refuted. |
+| Inchequeable | none | **no** | Chequeado gives no verdict. |
+| anything else | none | **no** | Compare by hand. |
+
+### Queue file (`queue.json`, format `factclip-queue@1`)
+
+```json
+{
+  "format": "factclip-queue@1",
+  "source": "https://chequeado.com",
+  "updated_at": "2026-12-22T02:01:13+00:00",
+  "items": [
+    {
+      "id": "chq-120910",
+      "status": "video_found",
+      "article_url": "https://chequeado.com/ultimas-noticias/carlos-bianco-.../",
+      "article_title": "Carlos Bianco: “En el primer semestre de 2026 ...”",
+      "published_at": "2026-12-18T19:42:32+00:00",
+      "check_type": "frases",
+      "statement": "En el primer semestre de 2026 el salario mínimo real argentino se redujo 11% interanual, ...",
+      "speaker": "Carlos Bianco",
+      "context": "El ministro de Gobierno de la Provincia de Buenos Aires, Carlos Bianco, afirmó en su cuenta de X",
+      "said_on": "",
+      "rating_label": "Verdadero", "rating_verdict": "supported", "rating_clean": true, "rating_note": "",
+      "topics": ["carlos-bianco", "salario-minimo-vital-y-movil"],
+      "video_links": [{"url": "https://x.com/Carli_Bianco/status/...", "platform": "x", "kind": "post", "where": "article"}],
+      "search_queries": ["\"En el primer semestre de 2026 el salario mínimo\" Carlos Bianco", "..."],
+      "search_links": [{"label": "YouTube", "url": "https://www.youtube.com/results?search_query=..."}],
+      "score": 65, "score_reasons": ["+22 post link (x), may hold the video", "..."],
+      "flags": [],
+      "video_url": "", "clip_path": "", "start": "", "end": "",
+      "workdir": "", "export_dir": "", "post_url": "", "notes": "",
+      "first_seen": "...", "updated_at": "..."
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `new` → `video_found` (a link is known) → `clip_saved` (`clip_path` set) → `analyzed` → `reviewed` (every card approved) → `rendered` (final.mp4) → `posted` (`post_url` set). Stages only move it forward; `queue set --status` can move it back. |
+| `video_links[].kind` | `video` is a video page; `post` may or may not contain the video (an X post, an Instagram post). `where`: `article`, `claimreview` or `manual`. |
+| `flags` | Things to check: fabricated quote, roundup, statement guessed from the first quote, rating that does not map cleanly, unknown speaker. |
+| `clip_path`, `start`, `end`, `video_url`, `notes`, `post_url` | Yours. A refresh never overwrites them. `start`/`end` are seconds or `m:ss` in the clip. |
+| `workdir`, `export_dir` | Written by analyze and export. |
+
+`queue.md` is the same queue as a readable list, best first, regenerated on every change. `factclip queue list [--status S]` prints it in the terminal.
+
+### Analyze or run with a queue item
+
+`--item ID` (with `--queue PATH`, default `factclip-queue/queue.json`) makes the video argument optional: it defaults to the item's `clip_path`. `--start` and `--end` (seconds or `m:ss`; default: the item's `start`/`end`) cut the clip with ffmpeg first: a frame-accurate re-encode (x264 CRF 16, AAC 192k stereo 48 kHz) into the workdir, named `<clip>-<start>s-<end>s.mp4`. Analyze and render then use that file. A `--transcript` you pass must be timed against the trimmed clip.
+
+After the pipeline runs, normally, `cards.json` gets:
+
+- `reference`: the Chequeado article (`item_id`, `queue_path`, `url`, `title`, `statement`, `speaker`, `rating_label`, `rating_verdict`, `rating_clean`, `published_at`, `matched_card`, `trim`).
+- On the card whose quote (or claim) covers at least 45% of the statement's content words (accents and stopwords ignored), `external` with Chequeado's label and mapped verdict, and Chequeado as a source with the article URL. If the card already cited Chequeado, the article replaces that link and the old URL goes into `note`, so the name is shown once. An unnamed speaker on that card gets the item's speaker name.
+
+The card's `verdict`, `explanation` and other sources are untouched. `factclip review` prints Chequeado's rating next to the tool's (`agrees`, `roughly agrees`, `DISAGREES with the tool`, `COMPARE BY HAND`), and "check before publishing" lists every disagreement and the case where no card matched the statement. Render ignores `reference` and `external`.
+
+## Export: a folder ready to upload
+
+```bash
+python -m factclip export clip-factclip                 # or a cards.json path
+python -m factclip export clip-factclip --cover-at 0:12 -o ~/exports --name bianco-salario
+```
+
+It refuses, with exit code 3, when: an included card is not reviewed; there is no included card; the video is a draft (`draft` in its name); `cards.json` is newer than the render (edited after rendering); the video is not 1080x1920 or has no end card (it is not a factclip render); the folder already has files (pass `--force`).
+
+`exports/<item id or workdir name>/`:
+
+| File | What |
+| --- | --- |
+| `video.mp4` | Re-encoded: H.264 High profile, level 4.1, yuv420p, 1080x1920, 30 fps constant, CRF 18 capped at 12 Mb/s, BT.709 tags, AAC-LC 192 kb/s 48 kHz stereo, `+faststart` (moov first). Audio is loudness-normalized in two passes with ffmpeg `loudnorm` to −14 LUFS integrated, −1.5 dBTP true peak, LRA 11 (linear mode from the first pass's measurement). −14 LUFS is the usual short-form target; the platforms do not publish one. |
+| `cover.jpg` | 1080x1920 JPEG of the moment the first verdict has stamped (render's own schedule, plus 0.9 s), or `--cover-at`. |
+| `caption.txt` | Template text in Rioplatense Spanish: for each card "Nombre dijo: “cita”", the verdict with its mark and the explanation, "Chequeado lo calificó como «X»." when linked; then "Fuentes: ... Los links están en el primer comentario.", "Basado en un chequeo de Chequeado (chequeado.com)." when the item came from the queue, "Chequeo automático con revisión humana.", and the hashtags. No URLs (TikTok captions do not link). At most 2,200 UTF-16 units; when longer it drops later explanations, then shortens quotes. No model is called. |
+| `hashtags.txt` | Up to 6: `#chequeo`, the verdict (`#falso`, `#engañoso`, `#verdadero`), the speaker (`#CarlosBianco`), up to two Chequeado topics, `#datos`, `#argentina`. |
+| `sources.txt` | Every source URL with its name and title, plus the Chequeado article. Paste it as the first comment or in the description. |
+| `checklist.md` | What export verified (all reviewed, final render, every card sourced, caption length, duration, Chequeado attribution) and what a person must tick: watched it all, quotes match the audio, disclosure visible, cover fair, right to use the clip, privacy chosen by hand, sources posted, Chequeado's rating reported accurately, and every tool/Chequeado disagreement resolved. |
+| `manifest.json` | ffprobe of `video.mp4`, loudness before, cover time, caption length, the `reference`, warnings. |
+
+The disclosure label ("Chequeo automático · con revisión humana") is burned in by render and repeated in the caption.
+
+### Upload targets (checked 2026-12-21)
+
+Confirmed from official pages:
+
+| Platform | What the page says | Source |
+| --- | --- | --- |
+| TikTok (Content Posting API) | Video: MP4 (recommended), WebM or MOV; H.264 (recommended), H.265, VP8 or VP9; 23 to 60 fps; 360 to 4096 px per side; up to 4 GB; up to 10 minutes ("All creators can post 3-minute videos, and some can post 5-minute or 10-minute videos"). | developers.tiktok.com/doc/content-posting-api-media-requirements |
+| TikTok (Content Posting API) | Title/caption: "Maximum: 2,200 UTF-16 runes". | developers.tiktok.com/doc/content-posting-api-reference-direct-post |
+| TikTok (Content Posting API) | Photos: WebP or JPEG, up to 1080p, 20 MB each. | developers.tiktok.com/doc/content-posting-api-media-requirements |
+| YouTube Shorts | Square or vertical, up to 3 minutes (uploads from October 15, 2024). | support.google.com/youtube/answer/15424877 and /answer/12779649 (seen through search results) |
+| Instagram | Captions up to 2,200 characters, 30 hashtags, 20 @ tags. | Meta's Instagram Graph API reference, IG User Media (seen through search results); help.instagram.com allows at most 30 tags on a post |
+
+Not confirmed: TikTok's in-app caption limit (the help center redirected; third-party pages say 2,200 or 4,000), TikTok's in-app upload length and size, a TikTok cover specification (the API has no cover upload; the API's `video_cover_timestamp_ms` picks a frame), the maximum Reels length and Reels cover rules, and Shorts title or description limits. The export targets the strictest confirmed values: 9:16 1080x1920, 30 fps, H.264, MP4, a 2,200-unit caption, and a warning past 3 minutes.
+
+### Direct upload to TikTok (not implemented)
+
+Findings from developers.tiktok.com (get-started, direct-post, content-sharing-guidelines, media-transfer-guide), 2026-12-21:
+
+- You need an app registered on the TikTok Developer Portal with the Content Posting API product and the `video.publish` scope, plus OAuth consent from the account that posts (`video.upload` is the draft or inbox flow).
+- "Until your app passes the Content Posting API audit, every direct post is restricted to private viewing." Unaudited clients can post only `SELF_ONLY`, and up to 5 users can post in a 24-hour window. The error is `unaudited_client_can_only_post_to_private_accounts`; the fix is to request an audit.
+- Before every post, the app must call Query Creator Info (privacy options, `max_video_post_duration_sec`). The user picks the privacy level from a dropdown with no default. The request carries `brand_content_toggle` and `brand_organic_toggle` and may set `is_aigc` ("Creator labeled as AI-generated").
+- Limits: 6 requests per minute per user token, typically about 15 posts per day per creator. Uploads are in 5 to 64 MB chunks (a final chunk up to 128 MB; a file under 5 MB goes whole), and must finish within an hour. `PULL_FROM_URL` needs a verified domain.
+
+What the owner would need: a TikTok developer account and app, a privacy policy and terms URL for it, a demo of the posting UI that meets the content-sharing guidelines, and a passed audit before anything is public. Until then, upload the exported folder by hand in the app or TikTok Studio. Whether to tick TikTok's "AI-generated" label is the owner's call: the video is real footage with text from an automated pipeline, reviewed by a person.
+
 ## Tests
 
 ```bash
-cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards schema, timeline, analyze (mock)
+cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, timeline, analyze (mock), discover, queue, export
 cd backend && .venv/bin/python -m pytest              # includes test_elevenlabs_batch.py
 ```
 
-No test calls a vendor. The batch Scribe client is tested over `httpx.MockTransport`. The clip tests do not need ffmpeg or Chrome.
+No test calls a vendor or Chequeado. The batch Scribe client is tested over `httpx.MockTransport`; discover runs against saved response shapes in `tests/fixtures/chequeado/` through a fake transport and a fake clock. The clip tests do not need ffmpeg or Chrome.
 
 ## Known limits
 
@@ -190,3 +369,9 @@ No test calls a vendor. The batch Scribe client is tested over `httpx.MockTransp
 - A 4:5 or 3:4 vertical source is cropped at the sides to fill the frame.
 - Fonts are the system UI font (SF Pro on macOS). Another OS renders different fonts, and therefore different wrapping.
 - Rotation metadata is honored through ffprobe and ffmpeg autorotate. Variable frame rate sources are resampled to 30 fps.
+- Discover sees only Chequeado's newest 10 notes and the first page of the statement-check archive per run, because robots.txt disallows query strings (no paging). Run it every day or two to keep up.
+- Extraction follows Chequeado's markup as of 2026-12-21 (title patterns, `calificaciones-*` classes, ClaimReview, `c-nota__content-from-editor`). A redesign can break it; the fixtures show what it expects.
+- Roundups and promise trackers have no single rating or statement; the queue flags them and you pick the statement.
+- Search links are a starting point. The tool cannot tell whether an X or Instagram post contains the video.
+- The statement match is lexical (45% of content words). A paraphrased card may not match; review then says no card matched.
+- ffmpeg 9.1's native AAC encoder stalls at 192 kb/s on mono input, so trim and export always write stereo.

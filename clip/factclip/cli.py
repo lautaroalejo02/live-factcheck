@@ -1,4 +1,4 @@
-"""Command line: `factclip analyze | review | render | run`. See clip/README.md."""
+"""Command line: `factclip analyze | review | render | run | discover | queue | export`. See clip/README.md."""
 
 from __future__ import annotations
 
@@ -21,6 +21,57 @@ def default_workdir(video: Path) -> Path:
     return video.with_name(f"{video.stem}-factclip")
 
 
+DEFAULT_QUEUE = "factclip-queue/queue.json"
+
+
+def _queue_item(args: argparse.Namespace):
+    """The queue item named by --item, or None. Raises SystemExit with a message on a bad id."""
+
+    if not getattr(args, "item", None):
+        return None
+    from factclip.queue import load_queue
+
+    queue_path = Path(args.queue)
+    if not queue_path.exists():
+        raise SystemExit(f"queue not found: {queue_path} (run factclip discover, or pass --queue)")
+    try:
+        return load_queue(queue_path).get(args.item)
+    except KeyError as exc:
+        raise SystemExit(str(exc.args[0])) from None
+
+
+def resolve_clip(args: argparse.Namespace):
+    """(video to analyze, original video, queue item, trim dict). Cuts the clip when --start/--end is given."""
+
+    from factclip.reference import parse_time, trim
+
+    item = _queue_item(args)
+    original = args.video or (item.clip_path if item else "")
+    if not original:
+        raise SystemExit("give a video path, or set clip_path on the queue item (factclip queue set ID --clip PATH)")
+    original_path = Path(original).expanduser()
+    start = args.start if args.start is not None else (item.start if item else "")
+    end = args.end if args.end is not None else (item.end if item else "")
+    if not start and not end:
+        return original_path, original_path, item, {}
+    try:
+        start_ms = parse_time(start) if start else 0
+        end_ms = parse_time(end) if end else None
+    except ValueError as exc:
+        raise SystemExit(f"bad --start/--end: {exc}") from None
+    if end_ms is not None and end_ms <= start_ms:
+        raise SystemExit("--end must be after --start")
+    workdir = Path(args.workdir) if getattr(args, "workdir", None) else (
+        Path(args.out).parent if getattr(args, "out", None) else default_workdir(original_path)
+    )
+    label = f"{start_ms // 1000}s-{end_ms // 1000}s" if end_ms is not None else f"{start_ms // 1000}s-end"
+    out = (workdir / f"{original_path.stem}-{label}.mp4").resolve()
+    print(f"trimming {original_path} to {start or '0'}..{end or 'end'} -> {out}")
+    trim(original_path, out, start_ms, end_ms)
+    trim_info = {"start_ms": start_ms} | ({"end_ms": end_ms} if end_ms is not None else {})
+    return out, original_path, item, trim_info
+
+
 def cmd_analyze(args: argparse.Namespace) -> int:
     from live_factcheck.config import Settings
 
@@ -29,8 +80,12 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     from factclip.analyze import analyze
     from factclip.media import MediaError
 
-    video = Path(args.video)
-    out = Path(args.out) if args.out else default_workdir(video) / "cards.json"
+    try:
+        video, original, item, trim_info = resolve_clip(args)
+    except MediaError as exc:
+        print(f"analyze failed: {exc}", file=sys.stderr)
+        return 1
+    out = Path(args.out) if args.out else default_workdir(original) / "cards.json"
     if out.exists() and not args.force:
         print(f"{out} exists; pass --force to overwrite it (your review edits would be lost)", file=sys.stderr)
         return 2
@@ -46,6 +101,17 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             print("set the key in the environment or .env, or pass --transcript FILE", file=sys.stderr)
         return 1
     out.parent.mkdir(parents=True, exist_ok=True)
+    if item is not None:
+        from factclip.queue import update_item
+        from factclip.reference import attach_reference
+
+        matched = attach_reference(result.cards, item, queue_path=str(Path(args.queue).resolve()), trim=trim_info)
+        result.warnings[:] = result.cards.warnings
+        print(f"linked to Chequeado check {item.id} ({item.rating_label or 'no rating'}); "
+              + (f"matching card: {matched}" if matched else "no card matched the checked statement"))
+        update_item(args.queue, item.id, status="analyzed", clip_path=str(original), workdir=str(out.parent.resolve()),
+                    start=args.start if args.start is not None else item.start,
+                    end=args.end if args.end is not None else item.end)
     save_cards(result.cards, out)
     save_transcript(result.transcript, out.with_name("transcript.json"))
     print(f"wrote {out} ({len(result.cards.cards)} cards) and {out.with_name('transcript.json')}")
@@ -54,8 +120,22 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def _queue_status(cards: CardsFile, status: str, **fields: str) -> None:
+    ref = cards.reference
+    if ref is None or not ref.queue_path:
+        return
+    from factclip.queue import update_item
+
+    if update_item(ref.queue_path, ref.item_id, status=status, **fields) is not None:
+        print(f"queue: {ref.item_id} -> {status}")
+
+
 def print_review(cards: CardsFile) -> None:
     print(f"video: {cards.video.path or '(unknown)'}  {cards.video.width}x{cards.video.height}  {_ms(cards.video.duration_ms)}")
+    if cards.reference:
+        ref = cards.reference
+        print(f"chequeado:  {ref.rating_label or 'no rating'}  \"{ref.statement}\"  ({ref.speaker or 'speaker unknown'})")
+        print(f"            {ref.url}  [{ref.item_id}]" + (f"  trimmed {ref.trim}" if ref.trim else ""))
     if cards.providers:
         print("made with: " + ", ".join(f"{key}={value}" for key, value in cards.providers.items()))
     for warning in cards.warnings:
@@ -74,6 +154,18 @@ def print_review(cards: CardsFile) -> None:
         print(f"  explanation: {card.explanation}")
         for source in card.sources:
             print(f"  source:      {source.name}  {source.url}")
+        if card.external is not None:
+            ext = card.external
+            mapped = ext.verdict or "no equivalent"
+            if ext.verdict is None:
+                agreement = "COMPARE BY HAND"
+            elif ext.verdict != card.verdict:
+                agreement = "DISAGREES with the tool"
+            elif not ext.clean:
+                agreement = "roughly agrees (not a one-to-one label)"
+            else:
+                agreement = "agrees"
+            print(f"  {ext.publisher.lower()}:   {ext.label} (~{mapped})  tool: {card.verdict}  -> {agreement}")
         if card.confidence is not None:
             print(f"  pipeline:    confidence {card.confidence:.2f}, escalated {card.escalated}")
         print()
@@ -112,6 +204,7 @@ def cmd_review(args: argparse.Namespace) -> int:
         card.reviewed = True
     save_cards(cards, path)
     print(f"marked {len(pending)} card(s) reviewed in {path}")
+    _queue_status(cards, "reviewed")
     return 0
 
 
@@ -141,22 +234,35 @@ def cmd_render(args: argparse.Namespace) -> int:
         f"wrote {stats.output}  ({stats.frames_captured}/{stats.frames_total} frames captured in "
         f"{stats.capture_s:.1f}s, encoded in {stats.encode_s:.1f}s)"
     )
+    if not args.draft:
+        cards = load_cards(cards_path)
+        if not cards.unreviewed():
+            _queue_status(cards, "rendered")
     return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    video = Path(args.video)
-    workdir = Path(args.workdir) if args.workdir else default_workdir(video)
+    item = _queue_item(args)
+    original = Path(args.video or (item.clip_path if item else ""))
+    if not str(original) or str(original) == ".":
+        print("give a video path, or set clip_path on the queue item", file=sys.stderr)
+        return 2
+    workdir = Path(args.workdir) if args.workdir else default_workdir(original)
     cards_path = workdir / "cards.json"
     if not cards_path.exists() or args.reanalyze:
         code = cmd_analyze(
             argparse.Namespace(
-                video=str(video),
+                video=str(original),
                 transcript=args.transcript,
                 out=str(cards_path),
                 force=True,
                 providers=args.providers,
                 ledger=args.ledger,
+                queue=args.queue,
+                item=args.item,
+                start=args.start,
+                end=args.end,
+                workdir=str(workdir),
             )
         )
         if code:
@@ -168,6 +274,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if code:
         return code
     cards = load_cards(cards_path)
+    # A trimmed clip is what the cards were timed against.
+    video = Path(cards.video.path) if cards.reference and cards.reference.trim and cards.video.path else original
     draft = bool(cards.unreviewed())
     if draft:
         print("\nrendering a watermarked DRAFT: edit cards.json, set \"reviewed\": true on each card you checked")
@@ -180,6 +288,150 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_discover(args: argparse.Namespace) -> int:
+    from factclip.discover import BASE_URL, discover
+    from factclip.polite import FetchError, PoliteClient
+
+    queue_path = Path(args.queue)
+    client = PoliteClient(
+        BASE_URL,
+        Path(args.cache) if args.cache else queue_path.parent / ".cache",
+        max_requests=args.max_requests,
+        min_interval_s=args.interval,
+        offline=args.offline,
+        log=lambda message: print(f"  {message}"),
+    )
+    try:
+        result = discover(queue_path, client, article_fetches=args.articles, archives=tuple(args.archive if args.archive is not None else ['frases']))
+    except FetchError as exc:
+        print(f"discover stopped: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"{result.checks_seen} check(s) read ({result.skipped_non_checks} non-check notes skipped); "
+        f"{result.added} new, {result.refreshed} refreshed. {result.requests} request(s), {result.cache_hits} from cache."
+    )
+    for note in result.notes:
+        print(f"note: {note}")
+    print(f"wrote {queue_path} and {queue_path.with_suffix('.md')}\n")
+    _print_queue(result.queue.items[: args.show])
+    return 0
+
+
+def _print_queue(items) -> None:
+    for item in items:
+        print(f"[{item.id}] score {item.score}  {item.status}  {item.rating_label or 'no rating'} (~{item.rating_verdict or 'none'})"
+              + ("" if item.rating_clean else "  !mapping"))
+        print(f"  {item.speaker or 'speaker unknown'}: \"{item.statement or item.article_title}\"")
+        if item.video_links:
+            print(f"  video: {item.video_links[0].url} ({item.video_links[0].platform} {item.video_links[0].kind})")
+        elif item.search_links:
+            print(f"  search: {item.search_links[0].url}")
+        if item.clip_path:
+            print(f"  clip: {item.clip_path}")
+        for flag in item.flags:
+            print(f"  ! {flag}")
+        print(f"  {item.article_url}")
+
+
+def cmd_queue(args: argparse.Namespace) -> int:
+    from factclip.queue import STATUS_ORDER, load_queue, save_queue, now_iso, VideoLink
+    from factclip.discover import classify_link, write_markdown
+
+    queue_path = Path(args.queue)
+    if not queue_path.exists():
+        print(f"queue not found: {queue_path} (run factclip discover)", file=sys.stderr)
+        return 1
+    queue = load_queue(queue_path)
+    if args.queue_command == "list":
+        items = [item for item in queue.items if not args.status or item.status == args.status]
+        _print_queue(items)
+        return 0
+    try:
+        item = queue.get(args.id)
+    except KeyError as exc:
+        print(exc.args[0], file=sys.stderr)
+        return 1
+    if args.clip is not None:
+        clip = Path(args.clip).expanduser()
+        if args.clip and not clip.is_file():
+            print(f"clip not found: {clip}", file=sys.stderr)
+            return 1
+        item.clip_path = str(clip.resolve()) if args.clip else ""
+        if args.clip and STATUS_ORDER.index(item.status) < STATUS_ORDER.index("clip_saved"):
+            item.status = "clip_saved"
+    if args.video_url is not None:
+        item.video_url = args.video_url
+        link = classify_link(args.video_url) if args.video_url else None
+        if link and link.url not in {existing.url for existing in item.video_links}:
+            item.video_links.append(link.model_copy(update={"where": "manual"}))
+        elif args.video_url and not link:
+            item.video_links.append(VideoLink(url=args.video_url, platform="other", kind="video", where="manual"))
+        if STATUS_ORDER.index(item.status) < STATUS_ORDER.index("video_found"):
+            item.status = "video_found"
+    for name in ("start", "end", "notes", "post_url"):
+        value = getattr(args, name)
+        if value is not None:
+            setattr(item, name, value)
+    if args.post_url:
+        item.status = "posted"
+    if args.status:
+        item.status = args.status  # explicit: may move backwards
+    item.updated_at = now_iso()
+    save_queue(queue, queue_path)
+    write_markdown(queue, queue_path.with_suffix(".md"))
+    _print_queue([item])
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    from factclip.export import ExportRefused, export
+    from factclip.media import MediaError
+
+    target = Path(args.target)
+    cards_path = target / "cards.json" if target.is_dir() else target
+    if not cards_path.is_file():
+        print(f"cards.json not found at {cards_path}", file=sys.stderr)
+        return 1
+    video = Path(args.video) if args.video else cards_path.with_name("final.mp4")
+    try:
+        cards = load_cards(cards_path)
+    except ValidationError as exc:
+        print(f"{cards_path} is not valid:\n{exc}", file=sys.stderr)
+        return 1
+    topics: list[str] = []
+    if cards.reference and cards.reference.queue_path and Path(cards.reference.queue_path).exists():
+        from factclip.queue import load_queue
+
+        try:
+            topics = load_queue(cards.reference.queue_path).get(cards.reference.item_id).topics
+        except KeyError:
+            pass
+    cover_at = None
+    if args.cover_at:
+        from factclip.reference import parse_time
+
+        cover_at = parse_time(args.cover_at)
+    try:
+        result = export(cards_path, video, Path(args.out), name=args.name or "", cover_at_ms=cover_at, topics=topics, force=args.force)
+    except ExportRefused as exc:
+        print(f"export refused: {exc}", file=sys.stderr)
+        return 3
+    except MediaError as exc:
+        print(f"export failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"wrote {result.folder}/")
+    for key, path in result.files.items():
+        print(f"  {key:9} {path.name}")
+    if result.loudness:
+        print(f"  loudness before: {result.loudness.get('input_i')} LUFS, true peak {result.loudness.get('input_tp')} dBTP")
+    print(f"  caption: {result.caption_len} UTF-16 units")
+    for warning in result.warnings:
+        print(f"warning: {warning}")
+    print("read checklist.md before posting.")
+    _queue_status(cards, "rendered", export_dir=str(result.folder.resolve()))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="factclip", description="Fact-check a local video clip and render a vertical debunk video.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -190,15 +442,22 @@ def build_parser() -> argparse.ArgumentParser:
                        help="auto: live lanes when TRIAGE_PROVIDER is not mock (default)")
         p.add_argument("--ledger", default=":memory:", help="DuckDB file for the claim cache (default: in memory)")
 
+    def queue_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--queue", default=DEFAULT_QUEUE, help=f"queue file (default: {DEFAULT_QUEUE})")
+        p.add_argument("--item", help="queue item id (chq-...): links the Chequeado check; the video defaults to its clip_path")
+        p.add_argument("--start", help="use the clip from this time (seconds or m:ss); trims with ffmpeg")
+        p.add_argument("--end", help="use the clip up to this time (seconds or m:ss)")
+
     def encode_options(p: argparse.ArgumentParser) -> None:
         p.add_argument("--crf", type=int, default=20, help="x264 quality, lower is better (default 20)")
         p.add_argument("--preset", default="medium", help="x264 preset (default medium)")
 
     p = sub.add_parser("analyze", help="video -> cards.json (+ transcript.json)")
-    p.add_argument("video")
+    p.add_argument("video", nargs="?", help="local video file (optional with --item when the item has clip_path)")
     p.add_argument("-o", "--out", help="cards.json path (default: <video>-factclip/cards.json)")
     p.add_argument("--force", action="store_true", help="overwrite an existing cards.json")
     pipeline_options(p)
+    queue_options(p)
     p.set_defaults(func=cmd_analyze)
 
     p = sub.add_parser("review", help="validate and print cards.json; --approve marks cards reviewed")
@@ -217,12 +476,52 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_render)
 
     p = sub.add_parser("run", help="analyze (once), review summary, then render a draft or the final video")
-    p.add_argument("video")
+    p.add_argument("video", nargs="?", help="local video file (optional with --item when the item has clip_path)")
     p.add_argument("--workdir", help="where cards.json and videos go (default: <video>-factclip/)")
     p.add_argument("--reanalyze", action="store_true", help="redo analyze even if cards.json exists (drops edits)")
     pipeline_options(p)
+    queue_options(p)
     encode_options(p)
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("discover", help="queue of video candidates from Chequeado's latest checks (few, cached requests)")
+    p.add_argument("--queue", default=DEFAULT_QUEUE, help=f"queue file to create or refresh (default: {DEFAULT_QUEUE})")
+    p.add_argument("--cache", help="HTTP cache directory (default: .cache next to the queue)")
+    p.add_argument("--articles", type=int, default=3, help="article pages to read for ClaimReview data (default 3)")
+    p.add_argument("--archive", action="append", choices=["frases", "viral"], default=None,
+                   help="Chequeado archive pages to read for more checks (default: frases; repeat for both)")
+    p.add_argument("--no-archive", dest="archive", action="store_const", const=[], help="read only the REST collection")
+    p.add_argument("--max-requests", type=int, default=6, help="hard cap on network requests this run (default 6)")
+    p.add_argument("--interval", type=float, default=1.5, help="seconds between requests, at least 1 (default 1.5)")
+    p.add_argument("--offline", action="store_true", help="use only cached responses; no network")
+    p.add_argument("--show", type=int, default=5, help="items to print (default 5)")
+    p.set_defaults(func=cmd_discover)
+
+    p = sub.add_parser("queue", help="list the queue, or update an item (clip path, video URL, status)")
+    p.add_argument("--queue", default=DEFAULT_QUEUE, help=f"queue file (default: {DEFAULT_QUEUE})")
+    qsub = p.add_subparsers(dest="queue_command", required=True)
+    q = qsub.add_parser("list", help="print the queue, best candidates first")
+    q.add_argument("--status", choices=["new", "video_found", "clip_saved", "analyzed", "reviewed", "rendered", "posted"])
+    q = qsub.add_parser("set", help="update one item")
+    q.add_argument("id")
+    q.add_argument("--clip", help="local path of the clip you downloaded (sets status clip_saved)")
+    q.add_argument("--video-url", help="where you found the source video (sets status video_found)")
+    q.add_argument("--start", help="statement start in the clip (seconds or m:ss)")
+    q.add_argument("--end", help="statement end in the clip")
+    q.add_argument("--notes")
+    q.add_argument("--post-url", help="the published post (sets status posted)")
+    q.add_argument("--status", choices=["new", "video_found", "clip_saved", "analyzed", "reviewed", "rendered", "posted"],
+                   help="set the status explicitly (may move it back)")
+    p.set_defaults(func=cmd_queue)
+
+    p = sub.add_parser("export", help="reviewed final render -> TikTok-ready folder (video, cover, caption, sources, checklist)")
+    p.add_argument("target", help="the workdir (with cards.json and final.mp4) or a cards.json path")
+    p.add_argument("--video", help="the final render (default: final.mp4 next to cards.json)")
+    p.add_argument("-o", "--out", default="exports", help="folder that receives one subfolder per video (default: exports/)")
+    p.add_argument("--name", help="subfolder name (default: the queue item id, else the workdir name)")
+    p.add_argument("--cover-at", help="cover frame time in the render (seconds or m:ss; default: first verdict)")
+    p.add_argument("--force", action="store_true", help="replace an existing export folder")
+    p.set_defaults(func=cmd_export)
     return parser
 
 

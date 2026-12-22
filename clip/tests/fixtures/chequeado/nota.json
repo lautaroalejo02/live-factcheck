@@ -1,0 +1,44 @@
+[
+  {
+    "id": 900101,
+    "date": "2026-12-18T16:42:32",
+    "date_gmt": "2026-12-18T19:42:32",
+    "slug": "ana-perez-la-exportacion-de-trigo-crecio-40-en-2026",
+    "status": "publish",
+    "type": "nota",
+    "link": "https://chequeado.com/ultimas-noticias/ana-perez-la-exportacion-de-trigo-crecio-40-en-2026/",
+    "title": {"rendered": "Ana P&eacute;rez: &#8220;La exportaci&oacute;n de trigo creci&oacute; 40% en 2026&#8221;"},
+    "content": {"rendered": "<p>La diputada Ana P\u00e9rez afirm\u00f3 en una entrevista con Radio Ejemplo el 15 de diciembre: \u201cLa exportaci\u00f3n de trigo creci\u00f3 40% en 2026\u201d.</p>\n<p>Esto es exagerado. Los datos muestran una suba menor.</p>\n<blockquote class=\"twitter-tweet\"><a href=\"https://x.com/AnaPerezOk/status/1999000000000000001?s=20\">post</a></blockquote>\n<p><iframe src=\"https://www.youtube.com/embed/AbCdEfGhIjk?feature=oembed\"></iframe></p>\n<p>Seguinos en <a href=\"https://x.com/chequeado/status/1999000000000000002\">X</a>.</p>"},
+    "excerpt": {"rendered": ""},
+    "class_list": ["post-900101", "nota", "type-nota", "status-publish", "hentry", "category-c41-chequeo-diario", "tag-ana-perez", "tag-exportaciones", "legacy-ultimas-noticias", "tipos-chequeos", "calificaciones-exagerado", "tipos-de-chequeos-frases"],
+    "acf": {"tipo_de_nota": "6355", "tipos_de_chequeos": "6356", "calificaciones": "650", "wpcf-frase": ""}
+  },
+  {
+    "id": 900102,
+    "date": "2026-12-19T17:47:28",
+    "date_gmt": "2026-12-19T20:47:28",
+    "slug": "es-falso-que-gomez-dijo-me-voy-del-pais",
+    "status": "publish",
+    "type": "nota",
+    "link": "https://chequeado.com/ultimas-noticias/es-falso-que-gomez-dijo-me-voy-del-pais/",
+    "title": {"rendered": "Es falso que G\u00f3mez dijo: \u201cMe voy del pa\u00eds si pierdo\u201d"},
+    "content": {"rendered": "<p>Circula una placa con una supuesta frase del intendente Luis G\u00f3mez: \u201cMe voy del pa\u00eds si pierdo\u201d.</p><p>No hay registros de esa frase.</p>"},
+    "excerpt": {"rendered": ""},
+    "class_list": ["post-900102", "nota", "hentry", "tag-falso-en-las-redes", "legacy-ultimas-noticias", "tipos-chequeos", "calificaciones-falso", "tipos-de-chequeos-viral"],
+    "acf": {"tipo_de_nota": "6355", "tipos_de_chequeos": "6357", "calificaciones": "651"}
+  },
+  {
+    "id": 900103,
+    "date": "2026-12-20T08:05:09",
+    "date_gmt": "2026-12-20T11:05:09",
+    "slug": "como-se-calcula-el-indice-de-ejemplo",
+    "status": "publish",
+    "type": "nota",
+    "link": "https://chequeado.com/el-explicador/como-se-calcula-el-indice-de-ejemplo/",
+    "title": {"rendered": "C\u00f3mo se calcula el \u00edndice de ejemplo"},
+    "content": {"rendered": "<p>Un explicador, no un chequeo.</p>"},
+    "excerpt": {"rendered": ""},
+    "class_list": ["post-900103", "nota", "hentry", "category-c34-el-explicador", "legacy-el-explicador", "tipos-explicadores"],
+    "acf": {"tipo_de_nota": "6354", "tipos_de_chequeos": false, "calificaciones": false}
+  }
+]

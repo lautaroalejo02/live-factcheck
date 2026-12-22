@@ -94,6 +94,34 @@ class Source(_Strict):
         return value.strip()
 
 
+class ExternalRating(_Strict):
+    """A published fact-checker's rating of the same statement (from the queue). Never drives the verdict."""
+
+    publisher: str = "Chequeado"
+    label: str  # as published, e.g. "Falso", "Exagerado"
+    verdict: Verdict | None = None  # what the label maps to (factclip/queue.py RATING_MAP)
+    clean: bool = False  # false when the two scales do not line up one to one
+    url: str = ""
+
+
+class Reference(_Strict):
+    """The queue item this clip was made for. Written by analyze with --item."""
+
+    publisher: str = "Chequeado"
+    item_id: str
+    queue_path: str = ""
+    url: str
+    title: str = ""
+    statement: str = ""
+    speaker: str = ""
+    rating_label: str = ""
+    rating_verdict: Verdict | None = None
+    rating_clean: bool = False
+    published_at: str = ""
+    matched_card: str = ""  # card id whose quote matches the statement, "" if none
+    trim: dict[str, int] = Field(default_factory=dict)  # start_ms/end_ms cut from the original video
+
+
 class Card(_Strict):
     id: str
     include: bool = True
@@ -111,6 +139,7 @@ class Card(_Strict):
     escalated: bool | None = None
     utterance_id: str = ""
     note: str = ""
+    external: ExternalRating | None = None
 
     @model_validator(mode="after")
     def _check(self) -> "Card":
@@ -141,6 +170,7 @@ class CardsFile(_Strict):
     cards: list[Card]
     transcript: list[Turn]
     warnings: list[str] = Field(default_factory=list)
+    reference: Reference | None = None
 
     @model_validator(mode="after")
     def _check(self) -> "CardsFile":
@@ -177,6 +207,24 @@ def advisories(cards: CardsFile) -> list[str]:
         transcript_text = " ".join(" ".join(turn.text.split()) for turn in cards.transcript)
         if " ".join(card.quote.split()) not in transcript_text:
             notes.append(f"{card.id}: quote is not verbatim in the transcript; check it against the audio")
+    for card in included:
+        if card.external is None:
+            continue
+        ext = card.external
+        if ext.verdict is None:
+            notes.append(f"{card.id}: {ext.publisher} rated this {ext.label!r}, which has no verdict equivalent; compare by hand")
+        elif ext.verdict != card.verdict:
+            notes.append(
+                f"{card.id}: DISAGREES with {ext.publisher}: tool says {card.verdict}, {ext.publisher} says {ext.label!r} "
+                f"(~{ext.verdict}); read their article before publishing"
+            )
+        elif not ext.clean:
+            notes.append(f"{card.id}: {ext.publisher}'s {ext.label!r} only roughly matches {card.verdict}; check the nuance")
+    if cards.reference and not cards.reference.matched_card:
+        notes.append(
+            f"no card matches {cards.reference.publisher}'s checked statement; check the clip contains it "
+            "(or the pipeline missed it)"
+        )
     for left, right in zip(included, included[1:]):
         if right.start_ms < left.end_ms:
             notes.append(f"{left.id} and {right.id} overlap in time; the earlier card shrinks when the later one starts")
