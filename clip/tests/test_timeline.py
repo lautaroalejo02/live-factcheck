@@ -226,6 +226,9 @@ def test_hook_is_compact_when_speech_starts_inside_it():
     early = build_timeline(cards_file([card("a", 500, 3000)], [turn("t1", 500, ["uno"] * 10, step=250)]))
     late = build_timeline(cards_file([card("a", 2500, 4000)], [turn("t1", 2500, ["uno"] * 5)]))
     assert early.hook["compact"] is True and late.hook["compact"] is False
+    assert early.hook["above"] is True  # its quote panel is on screen at frame 15
+    talk_first = build_timeline(cards_file([card("a", 3000, 4000)], [turn("t1", 500, ["uno"] * 12, step=300)]))
+    assert talk_first.hook["compact"] is True and talk_first.hook["above"] is False
     assert late.hook["end"] == HOOK_FRAMES
 
 

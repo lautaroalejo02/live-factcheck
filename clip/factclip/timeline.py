@@ -467,6 +467,9 @@ def build_timeline(
             "number": figure,
             "post": after,
             "compact": first_speech < HOOK_FRAMES,
+            # A compact hook sits under the caption lane, or above it when a quote panel
+            # would already be on screen there.
+            "above": slots[0].appear < HOOK_FRAMES,
             "clear": HOOK_CLEAR,
             "end": HOOK_FRAMES,
         }

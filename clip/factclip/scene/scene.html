@@ -145,7 +145,7 @@ function hook(f, cover) {
   const H = S.hook; if (!H) return;
   const compact = H.compact && !cover;
   const scale = compact ? 0.7 : 1, h = cover ? 524 : 434;
-  const y = cover ? 818 : compact ? 905 - Math.round(h * scale) : 905;
+  const y = cover ? 818 : compact ? (H.above ? 905 - Math.round(h * scale) : 1060) : 905;
   const p = cover ? 1 : 1 - ease(f, H.clear, H.end - H.clear);
   group(60, y, scale, p, () => {
     const W = 870 / scale;
