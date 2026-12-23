@@ -1,0 +1,13 @@
+{
+  "model": "pplx-decider-v1.3",
+  "answers": {
+    "contradiction": {
+      "type": "noul",
+      "noul": 0.88
+    }
+  },
+  "usage": {
+    "input_tokens": 356,
+    "output_tokens": 0
+  }
+}

@@ -1,0 +1,150 @@
+{
+ "anthropic_escalation": {
+  "max_tokens": 512,
+  "messages": [
+   {
+    "content": "Claim:\nDurante la gestión de Ana Pérez aumentó la cantidad de personas que buscan trabajo.\n\nFast verdict: supported (0.62)\nFast explanation: Veredicto preliminar.\nNumerical or temporal: True\nSources:\n- EPH INDEC: https://www.indec.gob.ar/eph\n\nEvidence snippets:\n[1] EPH INDEC (https://www.indec.gob.ar/eph) [2024-05-01]\nDesocupación 7,6 %.\n\n[2] Informe 2017 (https://example.org/2017) [2017-08-02]\nOtra gestión.\n\n[3] Sin fecha (https://example.org/x)\nTexto.",
+    "role": "user"
+   }
+  ],
+  "model": "big",
+  "system": "Estás revisando un chequeo rápido de una afirmación dicha en voz alta. The speech is primarily Spanish, Argentine Rioplatense by default. Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. Do not rewrite voseo into tuteo or peninsular Spanish. Read local words as the speaker means them, including plata, guita, laburo, quilombo, emisión, cepo, and dólar. They are not jokes or quotations by themselves. Respondé con un solo objeto JSON, sin markdown: {\"verdict\":\"supported|refuted|uncertain|misleading\",\"confidence\":0.0,\"explanation\":\"...\"}. verdict queda en inglés. explanation va en el mismo español rioplatense que la cita, breve, y cita la fuente si alcanza."
+ },
+ "anthropic_extract": {
+  "max_tokens": 832,
+  "messages": [
+   {
+    "content": "Window:\n[Orador] Durante nuestra gestión aumentó la cantidad de personas que buscan trabajo.\n\nCurrent turn:\nDurante nuestra gestión aumentó la cantidad de personas que buscan trabajo.",
+    "role": "user"
+   }
+  ],
+  "model": "small",
+  "system": "Separá el turno actual en afirmaciones factuales atómicas y chequeables, una por hecho. Ignorá opiniones, promesas, juicios de valor, preguntas, chistes, ironía, hipótesis y citas de terceros. The speech is primarily Spanish, Argentine Rioplatense by default. Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. Do not rewrite voseo into tuteo or peninsular Spanish. Read local words as the speaker means them, including plata, guita, laburo, quilombo, emisión, cepo, and dólar. They are not jokes or quotations by themselves. Respondé con un solo objeto JSON, sin markdown ni preámbulo: {\"claims\":[{\"quote\":\"...\",\"standalone_claim\":\"...\"}]}. quote es un fragmento copiado letra por letra del turno actual, sin cambiar mayúsculas, palabras ni puntuación, de al menos doce caracteres. standalone_claim es esa afirmación reescrita como una oración autocontenida: resolvé pronombres y elipsis con la ventana y repetí el sujeto si el hablante lo omitió, en el mismo español del hablante. Enunciá el hecho directamente, sin anteponer \"el hablante afirma que\" ni atribuirlo a quien habla. Devolvé como máximo 3 afirmaciones, las más importantes primero, sin repetir el mismo hecho. Si el turno no tiene una afirmación factual, devolvé {\"claims\":[]}."
+ },
+ "anthropic_rewrite": {
+  "max_tokens": 256,
+  "messages": [
+   {
+    "content": "Window:\n[Orador] Durante nuestra gestión aumentó la cantidad de personas que buscan trabajo.\n\nCurrent turn:\nDurante nuestra gestión aumentó la cantidad de personas que buscan trabajo.",
+    "role": "user"
+   }
+  ],
+  "model": "small",
+  "system": "Reescribí el turno actual como una sola afirmación factual autocontenida. Resolvé pronombres y elipsis con la ventana. The speech is primarily Spanish, Argentine Rioplatense by default. Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. Do not rewrite voseo into tuteo or peninsular Spanish. Read local words as the speaker means them, including plata, guita, laburo, quilombo, emisión, cepo, and dólar. They are not jokes or quotations by themselves. Devolvé solo la afirmación, en el mismo español del hablante, sin preámbulo. Si el turno no tiene una afirmación factual, devolvé una cadena vacía."
+ },
+ "decider_evidence": {
+  "model": "m",
+  "questions": {
+   "verdict": {
+    "criteria": {
+     "misleading": "The snippets show the claim omits or distorts a material fact.",
+     "refuted": "The snippets contradict the claim.",
+     "supported": "The snippets entail the claim.",
+     "uncertain": "The snippets are missing, off-topic, or not sufficient."
+    },
+    "instructions": "Given only the retrieved snippets, what is the relationship of the claim to that evidence? Do not use outside knowledge.",
+    "type": "choice"
+   }
+  },
+  "state": "Claim:\nDurante la gestión de Ana Pérez aumentó la cantidad de personas que buscan trabajo.\n\nSnippets:\n[1] EPH INDEC (https://www.indec.gob.ar/eph) [2024-05-01]\nDesocupación 7,6 %.\n\n[2] Informe 2017 (https://example.org/2017) [2017-08-02]\nOtra gestión.\n\n[3] Sin fecha (https://example.org/x)\nTexto."
+ },
+ "evidence_questions": {
+  "verdict": {
+   "criteria": {
+    "misleading": "The snippets show the claim omits or distorts a material fact.",
+    "refuted": "The snippets contradict the claim.",
+    "supported": "The snippets entail the claim.",
+    "uncertain": "The snippets are missing, off-topic, or not sufficient."
+   },
+   "instructions": "Given only the retrieved snippets, what is the relationship of the claim to that evidence? Do not use outside knowledge.",
+   "type": "choice"
+  }
+ },
+ "evidence_state": "Claim:\nDurante la gestión de Ana Pérez aumentó la cantidad de personas que buscan trabajo.\n\nSnippets:\n[1] EPH INDEC (https://www.indec.gob.ar/eph) [2024-05-01]\nDesocupación 7,6 %.\n\n[2] Informe 2017 (https://example.org/2017) [2017-08-02]\nOtra gestión.\n\n[3] Sin fecha (https://example.org/x)\nTexto.",
+ "jev_evidence": {
+  "model": "m",
+  "questions": {
+   "verdict": {
+    "criteria": {
+     "misleading": "The snippets show the claim omits or distorts a material fact.",
+     "refuted": "The snippets contradict the claim.",
+     "supported": "The snippets entail the claim.",
+     "uncertain": "The snippets are missing, off-topic, or not sufficient."
+    },
+    "instructions": "Given only the retrieved snippets, what is the relationship of the claim to that evidence? Do not use outside knowledge.",
+    "type": "choice"
+   }
+  },
+  "state": "Claim:\nDurante la gestión de Ana Pérez aumentó la cantidad de personas que buscan trabajo.\n\nSnippets:\n[1] EPH INDEC (https://www.indec.gob.ar/eph) [2024-05-01]\nDesocupación 7,6 %.\n\n[2] Informe 2017 (https://example.org/2017) [2017-08-02]\nOtra gestión.\n\n[3] Sin fecha (https://example.org/x)\nTexto."
+ },
+ "openai_escalation": {
+  "messages": [
+   {
+    "content": "Estás revisando un chequeo rápido de una afirmación dicha en voz alta. The speech is primarily Spanish, Argentine Rioplatense by default. Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. Do not rewrite voseo into tuteo or peninsular Spanish. Read local words as the speaker means them, including plata, guita, laburo, quilombo, emisión, cepo, and dólar. They are not jokes or quotations by themselves. Respondé con un solo objeto JSON, sin markdown: {\"verdict\":\"supported|refuted|uncertain|misleading\",\"confidence\":0.0,\"explanation\":\"...\"}. verdict queda en inglés. explanation va en el mismo español rioplatense que la cita, breve, y cita la fuente si alcanza.",
+    "role": "system"
+   },
+   {
+    "content": "Claim:\nDurante la gestión de Ana Pérez aumentó la cantidad de personas que buscan trabajo.\n\nFast verdict: supported (0.62)\nFast explanation: Veredicto preliminar.\nNumerical or temporal: True\nSources:\n- EPH INDEC: https://www.indec.gob.ar/eph\n\nEvidence snippets:\n[1] EPH INDEC (https://www.indec.gob.ar/eph) [2024-05-01]\nDesocupación 7,6 %.\n\n[2] Informe 2017 (https://example.org/2017) [2017-08-02]\nOtra gestión.\n\n[3] Sin fecha (https://example.org/x)\nTexto.",
+    "role": "user"
+   }
+  ],
+  "model": "big"
+ },
+ "openai_extract": {
+  "messages": [
+   {
+    "content": "Separá el turno actual en afirmaciones factuales atómicas y chequeables, una por hecho. Ignorá opiniones, promesas, juicios de valor, preguntas, chistes, ironía, hipótesis y citas de terceros. The speech is primarily Spanish, Argentine Rioplatense by default. Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. Do not rewrite voseo into tuteo or peninsular Spanish. Read local words as the speaker means them, including plata, guita, laburo, quilombo, emisión, cepo, and dólar. They are not jokes or quotations by themselves. Respondé con un solo objeto JSON, sin markdown ni preámbulo: {\"claims\":[{\"quote\":\"...\",\"standalone_claim\":\"...\"}]}. quote es un fragmento copiado letra por letra del turno actual, sin cambiar mayúsculas, palabras ni puntuación, de al menos doce caracteres. standalone_claim es esa afirmación reescrita como una oración autocontenida: resolvé pronombres y elipsis con la ventana y repetí el sujeto si el hablante lo omitió, en el mismo español del hablante. Enunciá el hecho directamente, sin anteponer \"el hablante afirma que\" ni atribuirlo a quien habla. Devolvé como máximo 3 afirmaciones, las más importantes primero, sin repetir el mismo hecho. Si el turno no tiene una afirmación factual, devolvé {\"claims\":[]}.",
+    "role": "system"
+   },
+   {
+    "content": "Window:\n[Orador] Durante nuestra gestión aumentó la cantidad de personas que buscan trabajo.\n\nCurrent turn:\nDurante nuestra gestión aumentó la cantidad de personas que buscan trabajo.",
+    "role": "user"
+   }
+  ],
+  "model": "small"
+ },
+ "openai_rewrite": {
+  "messages": [
+   {
+    "content": "Reescribí el turno actual como una sola afirmación factual autocontenida. Resolvé pronombres y elipsis con la ventana. The speech is primarily Spanish, Argentine Rioplatense by default. Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. Do not rewrite voseo into tuteo or peninsular Spanish. Read local words as the speaker means them, including plata, guita, laburo, quilombo, emisión, cepo, and dólar. They are not jokes or quotations by themselves. Devolvé solo la afirmación, en el mismo español del hablante, sin preámbulo. Si el turno no tiene una afirmación factual, devolvé una cadena vacía.",
+    "role": "system"
+   },
+   {
+    "content": "Window:\n[Orador] Durante nuestra gestión aumentó la cantidad de personas que buscan trabajo.\n\nCurrent turn:\nDurante nuestra gestión aumentó la cantidad de personas que buscan trabajo.",
+    "role": "user"
+   }
+  ],
+  "model": "small"
+ },
+ "perplexity_escalation": {
+  "max_tokens": 4096,
+  "messages": [
+   {
+    "content": "Estás revisando un chequeo rápido de una afirmación dicha en voz alta. The speech is primarily Spanish, Argentine Rioplatense by default. Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. Do not rewrite voseo into tuteo or peninsular Spanish. Read local words as the speaker means them, including plata, guita, laburo, quilombo, emisión, cepo, and dólar. They are not jokes or quotations by themselves. Respondé con un solo objeto JSON, sin markdown: {\"verdict\":\"supported|refuted|uncertain|misleading\",\"confidence\":0.0,\"explanation\":\"...\"}. verdict queda en inglés. explanation va en el mismo español rioplatense que la cita, breve, y cita la fuente si alcanza.",
+    "role": "system"
+   },
+   {
+    "content": "Claim:\nDurante la gestión de Ana Pérez aumentó la cantidad de personas que buscan trabajo.\n\nFast verdict: supported (0.62)\nFast explanation: Veredicto preliminar.\nNumerical or temporal: True\nSources:\n- EPH INDEC: https://www.indec.gob.ar/eph\n\nEvidence snippets:\n[1] EPH INDEC (https://www.indec.gob.ar/eph) [2024-05-01]\nDesocupación 7,6 %.\n\n[2] Informe 2017 (https://example.org/2017) [2017-08-02]\nOtra gestión.\n\n[3] Sin fecha (https://example.org/x)\nTexto.",
+    "role": "user"
+   }
+  ],
+  "model": "perplexity/big",
+  "reasoning_effort": "low"
+ },
+ "perplexity_extract": {
+  "max_tokens": 1024,
+  "messages": [
+   {
+    "content": "Separá el turno actual en afirmaciones factuales atómicas y chequeables, una por hecho. Ignorá opiniones, promesas, juicios de valor, preguntas, chistes, ironía, hipótesis y citas de terceros. The speech is primarily Spanish, Argentine Rioplatense by default. Keep voseo (vos, tenés, sos, sabés, decís) when the speaker uses it. Do not rewrite voseo into tuteo or peninsular Spanish. Read local words as the speaker means them, including plata, guita, laburo, quilombo, emisión, cepo, and dólar. They are not jokes or quotations by themselves. Respondé con un solo objeto JSON, sin markdown ni preámbulo: {\"claims\":[{\"quote\":\"...\",\"standalone_claim\":\"...\"}]}. quote es un fragmento copiado letra por letra del turno actual, sin cambiar mayúsculas, palabras ni puntuación, de al menos doce caracteres. standalone_claim es esa afirmación reescrita como una oración autocontenida: resolvé pronombres y elipsis con la ventana y repetí el sujeto si el hablante lo omitió, en el mismo español del hablante. Enunciá el hecho directamente, sin anteponer \"el hablante afirma que\" ni atribuirlo a quien habla. Devolvé como máximo 3 afirmaciones, las más importantes primero, sin repetir el mismo hecho. Si el turno no tiene una afirmación factual, devolvé {\"claims\":[]}.",
+    "role": "system"
+   },
+   {
+    "content": "Window:\n[Orador] Durante nuestra gestión aumentó la cantidad de personas que buscan trabajo.\n\nCurrent turn:\nDurante nuestra gestión aumentó la cantidad de personas que buscan trabajo.",
+    "role": "user"
+   }
+  ],
+  "model": "perplexity/small",
+  "reasoning_effort": "none"
+ },
+ "snippets": "[1] EPH INDEC (https://www.indec.gob.ar/eph) [2024-05-01]\nDesocupación 7,6 %.\n\n[2] Informe 2017 (https://example.org/2017) [2017-08-02]\nOtra gestión.\n\n[3] Sin fecha (https://example.org/x)\nTexto."
+}

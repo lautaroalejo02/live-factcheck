@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<title>factclip scene</title>
+<!--
+  Overlay for one vertical video, after design/tiktok-v2.html ("Al dato").
+  Render loads this page in headless Chrome, awaits `__scene.init(data)` once with
+  the timeline from timeline.py (all times are integer output frames), then calls
+  `__scene.render(frame)` before each captured frame. The canvas is transparent
+  where the source video shows through; ffmpeg composites it over the placed and
+  timed source.
+
+  Deterministic: no timers, transitions or network. The fonts are bundled files
+  next to this page (Anton and Inter, SIL Open Font License 1.1, see fonts/).
+  Every pixel is a pure function of the frame index. `__scene.changes()` replays
+  every frame into a recording context and returns the frames whose draw list
+  differs from the frame before, so render captures exactly the frames that change.
+-->
+<style>
+@font-face{font-family:"Anton";src:url("fonts/Anton-Regular.ttf") format("truetype");font-weight:400;font-style:normal}
+@font-face{font-family:"Inter";src:url("fonts/InterVariable.ttf") format("truetype");font-weight:100 900;font-style:normal}
+html,body{margin:0;width:1080px;height:1920px;background:transparent;overflow:hidden}
+canvas{display:block;width:1080px;height:1920px}
+</style>
+</head>
+<body>
+<canvas width="1080" height="1920"></canvas>
+<script>
+(() => {
+"use strict";
+const real = document.querySelector("canvas").getContext("2d");
+let c = real;
+const DISPLAY = 'Anton,Impact,"Arial Black",system-ui,sans-serif';
+const TEXT = 'Inter,system-ui,-apple-system,"Segoe UI",sans-serif';
+const ink = "#141512", paper = "#fffdf5", lime = "#c1ff80", peach = "#ffd0af";
+// Series: pulso (lime master), indice (paper accents, lime underline), noche (peach, darker middle).
+const ACCENT = [lime, paper, peach];
+const MIDDLE_SHADE = [0.30, 0.30, 0.42];
+// refuted, misleading, supported, uncertain: same in every series.
+const GROUND = ["#ff715e", "#ffb674", "#72efbd", paper];
+
+let S = null, LM = false, warnings = [], gradient = null;
+// Display sizes in the design are Impact's. Another face is scaled so its capitals have
+// Impact's height (0.791 em), which keeps every ink bound where the design puts it.
+const CAP = 0.791;
+let DK = 1;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+// E(t,n) = 1 - (1 - clamp(t/n))^3
+const ease = (t, n) => 1 - (1 - clamp(t / n)) ** 3;
+const accent = () => ACCENT[S.style];
+
+// ---- text ----
+const widths = new Map();
+function fontOf(size, display) { return display ? "400 " + (size * DK).toFixed(2) + "px " + DISPLAY : "850 " + size + "px " + TEXT; }
+function measure(s, size, display = false) {
+  const key = size + "|" + display + "|" + s;
+  let w = widths.get(key);
+  if (w === undefined) { real.font = fontOf(size, display); w = real.measureText(s).width; widths.set(key, w); }
+  return w;
+}
+function inkDescent(s, size, display) {
+  real.font = fontOf(size, display); real.textBaseline = "middle";
+  const m = real.measureText(s);
+  return { descent: m.actualBoundingBoxDescent, width: m.actualBoundingBoxLeft + m.actualBoundingBoxRight };
+}
+// Centered text; a width limit condenses it (canvas fillText), as the design intends.
+function type(s, x, y, size, color, width, display = false, stroke = 0) {
+  if (!s) return;
+  c.font = fontOf(size, display); c.textAlign = "center"; c.textBaseline = "middle";
+  if (stroke) { c.lineWidth = stroke; c.strokeStyle = ink; c.strokeText(s, x, y, width); }
+  c.fillStyle = color; c.fillText(s, x, y, width);
+}
+// Called at init for every fixed string: how much a width limit condenses it.
+function check(what, s, size, width, display = false, floor = display ? 0.62 : 0.85) {
+  if (!s) return;
+  const w = measure(s, size, display);
+  if (w > width / floor) warnings.push(what + " is condensed to " + Math.round((100 * width) / w) + "% to fit " + width + " px: " + JSON.stringify(s));
+}
+
+// ---- primitives (as in the prototype) ----
+function group(x, y, k, fn) { c.save(); c.translate(x, y); c.scale(k, k); fn(); c.restore(); }
+function box(x, y, w, h, color, r = 0) { c.fillStyle = color; c.beginPath(); c.roundRect(x, y, w, h, r); c.fill(); }
+function path(d, color, width = 0) {
+  const p = new Path2D(d); p.__d = d;
+  if (width) { c.lineWidth = width; c.strokeStyle = color; c.stroke(p); } else { c.fillStyle = color; c.fill(p); }
+}
+function oval(x, y, a, b, color) { c.fillStyle = color; c.beginPath(); c.ellipse(x, y, a, b, 0, 0, Math.PI * 2); c.fill(); }
+
+// ---- layers ----
+// Amended layout (design/TIKTOK-V2.md, "Amendments"): the face stays clear, text sits on
+// the chest and below, the identity strip at the top left, the claim bar above the verdict.
+const BAR_KICK_Y = 790, BAR_Y = 878, CAPTION_Y = 1292, VERDICT_Y = 1127, SETTLED_Y = 990;
+const LABEL_Y = 1086, VALUE_Y = 1192, CREDIT_Y = 1300, CONTEXT_Y = 1378, FOOT_Y = 1392, DISCLOSE_Y = 1442;
+function shade() { c.fillStyle = gradient; c.fillRect(0, 0, 1080, 1920); }
+
+function mark(shape) {
+  if (shape === 0) {
+    path("M-23 -56H23L56 -23V23L23 56H-23L-56 23V-23Z", ink);
+    path("M-20 -20L20 20M20 -20L-20 20", paper, 13);
+  } else if (shape === 2) {
+    oval(0, 0, 56, 56, ink); path("M-29 0L-7 22L31 -21", paper, 14);
+  } else if (shape === 1) {
+    path("M0 -60L63 51H-63Z", ink); box(-6, -18, 12, 36, paper, 5); oval(0, 32, 7, 7, paper);
+  } else {
+    path("M0 -66L66 0L0 66L-66 0Z", ink); type("?", 0, 0, 76, paper, 70);
+  }
+}
+function verdict(card, y, k) {
+  group(480, y, k, () => {
+    box(-399, -115, 814, 242, ink, 14); box(-407, -125, 814, 242, GROUND[card.shape], 14);
+    group(-314, 0, 1, () => mark(card.shape));
+    if (card.word.length > 1) {
+      type(card.word[0], 70, -52, 100, ink, 622, true); type(card.word[1], 70, 47, 112, ink, 622, true);
+    } else type(card.word[0], 70, 0, 205, ink, 622, true);
+  });
+}
+// Draft only: an unsourced card never shows a verdict.
+function missing(y, k) {
+  group(480, y, k, () => {
+    box(-399, -115, 814, 242, ink, 14); box(-407, -125, 814, 242, paper, 14);
+    type("Falta la fuente", 0, 0, 120, ink, 740, true);
+  });
+}
+function credit(card, y = CREDIT_Y) {
+  if (!card.credit) return;
+  const w = Math.min(824, measure(card.credit, 34) + 40);
+  box(480 - w / 2, y - 32, w, 64, ink, 10); type(card.credit, 480, y, 34, paper, w - 38);
+}
+// The claim (or question) the verdict judges. `text` overrides it for a later finding.
+function bar(text, kicker) {
+  const O = S.opening;
+  if (!O && !text) return;
+  const t = text || O.text, kick = text ? "" : O.kicker, claim = !text && O.style === "claim";
+  if (kick) type(kick, 480, BAR_KICK_Y, 40, paper, 794, false, 9);
+  if (claim) type(t, 480, BAR_Y, 80, accent(), 800, true, 12);
+  else type(t, 480, BAR_Y, text ? 64 : 70, paper, 800, !text, text ? 12 : 11);
+}
+function opening(f) {
+  const O = S.opening, n = O.lines.length;
+  const size = n === 1 ? 150 : n === 2 ? 136 : 108, step = n === 1 ? 0 : n === 2 ? 142 : 114;
+  const top = (n === 1 ? 1030 : n === 2 ? 985 : 950);
+  if (O.kicker) type(O.kicker, 480, top - (n === 1 ? 118 : 108), 52, paper, 794, false, 10);
+  const k = LM ? 1 : 0.92 + 0.1 * ease(f, 5) - 0.02 * ease(f - 5, 4);
+  O.lines.forEach((s, i) => group(480, top + step * i, k, () =>
+    type(s, 0, 0, size, O.style === "claim" ? accent() : paper, 800, true, 16)));
+}
+function caption(page, f) {
+  const words = page.words, wd = words.map((w) => measure(w.text, 106) + 46);
+  const total = wd.reduce((a, b) => a + b, 0);
+  let onset = words[0].hl;
+  for (const w of words) if (w.hl <= f) onset = w.hl;
+  const later = words.map((w) => w.hl).filter((h) => h > onset);
+  const next = later.length ? Math.min(...later) : page.end;
+  const age = f - onset, pop = !LM && next - onset >= 5;
+  const k = pop ? 1 + 0.05 * (ease(age, 2) - ease(age - 2, 3)) : 1;
+  group(480, CAPTION_Y, Math.min(1, 805 / total), () => {
+    let x = -total / 2, a0 = null, a1 = null;
+    const xs = wd.map((w) => { const left = x; x += w; return left; });
+    words.forEach((w, i) => { if (w.hl === onset) { if (a0 === null) a0 = xs[i]; a1 = xs[i] + wd[i]; } });
+    const mid = (a0 + a1) / 2;
+    group(mid, 0, k, () => box(a0 - mid, -71, a1 - a0, 142, accent(), 16));
+    words.forEach((w, i) => {
+      const active = w.hl === onset, cx = xs[i] + wd[i] / 2;
+      if (active) group(mid, 0, k, () => type(w.text, cx - mid, -3, 106, ink, wd[i] - 44));
+      else type(w.text, cx, -3, 106, paper, wd[i] - 44, false, 15);
+    });
+  });
+}
+function underline(value, size) {
+  const m = inkDescent(value, size, true), w = Math.min(360, m.width);
+  box(-w / 2, m.descent + 12, w, 10, lime, 3);
+}
+function proof(card, t) {
+  const rise = LM ? 0 : 14 * (1 - ease(t, 7));
+  const pop = (i) => (i && !LM ? 0.82 + 0.21 * ease(t, 5) - 0.03 * ease(t - 5, 4) : 1);
+  if (card.ba) {
+    const B = card.ba;
+    const sides = [[274, B.before, 140, paper], [677, B.after, 150, accent()]];
+    sides.forEach(([x, side, size, color], i) => {
+      group(x, VALUE_Y + rise, pop(i), () => {
+        type(side.value, 0, 0, size, color, 360, true, 13);
+        if (i && S.style === 1) underline(side.value, size);
+      });
+    });
+    // The periods go on top of the values, so a popping value never covers its label.
+    sides.forEach(([x, side]) => type(side.period, x, LABEL_Y, 40, paper, 360, false, 9));
+    type("→", 480, VALUE_Y - 10 + rise, 64, paper, 90, false, 9);
+  } else if (card.pair) {
+    const P = card.pair;
+    type(P.unit, 480, 1060, 44, paper, 762, false, 9);
+    [[274, "Dijo", P.said, 140, paper], [677, "El dato", P.data, 160, accent()]].forEach(([x, label, value, size, color], i) => {
+      type(label, x, 1112, 44, paper, 360, false, 9);
+      group(x, 1200 + rise, pop(i), () => {
+        type(value, 0, 0, size, color, 360, true, 13);
+        if (i && S.style === 1) underline(value, size);
+      });
+    });
+  } else {
+    const lines = card.fact;
+    if (lines.length === 1) type(lines[0], 480, 1165 + rise, 104, accent(), 804, true, 14);
+    else lines.forEach((s, i) => type(s, 480, 1112 + 106 * i + rise, 100, i ? accent() : paper, 804, true, 14));
+  }
+}
+function contextLine(card) {
+  if (!card.context) return;
+  const label = card.contextLabel || "", rest = card.context.slice(label.length + 1).trim();
+  const lw = measure(label, 30) + 28, tw = measure(rest, 32);
+  const w = Math.min(824, lw + tw + 44), x0 = 480 - w / 2;
+  box(x0, CONTEXT_Y - 29, w, 58, ink, 9);
+  box(x0 + 6, CONTEXT_Y - 23, lw, 46, peach, 7);
+  type(label, x0 + 6 + lw / 2, CONTEXT_Y, 30, ink, lw - 12);
+  type(rest, x0 + lw + 6 + (w - lw - 6) / 2, CONTEXT_Y, 32, paper, w - lw - 30);
+}
+function judgment(beat, f) {
+  const card = S.cards[beat.card], lead = beat.card === S.lead;
+  bar(lead ? "" : card.subject);
+  const t = f - beat.v, p = LM ? Number(f >= beat.d) : ease(f - beat.d + 8, 8);
+  const y = VERDICT_Y - (VERDICT_Y - SETTLED_Y) * p, k = 1 - 0.5 * p;
+  if (!card.credit && S.draft) { missing(y, k); return; }
+  const impact = LM ? 1 : 0.72 + 0.3 * ease(t, 4) - 0.02 * ease(t - 4, 4);
+  verdict(card, y, impact * k);
+  credit(card);
+  if (f >= beat.d) proof(card, f - beat.d);
+  if (beat.ctx !== null && f >= beat.ctx) contextLine(card);
+}
+// The last beat: a card that stands alone in a chat (who and when, the claim, the verdict,
+// the fact with its periods, the source, the series mark, where the links are, the method).
+function finalCard() {
+  const F = S.final, card = S.cards[F.card];
+  c.fillStyle = "rgba(20,21,18,0.80)"; c.fillRect(0, 0, 1080, 1920);
+  bar("");
+  if (!card.credit && S.draft) missing(SETTLED_Y + 60, 0.6);
+  else { verdict(card, SETTLED_Y, 0.5); proof(card, 99); credit(card); }
+  type(F.footer[0], 480, FOOT_Y, 32, paper, 800);
+  type(F.footer[1], 480, DISCLOSE_Y, 26, paper, 800);
+}
+function persistent(cover) {
+  let top = cover ? 400 : 192;
+  if (S.draft) {
+    box(64, top, 540, 62, paper, 8); type("BORRADOR · SIN REVISIÓN", 334, top + 30, 34, ink, 514);
+    top += 70;
+  }
+  const I = S.identity;
+  let x = 64;
+  if (I.mark) {
+    const mw = measure(I.mark, 28) + 28;
+    box(x, top, mw, 58, accent(), 8); type(I.mark, x + mw / 2, top + 29, 28, ink, mw - 16);
+    x += mw + 6;
+  }
+  if (I.line) {
+    const w = Math.min(836 - x, measure(I.line, 34) + 36);
+    box(x, top, w, 58, ink, 8); type(I.line, x + w / 2, top + 29, 34, paper, w - 24);
+  }
+  let y = top + 64;
+  for (const [s, bg, fg] of [[I.event, ink, paper], [I.label, paper, ink]]) {
+    if (!s) continue;
+    const w = Math.min(772, measure(s, 28) + 30);
+    box(64, y, w, 46, bg, 7); type(s, 64 + w / 2, y + 23, 28, fg, w - 20);
+    y += 52;
+  }
+}
+function coverLayer() {
+  const C = S.cover, card = S.cards[C.card], n = C.lines.length;
+  const size = n === 1 ? 132 : n === 2 ? 118 : 96, step = n === 1 ? 0 : n === 2 ? 124 : 100;
+  const top = 900;
+  if (C.kicker) type(C.kicker, 480, top - 100, 48, paper, 794, false, 10);
+  C.lines.forEach((s, i) => type(s, 480, top + step * i, size, S.opening.style === "claim" ? accent() : paper, 800, true, 15));
+  const vy = top + step * (n - 1) + 215;
+  if (!card.credit && S.draft) missing(vy, 0.7);
+  else { verdict(card, vy, 0.7); credit(card, vy + 128); }
+}
+
+function draw(f, cover = false) {
+  c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1;
+  c.clearRect(0, 0, 1080, 1920);
+  c.lineJoin = "round"; c.lineCap = "round";
+  shade();
+  if (cover) coverLayer();
+  else if (S.final && f >= S.final.start) finalCard();
+  else {
+    const beat = S.beats.find((b) => !b.final && f >= b.v && f < b.end);
+    if (beat) judgment(beat, f);
+    else {
+      if (S.opening && S.opening.large && f < S.opening.end) opening(f);
+      else bar("");
+      const page = S.captions.find((p) => f >= p.start && f < p.end);
+      if (page) caption(page, f);
+    }
+  }
+  persistent(cover);
+  // Keep one corner pixel (under the platform UI) transparent: Chrome drops the alpha
+  // channel from fully opaque captures, and ffmpeg must see one pixel format throughout.
+  c.clearRect(0, 0, 1, 1);
+}
+
+function recorder() {
+  const log = [], stack = [];
+  let st = { globalAlpha: 1 };
+  const fmt = (a) => (typeof a === "number" ? Math.round(a * 1e4) / 1e4 : a && a.__d ? a.__d : String(a));
+  const ctx = new Proxy({}, {
+    get(_, p) {
+      if (p === "save") return () => { stack.push({ ...st }); log.push("s"); };
+      if (p === "restore") return () => { st = stack.pop() || st; log.push("r"); };
+      if (p in st) return st[p];
+      return (...a) => { log.push(p + "(" + a.map(fmt).join(",") + ")"); };
+    },
+    set(_, p, v) { st[p] = v; log.push(p + "=" + fmt(v)); return true; },
+  });
+  return { ctx, log };
+}
+
+async function init(data) {
+  S = data; LM = !!S.lowMotion; warnings = []; widths.clear();
+  await Promise.all([document.fonts.load('400 100px "Anton"'), document.fonts.load('850 100px "Inter"')]);
+  for (const face of ['400 100px "Anton"', '850 100px "Inter"']) {
+    if (!document.fonts.check(face)) warnings.push("bundled font did not load (" + face + "); using the system fallback");
+  }
+  DK = 1; widths.clear();
+  real.font = fontOf(100, true); real.textBaseline = "alphabetic";
+  const cap = real.measureText("H").actualBoundingBoxAscent;
+  DK = cap > 0 ? (CAP * 100) / cap : 1;
+  widths.clear();
+  // Dark only where text sits (A8): behind the identity strip, then from the chest down.
+  const g = real.createLinearGradient(0, 0, 0, 1920);
+  [[0, 0.42], [0.16, 0], [0.40, 0], [0.52, MIDDLE_SHADE[S.style]], [0.68, 0.55], [0.80, 0.45], [1, 0.25]]
+    .forEach(([at, a]) => g.addColorStop(at, "rgba(0,0,0," + a + ")"));
+  g.__d = "shade" + S.style; gradient = g;
+  if (S.opening) {
+    S.opening.lines.forEach((s, i) => check("opening line " + (i + 1), s, S.opening.lines.length === 1 ? 150 : S.opening.lines.length === 2 ? 136 : 108, 800, true));
+    check("claim bar", S.opening.text, S.opening.style === "claim" ? 80 : 70, 800, true);
+  }
+  S.cards.forEach((card) => {
+    check(card.id + " verdict word", card.word.length > 1 ? card.word[1] : card.word[0], card.word.length > 1 ? 112 : 205, 622, true);
+    if (card.id !== (S.cards[S.lead] || {}).id) check(card.id + " subject", card.subject, 64, 800);
+    if (card.credit) check(card.id + " source line", card.credit, 34, 786, false, 0.999);
+    if (card.pair) {
+      check(card.id + " unit line", card.pair.unit, 44, 762);
+      check(card.id + " said figure", card.pair.said, 140, 360, true);
+      check(card.id + " data figure", card.pair.data, 160, 360, true);
+    }
+    if (card.ba) {
+      check(card.id + " before period", card.ba.before.period, 40, 360);
+      check(card.id + " after period", card.ba.after.period, 40, 360);
+      check(card.id + " before value", card.ba.before.value, 140, 360, true);
+      check(card.id + " after value", card.ba.after.value, 150, 360, true);
+    }
+    if (card.fact) card.fact.forEach((s, i) => check(card.id + " fact line " + (i + 1), s, 100, 804, true));
+    if (card.context) check(card.id + " context line", card.context, 32, 760);
+  });
+  for (const page of S.captions) {
+    const total = page.words.reduce((a, w) => a + measure(w.text, 106) + 46, 0);
+    const size = 106 * Math.min(1, 805 / total);
+    if (size < 72) warnings.push("caption \"" + page.words.map((w) => w.text).join(" ") + "\" shrinks to " + Math.round(size) + " px (minimum 72)");
+  }
+  if (S.identity.line) check("identity strip", S.identity.line, 34, 640);
+  draw(0);
+  return { warnings };
+}
+function render(f) { draw(f, false); return f; }
+function cover() { draw(0, true); return true; }
+function changes() {
+  const frames = [];
+  let prev = null;
+  for (let f = 0; f < S.frames; f++) {
+    const r = recorder(); c = r.ctx;
+    try { draw(f, false); } finally { c = real; }
+    const key = r.log.join("|");
+    if (key !== prev) frames.push(f);
+    prev = key;
+  }
+  return frames;
+}
+window.__scene = { init, render, cover, changes };
+})();
+</script>
+</body>
+</html>

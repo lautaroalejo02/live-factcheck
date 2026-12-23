@@ -6,15 +6,28 @@ requires-python = ">=3.11"
 dependencies = [
   "duckdb>=1.1.0",
   "fastapi>=0.115.0",
+  "httpx>=0.27.0",
   "pydantic>=2.9.0",
   "pydantic-settings>=2.6.0",
   "uvicorn[standard]>=0.32.0",
+  "websockets>=13.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.27.0",
   "pytest>=8.3.0",
+]
+# EMBEDDING_PROVIDER=local: multilingual sentence model on the CPU (ONNX). Never
+# imported unless selected. The model downloads on first use (~220 MB).
+local = [
+  "fastembed>=0.10.0",
+]
+# FILE_ASR_PROVIDER=local|whisper|parakeet (clip tool), Apple Silicon via MLX: Whisper
+# large-v3-turbo with the language forced (default engine) and Parakeet TDT 0.6B v3.
+# Never imported unless selected. Models download on first use (about 1.6 GB and 2.51 GB).
+asr-local = [
+  "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "parakeet-mlx>=0.8.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [build-system]

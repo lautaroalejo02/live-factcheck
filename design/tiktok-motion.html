@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="es-AR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>En foco · Mesa de edición</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b101c;color:#f6f8ff;font:16px system-ui;min-height:100svh;display:grid;place-items:center}
+main{display:flex;gap:clamp(25px,6vw,104px);align-items:center;padding:22px}
+canvas{width:min(48vw,52svh,520px);height:auto;box-shadow:0 18px 70px #0009;display:block}
+aside{width:min(35vw,350px)}
+h1{font-size:40px;letter-spacing:-2px;margin:8px 0}
+small,label,time{color:#adb9d2;font-size:13px}
+label{display:block;margin:24px 0 8px}
+nav,footer{display:flex;gap:5px;align-items:center}
+button{background:#1b2436;color:inherit;border:1px solid #354159;border-radius:9px;font:600 14px system-ui;padding:11px;flex:1;cursor:pointer}
+button:hover{border-color:#a6c4ff}
+button[aria-pressed=true],#play{background:#315bdf;border-color:#729bff}
+input{width:100%;margin:24px 0 12px;accent-color:#729bff;cursor:pointer}
+time{font:14px monospace;margin-left:auto}
+footer{margin-top:24px;flex-wrap:wrap}
+footer button{font-size:12px;flex:auto}
+p{color:#adb9d2;font-size:14px;line-height:1.5}
+@media(max-width:700px){main{flex-direction:column;padding:12px;gap:10px}canvas{width:min(92vw,36svh)}aside{width:min(92vw,380px)}h1,aside>small{display:none}label,footer{margin-top:10px}input{margin-top:12px}}
+</style>
+<main>
+<canvas width="1080" height="1920" aria-label="Debate ficticio sobre viviendas. Cuatro afirmaciones y sus chequeos."></canvas>
+<aside>
+<small>CHEQUEO EN VIDEO　 /　 01</small>
+<h1>En foco</h1>
+<p>Debate simulado · 30 s · Sin audio<br>Las cifras y las fuentes son ficticias.</p>
+<nav><button id="play">Pausar</button><button id="cover">Portada</button></nav>
+<input type="range" min="0" max="899" value="0" aria-label="Fotograma">
+<nav><strong id="phase"></strong><time></time></nav>
+<label>Video original</label>
+<nav id="format"><button>Vertical</button><button>Horizontal</button></nav>
+<label>Estilo de la serie</label>
+<nav id="style"><button>Pulso</button><button>Índice</button><button>Noche</button></nav>
+<footer></footer>
+</aside>
+</main>
+<script>
+"use strict";
+const $=s=>document.querySelector(s), c=$('canvas').getContext('2d');
+const ink='#f6f8ff', shell='#101624', muted='#adb9d2', line='#354159';
+const styles=[['#a6c4ff','#315bdf'],['#59edc4','#126058'],['#dab4ff','#523383']];
+const checks=[
+ ['Refutado','#ff9fb9','#502139','“Entregamos 800 viviendas.”','Viviendas entregadas','El registro cuenta 320 entregas.','Registro de Obras'],
+ ['Engañoso','#dab4ff','#422a62','“Y además, todas son nuevas.”','Antigüedad','El total incluye 90 viviendas','Registro de Obras','que se refaccionaron.'],
+ ['Respaldado','#74f2cf','#103e39','“Hay obras en seis barrios.”','Barrios con obras','El mapa ubica las obras en','Mapa Urbano','los seis barrios mencionados.'],
+ ['Incierto','#edf3ff','#323e55','“En marzo terminamos todo.”','Fecha de cierre','El plan no fija una fecha','Plan de Obras','para terminar las obras.']
+];
+// Output frames. Only the first stamp inserts a hold.
+const starts=[54,213,393,573], hits=[126,306,486,666];
+const speech=[
+ [54,90,'Entregamos 800'],[90,122,'viviendas.'],
+ [213,253,'Y además,'],[253,302,'todas son nuevas.'],
+ [393,437,'Hay obras'],[437,482,'en seis barrios.'],
+ [573,614,'En marzo'],[614,662,'terminamos todo.']
+];
+const clamp=x=>Math.min(1,Math.max(0,x)), out=x=>1-(1-clamp(x))**3;
+const ease=(f,a,n)=>out((f-a)/n);
+function box(x,y,w,h,color,r=0){c.fillStyle=color;c.beginPath();c.roundRect(x,y,w,h,r);c.fill()}
+function path(d,color,w=0){const p=new Path2D(d);if(w){c.lineWidth=w;c.strokeStyle=color;c.stroke(p)}else{c.fillStyle=color;c.fill(p)}}
+function type(s,x,y,size,color=ink,weight=800,max=810,align='left'){
+ c.font=weight+' '+size+'px system-ui,sans-serif';c.textAlign=align;c.fillStyle=color;c.fillText(s,x,y,max)
+}
+function group(x,y,scale,alpha,draw){c.save();c.translate(x,y);c.scale(scale,scale);c.globalAlpha*=clamp(alpha);draw();c.restore()}
+function shape(i,x,y,r,color){
+ group(x,y,r/50,1,()=>{
+ path(['M-19 -45H19L45 -19V19L19 45H-19L-45 19V-19ZM-15 -15L15 15M15 -15L-15 15',
+ 'M0 -44A44 44 0 1 1 -0.1 -44Z','M0 -44A44 44 0 1 1 -0.1 -44ZM-23 1L-6 18L24 -16',
+ 'M0 -46L46 0L0 46L-46 0Z'][i],color,8);
+ if(i===1)path('M0 -44A44 44 0 0 0 0 44Z',color);
+ if(i===3)type('?',0,19,55,color,900,50,'center')
+ })
+}
+// Original geometric broadcast stand-in. All movement runs on the source clock.
+function broadcast(s,wide,punch){
+ const y=wide?300:0,h=wide?608:1920;
+ c.save();c.beginPath();c.rect(0,y,1080,h);c.clip();
+ const g=c.createLinearGradient(0,y,1050,y+h);g.addColorStop(0,'#274d9c');g.addColorStop(1,'#0e1836');box(0,y,1080,h,g);
+ group(540,wide?565:610,(wide?.73:1.07)*punch,1,()=>{
+ for(let j=-5;j<6;j++)box(j*193,-1000,4,2400,'#94ceff25');
+ path('M-860 -540L-370 -540L-730 710H-1220Z','#6497ef');
+ path('M-760 -540L-550 -540L-910 710H-1120Z','#e1ebff');
+ for(let j=0;j<8;j++)box(300,-360+j*100,560,7,'#6c9dea55');
+ path('M-450 800L-410 337Q-400 260 -268 225L-90 163H80L279 222Q393 253 408 348L470 900Z','#10162c');
+ path('M-104 155L-12 540L105 161Z','#e3f0ff');
+ path('M-80 72V178L-10 233L77 169V69Z','#956997');
+ path('M-100 160L-220 255L-145 272L-186 305L-8 563ZM96 160L218 255L140 272L181 305L-8 563Z','#293e69');
+ path('M-46 220H19L7 256L22 452L-12 531L-47 452L-29 256Z','#548fff');
+ group(6*Math.sin(s/21),4*Math.cos(s/13),1,1,()=>{
+ c.rotate(.028*Math.sin(s/24));
+ path('M-137 -135Q-120 -252 16 -236Q139 -234 139 -93L118 57L61 135Q27 163 -35 155L-111 85Z','#eaa5ae');
+ path('M-129 -118L-54 -178L-76 -62L-41 89L34 156L-35 155L-111 85Z','#c37793');
+ path('M-135 -12L-169 -130Q-179 -204 -113 -228Q-97 -290 15 -277Q150 -267 156 -188L137 -68L99 -165Q7 -138 -93 -179L-115 -43Z','#111a34');
+ path('M-143 -172Q-134 -242 -22 -241L-80 -215Z','#405582');
+ path('M-94 -66L-44 -71M41 -70L93 -65','#382942',12);
+ path('M-81 -42H-59M52 -42H74','#131c30',10);
+ path('M9 -47L-5 13L24 12','#ad5c79',7);
+ const talk=speech.some(([a,b])=>s>=a-(a>=138?12:0)&&s<b-(a>=138?12:0));
+ box(-28,60,70,talk?9+15*Math.abs(Math.sin(s*.46)):7,'#6a354f',8)
+ });
+ path('M-322 599L-210 190M310 599L210 190','#080f21',15);
+ box(-239,125,64,128,'#161d34',30);box(178,125,64,128,'#161d34',30);
+ box(-610,471,1220,820,'#233760');box(-610,471,1220,18,'#6396f3')
+ });
+ c.restore()
+}
+function caption(f,accent){
+ const page=speech.find(([a,b])=>f>=a&&f<b);if(!page)return;
+ const [a,b,str]=page,words=str.split(' '),span=(b-a)/words.length;
+ c.font='850 62px system-ui,sans-serif';
+ const widths=words.map(w=>c.measureText(w).width+38),total=widths.reduce((x,y)=>x+y);
+ group(495,984,Math.min(1,850/(total+28)),1,()=>{
+ let x=-total/2;box(x-14,-58,total+28,116,shell,25);
+ words.forEach((w,j)=>{
+ const age=f-a-j*span,active=age>=0&&age<span;
+ const k=active?1+.075*(ease(age,0,2)-ease(age,2,3)):1;
+ group(x+widths[j]/2,0,k,1,()=>{
+ if(active)box(-widths[j]/2,-45,widths[j],90,accent,16);
+ type(w,0,22,62,active?shell:age<0?muted:ink,850,800,'center')
+ });x+=widths[j]
+ })
+ })
+}
+function stamp(i,x,y,age){
+ const [label,fg,bg]=checks[i],k=1.18-.22*ease(age,0,4)+.04*ease(age,4,4);
+ group(x,y,k,clamp((age+1)/3),()=>{
+ c.rotate(-.055*(1-ease(age,0,7)));
+ box(-290,-56,580,112,fg,20);box(-285,-51,570,102,bg,16);
+ shape(i,-222,0,38,fg);type(label.toUpperCase(),-158,22,62,fg,950,420)
+ })
+}
+function evidence(i,f,accent,variant){
+ const age=f-hits[i],data=checks[i],intro=ease(f,starts[i],8);
+ const leave=ease(f,(starts[i+1]??750)-7,7);
+ group(60,1070+30*(1-intro),1,intro*(1-leave),()=>{
+ const h=age<0?212:212+176*ease(age,0,6);
+ box(0,0,870,h,shell,30);box(0,32,9,h-64,age<0?accent:data[1],5);
+ if(age<0){
+ type('0'+(i+1)+'  /  04     LO QUE DIJO',36,65,30,accent,800);
+ type(data[3],34,151,56,ink,850,796);return
+ }
+ const p=ease(age,6,8);
+ stamp(i,variant===1?534:336,77,age);
+ group(0,16*(1-p),1,p,()=>{
+ if(!i){
+ ['Dijo','Registro'].forEach((v,j)=>{
+ const y=185+j*56;type(v,36,y,34,muted,650);
+ box(224,y-25,401,23,line,10);box(224,y-25,401*[1,.4][j]*ease(age,8+3*j,13),23,j?accent:ink,10);
+ type(j?'320':'800',825,y+5,50,j?accent:ink,900,170,'right')
+ });
+ type(data[5],36,304,39,ink,720)
+ }else{
+ type(data[5],36,205,47,ink,750,795);type(data[7],36,262,47,ink,750,795)
+ }
+ type('Fuente · '+data[6],36,357,32,accent,700)
+ })
+ })
+}
+function headline(f,cover,accent,base,variant){
+ const p=cover?1:1-ease(f,47,7);
+ group(60,cover?818:905,1,p,()=>{
+ box(0,0,870,cover?524:434,shell,30);
+ type('INTENDENTE   /   12 JUN 2026',36,62,32,accent,780);
+ type('¿Entregaron',32,178,106,ink,900,806);
+ const k=cover?1:.78+.27*ease(f,0,6)-.05*ease(f,6,4);
+ group(197,300,k,1,()=>{
+ box(-160,-99,320,184,base,19);type('800',0,55,152,ink,950,298,'center')
+ });
+ type('viviendas?',380,336,92,ink,900,455);
+ if(cover)stamp(0,335,449,12)
+ })
+}
+function summary(f,accent,base){
+ const age=f-750;
+ group(0,0,1,ease(age,0,7),()=>{
+ box(0,0,1080,1920,shell);
+ type('4 chequeos',60,444,120,ink,920,860);
+ checks.forEach(([label,color,bg,,subject],j)=>{
+ const p=ease(age,3+j*3,8);
+ group(60,504+j*124+26*(1-p),1,p,()=>{
+ box(0,0,870,110,bg,20);shape(j,57,55,34,color);
+ type(label,115,70,41,color,850,258);type(subject,393,69,37,ink,670,450)
+ })
+ });
+ type('FUENTES',62,1070,31,accent);
+ ['Registro de Obras','Mapa Urbano','Plan de Obras'].forEach((v,i)=>{
+ type(v,62,1135+i*63,40,ink,740);
+ type(['registro.example','mapa.example','plan.example'][i],925,1135+i*63,33,muted,600,355,'right')
+ });
+ const p=ease(age,19,9);
+ group(60,1330+22*(1-p),1,p,()=>{
+ box(0,0,870,108,base,22);type('Seguinos para más chequeos',435,70,48,ink,820,810,'center')
+ })
+ })
+}
+function draw(f,wide,variant,cover=false){
+ if(cover)f=125;
+ const [accent,base]=styles[variant],s=f<126?f:f<138?125:Math.min(f-12,737);
+ const i=starts.filter(a=>a<=f).length-1;
+ c.lineJoin=c.lineCap='round';box(0,0,1080,1920,shell);
+ for(let j=0;j<26;j++)box(j*46,0,2,1920,'#293655');
+ const age=f-126;
+ broadcast(s,wide,1+.075*(ease(age,0,5)-ease(age,12,10)));
+ if(wide){box(0,908,1080,8,base);box(0,1468,1080,452,'#151e31')}
+ if(cover||f<54)headline(f,cover,accent,base,variant);
+ else if(f<750){
+ caption(f,accent);
+ evidence(i,f,accent,variant);
+ if(f>=hits[i] && f<(starts[i+1]??750)-1){
+ box(60,945,870,92,shell,20);
+ type('0'+(i+1)+'   /   '+checks[i][4],92,1006,43,ink,770,790)
+ }
+ }else summary(f,accent,base);
+ box(60,174,870,12,line,6);box(60,174,870*(cover?1:(f+1)/900),12,accent,6);
+ box(60,201,870,80,shell,21);
+ group(83,214,1.65,1,()=>path('M3 14v5m6-12v18m6-22v11m0 7 5 5 10-17',accent,3.6));
+ type('EJEMPLO FICTICIO',158,253,33,ink,850,385);
+ checks.forEach((d,j)=>{
+ const x=616+j*84,done=cover?j===0:f>=hits[j]+4;
+ if(done)shape(j,x,241,cover?26:26+7*(1-ease(f,hits[j]+4,6)),d[1]);
+ else type('0'+(j+1),x,252,30,j===i?accent:muted,800,65,'center')
+ });
+ box(60,1475,870,63,shell,18);
+ type('Chequeo automático con revisión humana',495,1518,33,ink,680,826,'center')
+}
+window.renderFrame=draw;
+let frame=0,wide=false,variant=0,cover=false,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+let epoch=performance.now();
+function paint(){
+ draw(frame,wide,variant,cover);
+ $('input').value=frame;
+ $('time').textContent=(frame/30).toFixed(2).replace('.',',')+' / 30 s';
+ $('#play').textContent=playing?'Pausar':'Reproducir';
+ $('#cover').setAttribute('aria-pressed',cover);
+ const i=starts.filter(a=>a<=frame).length-1;
+ $('#phase').textContent=cover?'Portada':frame>=750?'Resumen':i<0?'Apertura':frame<hits[i]?'Cita '+(i+1):checks[i][0];
+ for(const [id,value] of [['format',+wide],['style',variant]])
+ Array.from($('#'+id).children).forEach((b,j)=>b.setAttribute('aria-pressed',j===value))
+}
+function seek(n){playing=false;cover=false;frame=n;paint()}
+$('input').oninput=e=>seek(+e.target.value);
+$('#play').onclick=()=>{
+ if(cover||frame===899)frame=0;
+ cover=false;playing=!playing;epoch=performance.now()-frame*1000/30;paint()
+};
+$('#cover').onclick=()=>{playing=false;cover=!cover;paint()};
+for(const id of ['format','style'])Array.from($('#'+id).children).forEach((b,j)=>b.onclick=()=>{
+ if(id==='format')wide=!!j;else variant=j;paint()
+});
+['Inicio','Datos','Engañoso','Respaldado','Incierto','Cierre'].forEach((s,j)=>{
+ const b=document.createElement('button');b.textContent=s;b.onclick=()=>seek([0,156,336,516,696,784][j]);$('footer').append(b)
+});
+function loop(now){
+ if(playing){
+ const next=Math.min(899,Math.max(0,Math.floor((now-epoch)*.03)));
+ if(frame!==next){frame=next;if(frame===899)playing=false;paint()}
+ }
+ requestAnimationFrame(loop)
+}
+paint();requestAnimationFrame(loop)
+</script>
+</html>

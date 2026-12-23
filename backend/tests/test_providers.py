@@ -164,3 +164,79 @@ def test_search_payloads_and_escalation_parser() -> None:
     assert "rioplatense" in str(anthropic["system"]).lower() or "Rioplatense" in str(anthropic["system"])
     assert anthropic["system"] == openai["messages"][0]["content"]  # type: ignore[index]
     assert "voseo" in triage_state(_request())
+
+
+def _word(text: str, speaker: str, start: float) -> dict[str, object]:
+    return {"text": text, "start": start, "end": start + 0.3, "speaker_id": speaker}
+
+
+def test_a_diarized_segment_with_two_speakers_becomes_two_turns() -> None:
+    from live_factcheck.providers.elevenlabs import parse_elevenlabs_events
+
+    words = [
+        _word("La", "speaker_0", 1.0),
+        _word("inflación", "speaker_0", 1.3),
+        _word("bajó.", "speaker_0", 1.6),
+        _word("Eso", "speaker_1", 2.0),
+        _word("no", "speaker_1", 2.3),
+        _word("es", "speaker_1", 2.6),
+        _word("cierto.", "speaker_1", 2.9),
+    ]
+    events = parse_elevenlabs_events(
+        {"message_type": "diarized_transcript", "segment_index": 4, "text": "La inflación bajó. Eso no es cierto.", "words": words}
+    )
+    assert [(e.utterance_id, e.speaker_id, e.text) for e in events] == [  # type: ignore[union-attr]
+        ("segment-4-0", "speaker_0", "La inflación bajó."),
+        ("segment-4-1", "speaker_1", "Eso no es cierto."),
+    ]
+    assert events[1].start_ms == 2000 and 3190 <= events[1].end_ms <= 3200  # type: ignore[union-attr]
+    assert all(e.is_final for e in events)  # type: ignore[union-attr]
+
+
+def test_a_single_speaker_segment_keeps_its_id_and_exact_text() -> None:
+    from live_factcheck.providers.elevenlabs import parse_elevenlabs_events
+
+    events = parse_elevenlabs_events(
+        {
+            "message_type": "diarized_transcript",
+            "segment_index": 2,
+            "text": "Hello there.",
+            "words": [_word("Hello", "speaker_0", 1.0), _word("there.", "speaker_0", 1.4)],
+        }
+    )
+    assert [(e.utterance_id, e.text) for e in events] == [("segment-2", "Hello there.")]  # type: ignore[union-attr]
+
+
+def test_a_one_word_speaker_flicker_stays_with_the_previous_speaker() -> None:
+    from live_factcheck.providers.elevenlabs import parse_elevenlabs_events
+
+    words = [
+        _word("Bajamos", "speaker_0", 1.0),
+        _word("la", "speaker_0", 1.3),
+        _word("pobreza", "speaker_1", 1.6),
+        _word("diez", "speaker_0", 1.9),
+        _word("puntos.", "speaker_0", 2.2),
+    ]
+    events = parse_elevenlabs_events(
+        {"message_type": "diarized_transcript", "segment_index": 1, "text": "Bajamos la pobreza diez puntos.", "words": words}
+    )
+    assert [(e.utterance_id, e.speaker_id) for e in events] == [("segment-1", "speaker_0")]  # type: ignore[union-attr]
+
+
+def test_spacing_tokens_are_kept_as_spacing_and_partials_split_too() -> None:
+    from live_factcheck.providers.elevenlabs import parse_elevenlabs_events
+
+    words = [
+        _word("Hola", "speaker_0", 0.1),
+        {"text": " ", "type": "spacing"},
+        _word("che.", "speaker_0", 0.4),
+        {"text": " ", "type": "spacing"},
+        _word("Buenas", "speaker_1", 0.8),
+        {"text": " ", "type": "spacing"},
+        _word("tardes.", "speaker_1", 1.1),
+    ]
+    events = parse_elevenlabs_events({"message_type": "partial_transcript", "text": "Hola che. Buenas tardes.", "words": words})
+    assert [(e.utterance_id, e.speaker_id, e.text, e.is_final) for e in events] == [  # type: ignore[union-attr]
+        ("partial-current", "speaker_0", "Hola che.", False),
+        ("partial-current-1", "speaker_1", "Buenas tardes.", False),
+    ]

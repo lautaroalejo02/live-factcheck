@@ -238,3 +238,68 @@ def test_shipped_fixture_loads() -> None:
     assert fixture.fictional is True
     services = services_for_fixture(fixture)
     assert isinstance(services.factchecker, MockFactChecker)
+
+
+def _escalate_all_case(settings: Settings, ledger: Ledger) -> tuple[list[AlertCard], MockEscalator]:
+    """A refuted fast verdict at 0.95 on a non-numerical claim: `should_escalate` says no."""
+
+    spoken = "Opening the economy always lowers the price of every imported good."
+    gold = {
+        "u-a": UtteranceGold(
+            contains_verifiable_claim=True,
+            factcheck=FactGold(
+                standalone_claim="Opening the economy always lowers the price of every imported good.",
+                fast_verdict="refuted",
+                fast_confidence=0.95,
+                fast_explanation="Preliminary verdict.",
+                escalated_verdict="misleading",
+                escalated_confidence=0.85,
+                escalated_explanation="Reasoned explanation.",
+                sources=[SourceLink(title="IMF", url="https://www.imf.org/x")],
+            ),
+        )
+    }
+    fixture = Fixture(
+        id="unit",
+        title="unit",
+        events=[
+            FixtureUtterance(
+                kind="utterance", utterance_id="u-a", speaker_id="speaker_1", speaker_label="A",
+                start_ms=0, end_ms=2000, text=spoken,
+            )
+        ],
+    )
+    escalator = MockEscalator(gold)
+    services = LaneServices(
+        triage=MockTriageProvider(gold),
+        rewriter=MockRewriter(gold),
+        factchecker=MockFactChecker(gold),
+        escalator=escalator,
+        embedder=HashingEmbedder(),
+        judge=MockContradictionJudge(gold),
+    )
+    pipeline = Pipeline(settings, ledger)
+    alerts = [m for m in _collect(pipeline, fixture, services) if isinstance(m, AlertCard) and m.lane == "fact_check"]
+    return alerts, escalator
+
+
+def test_live_default_does_not_escalate_a_confident_refuted_verdict() -> None:
+    ledger = Ledger(":memory:")
+    (alert,), escalator = _escalate_all_case(Settings(), ledger)
+    assert escalator.calls == 0
+    assert alert.escalated is False and alert.explanation == "Preliminary verdict."
+    ledger.close()
+
+
+def test_escalate_all_reviews_every_verdict_and_ignores_unreviewed_cache_rows() -> None:
+    ledger = Ledger(":memory:")
+    # The live path caches the fast, unescalated verdict first.
+    _escalate_all_case(Settings(), ledger)
+    (alert,), escalator = _escalate_all_case(Settings(factcheck_escalate_all=True), ledger)
+    assert escalator.calls == 1
+    assert alert.escalated is True
+    assert (alert.verdict, alert.explanation) == ("misleading", "Reasoned explanation.")
+    # The escalated row now serves both modes from the cache.
+    (again,), escalator = _escalate_all_case(Settings(factcheck_escalate_all=True), ledger)
+    assert escalator.calls == 0 and again.explanation == "Reasoned explanation."
+    ledger.close()

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="es-AR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Harness del overlay</title>
+    <style>
+      /* A fake video page. The page styles are hostile on purpose: they must not reach the widget. */
+      body { margin: 0; height: 100vh; overflow: hidden; background: #090b12; color: #fff; font: 15px/2 Georgia, serif; letter-spacing: 3px; text-transform: uppercase; }
+      main { position: absolute; inset: 0; background: linear-gradient(0deg, #05070f, transparent 26%), radial-gradient(ellipse at 35% 44%, #164fa8, transparent 49%), linear-gradient(115deg, #09112c, #132554 48%, #21133d); }
+      .poster { position: absolute; left: 8%; top: 45%; transform: translateY(-50%); font: 950 8.6vw/0.86 system-ui; letter-spacing: -0.075em; }
+      .poster span { color: #8ceaff; }
+      button, input, div, p { font-family: Georgia, serif; }
+      * { color-scheme: light; }
+    </style>
+  </head>
+  <body>
+    <main aria-hidden="true"><div class="poster">DEBATE<br /><span>FEDERAL</span></div></main>
+    <script type="module" src="./overlay.tsx"></script>
+  </body>
+</html>

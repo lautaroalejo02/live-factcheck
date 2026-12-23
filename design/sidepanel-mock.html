@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="es-AR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fact-check en vivo · Maqueta</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --canvas:light-dark(#eff2f8,#10131b); --paper:light-dark(#fff,#191e29);
+  --ink:light-dark(#10172b,#f4f6ff); --text:light-dark(#313d54,#d4dbeb);
+  --quiet:light-dark(#55627a,#abb7cf); --line:light-dark(#dbe1ec,#343d51);
+  --blue:light-dark(#244bd8,#9db6ff); --wash:light-dark(#ebf0ff,#25345b);
+  --violet:light-dark(#7435b4,#ceaaff); --sea:light-dark(#006b62,#66e6cf);
+  --yes-bg:light-dark(#d9f8ee,#113e38); --no:light-dark(#b61746,#ff98b5);
+  --no-bg:light-dark(#ffe6ee,#492133); --half-bg:light-dark(#f2e6ff,#392653);
+  --unknown-bg:light-dark(#e9edf5,#313b50);
+  --shadow:0 2px 6px light-dark(#1828570a,#0002);
+  --sans:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+  --xs:12px; --sm:13px; --body:14px; --lead:17px; --title:19px; --hero:16px; --secondary:15px;
+  --a:4px; --b:8px; --c:12px; --d:16px; --e:24px;
+  --small:6px; --round:12px; --enter:180ms; --pulse:1800ms;
+  font:var(--body)/1.45 var(--sans); color:var(--ink); background:var(--canvas);
+}
+:root[data-theme=claro]{color-scheme:light}
+:root[data-theme=oscuro]{color-scheme:dark}
+*{box-sizing:border-box}
+body,h1,h2,p,blockquote,ol,ul{margin:0;padding:0}
+[hidden]{display:none!important}
+button,select,input{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:var(--small);padding:var(--b);min-height:34px}
+button,select,summary{cursor:pointer}
+button:disabled{cursor:default;color:var(--quiet);background:var(--canvas);border-style:dashed}
+button:hover:enabled,summary:hover{background:var(--wash);color:var(--blue)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.row,button,summary,.verdict,.voice,.status,a{display:flex;align-items:center;gap:var(--b)}
+.row{justify-content:space-between;flex-wrap:wrap}
+button{justify-content:center;font-size:var(--sm);font-weight:600}
+.panel{container-type:inline-size;background:var(--paper);height:100dvh;display:flex;flex-direction:column;min-height:540px;overflow-wrap:anywhere}
+.mast,.dock,footer{padding-inline:var(--d)}
+.mast{padding-top:var(--c);max-height:42%;overflow:auto;flex:none}
+.brand{display:flex;align-items:center;gap:var(--b)}
+.brand svg{width:32px;height:32px;color:var(--blue)}
+.kicker,.caption{font-size:var(--xs);font-weight:650;color:var(--quiet)}
+.kicker{letter-spacing:.06em}
+h1{font-size:var(--title);line-height:1.2;letter-spacing:-.045em}
+summary{list-style:none;font-size:var(--xs);color:var(--quiet);min-height:34px;gap:var(--a)}
+summary::-webkit-details-marker{display:none}
+summary:before,.voice:before{content:"";width:8px;height:8px;flex:none;background:var(--sea);border-radius:50%}
+[data-state=offline] summary:before{background:var(--no)}
+[data-state=connecting] summary:before{background:transparent;border:2px dotted var(--blue)}
+details[open] svg{transform:rotate(180deg)}
+.server{display:grid;gap:var(--a);color:var(--quiet);font-size:var(--xs);margin-top:var(--b)}
+input{font:var(--xs) var(--mono);min-width:0;width:100%;color:var(--ink);border-color:var(--quiet)}
+.transport,.actions,.banner,.detail{margin-top:var(--c)}
+.status{font-size:var(--sm);font-weight:600;color:var(--quiet)}
+[data-state=live] .status,[data-state=replay] .status{color:var(--blue)}
+[data-state=live] .status svg,.partial:after{animation:breathe var(--pulse) ease-in-out infinite}
+.stop svg{width:10px;height:10px;fill:currentColor}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:var(--b)}
+.primary:enabled{background:var(--blue);color:var(--paper)}
+.detail,.banner,.empty{font-size:var(--sm);color:var(--quiet)}
+.banner{padding:var(--c);background:var(--no-bg);color:var(--no);border-radius:var(--small)}
+.tabs{display:flex;justify-content:space-between;align-items:stretch;gap:var(--a);padding:0 var(--d);border-bottom:1px solid var(--line);margin-top:var(--b)}
+.tab{border:0;border-radius:0;gap:var(--a);padding:var(--b) 0;min-height:44px;color:var(--quiet);font-size:var(--xs);flex-wrap:wrap}
+.hero{font-size:var(--hero);letter-spacing:-.035em;font-weight:750;color:var(--ink)}
+.tab[aria-selected=true]{box-shadow:inset 0 -3px var(--blue);color:var(--blue)}
+.count{font:600 var(--xs) var(--mono)}
+.hero .count{background:var(--wash);color:var(--blue);padding:2px 6px;border-radius:var(--small)}
+.feed,.turns{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.feed{background:var(--canvas);flex:1;min-height:116px;padding:var(--c)}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:var(--round);box-shadow:var(--shadow);padding:var(--d);display:grid;gap:var(--c);color:var(--text)}
+.card+.card{margin-top:var(--c)}
+.card.arriving{animation:arrival var(--enter) ease-out}
+.verdict{font-size:var(--body);line-height:1.3;padding:5px var(--b);border-radius:var(--small);gap:6px;background:var(--unknown-bg);color:var(--text)}
+.supported{background:var(--yes-bg);color:var(--sea)}
+.refuted{background:var(--no-bg);color:var(--no)}
+.misleading{background:var(--half-bg);color:var(--violet)}
+.confidence,.audit,time,footer{font-size:var(--xs);color:var(--quiet)}
+time,.latency{font:var(--xs)/1.5 var(--mono);white-space:nowrap}
+.voice{font-size:var(--sm);font-weight:650;color:var(--blue);gap:6px}
+.voice:before{background:currentColor;border-radius:2px}
+.voice.alt{color:var(--violet)}
+.voice.alt:before{border-radius:50%}
+blockquote{font-size:var(--lead);font-weight:620;line-height:1.34;letter-spacing:-.018em;color:var(--ink);margin-top:var(--a)}
+.claim,.previous{border-inline-start:3px solid var(--line);padding-inline-start:var(--c);font-size:var(--sm)}
+.caption{display:block;margin-bottom:var(--a)}
+.sources a{color:var(--blue);font-size:var(--sm);font-weight:600;text-underline-offset:3px;min-height:26px;gap:var(--a)}
+.sources svg{width:14px;height:14px}
+.audit{border-top:1px solid var(--line);padding-top:var(--b)}
+.latency{background:var(--canvas);border-radius:var(--small);padding:2px 6px}
+.secondary blockquote,.previous blockquote{font-size:var(--secondary);font-weight:550}
+.empty{padding:var(--e) var(--c);text-align:center;text-wrap:balance}
+.empty svg{display:block;color:var(--blue);width:36px;height:36px;margin:0 auto var(--c)}
+h2{font-size:var(--body);color:var(--ink);margin-bottom:var(--a)}
+.empty p+p{margin-top:var(--d)}
+.dock{border-top:1px solid var(--line);padding-top:var(--c);flex:none}
+.dock h2{display:flex;align-items:center;gap:var(--b);margin-bottom:var(--b)}
+.dock h2 svg{color:var(--blue)}
+.turns{max-height:clamp(90px,16dvh,190px);font-size:var(--sm);color:var(--text);list-style:none}
+.turns li+li{margin-top:var(--b)}
+.partial{font-style:italic;color:var(--quiet)}
+.partial:after{content:"";display:inline-block;background:var(--blue);width:2px;height:1em;vertical-align:text-bottom;margin-left:3px}
+footer{padding-block:var(--c);display:flex;gap:var(--b);line-height:1.35}
+footer svg{margin-top:2px}
+@container (max-width:359px){
+  .mast,.tabs,.dock,footer{padding-inline:var(--c)}
+  .feed{padding:var(--b)} .card{padding:var(--c)}
+  .tab{flex-direction:column;gap:2px} .hero{font-size:var(--secondary)}
+  h1{font-size:var(--hero)} .brand svg{width:24px} .brand{gap:var(--a)}
+  .actions button{font-size:var(--xs);padding:var(--a)}
+}
+@media(max-height:680px){.mast{max-height:32%}.turns{max-height:82px}.dock,footer{padding-block:var(--a)}}
+@keyframes arrival{from{transform:translateY(-4px);opacity:.75}}
+@keyframes breathe{50%{opacity:.55}}
+@media(prefers-reduced-motion:reduce){*,*::after{animation:none!important}}
+/* Only the design viewer */
+body{display:grid;grid-template-columns:180px min(100%,var(--width,380px));justify-content:center;gap:32px}
+.viewer{align-self:start;margin-top:32px;display:grid;gap:var(--c);font-size:var(--sm)}
+.viewer label{display:grid;gap:var(--a)}
+.panel{box-shadow:0 0 0 1px var(--line)}
+@media(max-width:730px){
+  body{display:block}.viewer{margin:0;display:flex;align-items:center;justify-content:center;gap:var(--a);height:42px}
+  .viewer b,.viewer span,.viewer label:last-child{display:none}
+  .panel{max-width:480px;margin:auto;height:calc(100dvh - 42px)}
+}
+</style>
+<svg style="display:none" aria-hidden="true" viewBox="0 0 24 24">
+<defs>
+<symbol id="mark" viewBox="0 0 32 32"><path stroke-width="3.5" d="M3 14v5m6-12v18m6-22v11m0 7 5 5 10-17"/></symbol>
+<symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></symbol>
+<symbol id="cross" viewBox="0 0 24 24"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8zM9 9l6 6m0-6-6 6"/></symbol>
+<symbol id="half" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path fill="currentColor" d="M12 2a10 10 0 0 0 0 20Z"/></symbol>
+<symbol id="question" viewBox="0 0 24 24"><path d="M12 1 23 12 12 23 1 12zM9.5 9a2.5 2.5 0 1 1 4 2L12 12.5v1m0 3h.01"/></symbol>
+<symbol id="out" viewBox="0 0 24 24"><path d="M6 18 19 5M7 5h12v12"/></symbol>
+<symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+<symbol id="lines" viewBox="0 0 24 24"><path d="M3 5h18M3 12h13M3 19h8"/></symbol>
+</defs></svg>
+<aside class="viewer" aria-label="Opciones de la maqueta">
+<b>Maqueta · Panel lateral</b>
+<label><span>Sesión</span><select id="state" aria-label="Sesión">
+<option value="live">Escuchando</option><option value="idle">En espera</option><option value="offline">Sin conexión</option><option value="connecting">Conectando</option><option value="replay">Reproduciendo</option><option value="stopped">Detenido</option><option value="error">Error de captura</option><option value="long">Sesión larga</option></select></label>
+<label><span>Tema</span><select id="theme" aria-label="Tema"><option value="auto">Sistema</option><option value="claro">Claro</option><option value="oscuro">Oscuro</option></select></label>
+<label><span>Ancho</span><select id="width"><option>380 px</option><option>320 px</option><option>480 px</option></select></label>
+</aside>
+<main class="panel">
+<header class="mast">
+<div class="row">
+<div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg><div><p class="kicker">Monitor local</p><h1>Fact-check en vivo</h1></div></div>
+<details><summary aria-controls="server"><span id="connection"></span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary></details>
+</div>
+<label class="server" id="server">Servidor<input spellcheck="false" value="ws://127.0.0.1:8787/ws/session"></label>
+<div class="row transport"><p class="status" role="status"></p><button class="stop" data-go="stopped"><svg viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8" rx="1"/></svg>Detener</button></div>
+<p class="detail">Conectá el backend local y reproducí el ejemplo, o capturá la pestaña.</p>
+<p class="banner" role="alert"></p>
+<div class="actions"><button class="primary" data-go="live">Capturar pestaña</button><button data-go="replay">Reproducir ejemplo</button></div>
+</header>
+<nav class="tabs" role="tablist" aria-label="Carriles de alertas">
+<button class="tab hero" role="tab" id="fact">Fact-check<span class="count"></span></button>
+<button class="tab" role="tab" id="rhetoric">Retórica<span class="count"></span></button>
+<button class="tab" role="tab" id="contradiction">Contradicciones<span class="count"></span></button>
+</nav>
+<section class="feed" role="tabpanel" tabindex="0"></section>
+<section class="dock"><h2><svg><use href="#lines"/></svg>Transcripción</h2>
+<ol class="turns" tabindex="0" aria-label="Transcripción"></ol></section>
+<footer><svg><use href="#lock"/></svg>El audio y las claves quedan en esta máquina. El ejemplo no gasta créditos.</footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), tabs=[...document.querySelectorAll('.tab')];
+const icon=id=>'<svg aria-hidden="true"><use href="#'+id+'"/></svg>';
+const ipc=['INDEC · Índice de precios al consumidor','https://www.indec.gob.ar/indec/web/Nivel4-Tema-3-5-31'];
+const census=['INDEC · Censo 2022','https://www.indec.gob.ar/indec/web/Nivel4-Tema-2-41-165'];
+const facts=[
+ ['Refutado','refuted','cross',96,0,'12:08–12:14','En diciembre la inflación fue del dos por ciento.','El IPC nacional subió un 2% en diciembre de 2023.','El INDEC registró una suba mensual del 25,5% en diciembre de 2023.',ipc,1842,true],
+ ['Respaldado','supported','check',98,1,'11:46–11:53','Ya somos más de 46 millones.','La Argentina superó los 46 millones de habitantes en el Censo 2022.','El recuento definitivo registró 46.234.830 habitantes.',census,2120,true],
+ ['Engañoso','misleading','half',89,0,'11:20–11:27','En enero bajaron los precios porque bajó la inflación.','El nivel general de precios cayó en enero de 2024.','La inflación mensual pasó del 25,5% al 20,6%. Los precios siguieron subiendo, a un ritmo menor.',ipc,970,false],
+ ['Incierto','uncertain','question',58,1,'10:52–10:59','En este barrio ya viven cincuenta mil personas.','El barrio tiene 50.000 habitantes en la actualidad.','El dato publicado corresponde a todo el municipio. No permite confirmar la cifra del barrio.',census,2630,true]
+];
+const other=[
+ ['No responde',92,0,'9:39–9:45','Lo importante es que volvamos a crecer.','Le preguntaron cuánto costaría la obra. Dio un objetivo general sin mencionar el costo.'],
+ ['Falso dilema',87,1,'8:10–8:16','O aprobamos este proyecto o cerramos todas las escuelas.','Presenta dos opciones como las únicas posibles sin explicar por qué descarta otras medidas.']
+];
+const pair=['Posible contradicción',84,0,'9:02–9:08','Este año no vamos a subir el boleto.','Las dos respuestas se refieren al mismo año y al mismo servicio.'];
+const names=['Julia Ríos','Martín Paz'];
+const earlier='En marzo de este año vamos a subir el boleto.';
+const meta=(who,t)=>'<div class="row"><span class="voice '+(who?'alt':'')+'">'+names[who]+'</span><time>'+t+'</time></div>';
+const quote=(w,t,q)=>'<div>'+meta(w,t)+'<blockquote>“'+q+'”</blockquote></div>';
+const badge=(label,confidence,style='',symbol='')=>'<div class="row"><strong class="verdict '+style+'">'+(symbol?icon(symbol):'')+label+'</strong><span class="confidence">Confianza '+confidence+'%</span></div>';
+function fact([label,style,symbol,c,w,t,q,claim,why,[title,url],ms,review]){
+ return '<article class="card">'+badge(label,c,style,symbol)+quote(w,t,q)+
+ '<p class="claim"><span class="caption">Afirmación chequeada</span>'+claim+'</p><p>'+why+'</p>'+
+ '<div class="sources"><span class="caption">Fuentes</span><a href="'+url+'" target="_blank" rel="noreferrer">'+title+icon('out')+'</a></div>'+
+ '<div class="row audit"><span>'+(review?'revisado':'sin revisión')+'</span><span class="latency" aria-label="Tiempo de chequeo: '+ms+' milisegundos">'+ms+' ms</span></div></article>'
+}
+function secondary([label,c,w,t,q,why],compare=false){
+ return '<article class="card secondary">'+badge(label,c)+quote(w,t,q)+(compare?'<div class="previous"><div class="row"><strong>Antes</strong><time>3:15–3:21</time></div><blockquote>“'+earlier+'”</blockquote></div>':'')+'<p>'+why+'</p></article>'
+}
+const empty=['Todavía no hay chequeos con fuentes.','Todavía no hay evasiones ni falacias.','Todavía no hay posibles contradicciones.'];
+let lane=0, cards, offsets;
+function showLane(i){
+ if(offsets) offsets[lane]=$('.feed').scrollTop;
+ lane=i;
+ tabs.forEach((tab,n)=>{
+  tab.setAttribute('aria-selected',n===i);tab.tabIndex=n===i?0:-1;
+  tab.querySelector('.count').textContent=cards[n].length;
+ });
+ $('.feed').setAttribute('aria-labelledby',tabs[i].id);
+ $('.feed').innerHTML=cards[i].join('')||'<div class="empty">'+(i===0?icon('mark')+'<h2>Fact-checking en vivo con fuentes</h2><p>Cita textual, afirmación reescrita, veredicto y fuentes.</p>':'')+'<p>'+empty[i]+'</p></div>';
+ $('.feed').scrollTop=offsets?.[i]||0;
+}
+function render(){
+ const long=$('#state').value==='long', s=long?'live':$('#state').value;
+ const active=['replay','live'].includes(s), data=active||s==='stopped';
+ const offline=s==='offline', busy=s==='connecting';
+ $('.panel').dataset.state=s;
+ $('#connection').textContent=offline?'sin conexión':busy?'conectando':'en línea';
+ $('details').open=offline; $('#server').hidden=!offline;
+ $('.status').innerHTML=(active?icon('wave'):'')+({live:'escuchando',replay:'reproduciendo',stopped:'detenido',error:'error',offline:'error'}[s]||'en espera');
+ $('.stop').hidden=active===false; $('.actions').hidden=active;
+ document.querySelectorAll('.actions button').forEach(b=>b.disabled=busy||offline);
+ $('.detail').hidden=s!=='idle';
+ $('.banner').hidden=!offline&&s!=='error';
+ $('.banner').textContent=offline?'No se pudo conectar al servidor local. Revisá la dirección del servidor.':'Chrome necesita que actives la extensión en la pestaña del video. Con el video en pantalla, hacé clic en el ícono de la extensión y después tocá Capturar pestaña. Las páginas chrome:// no se pueden capturar.';
+ const turns=[[0,'3:15–3:21',earlier],...[other[1],pair,other[0]].map(a=>a.slice(2,5)),...facts.map(a=>a.slice(4,7)).reverse(),[1,'12:15–12:19','¿Hablás de diciembre de 2023?']];
+ if(active) turns.push([0,'12:20–12:23','Sí, de ese mes. Y si miramos el año',true]);
+ const repeats=long?12:1;
+ cards=data?[Array(repeats).fill(facts.map(fact)).flat(),other.map(a=>secondary(a)),[secondary(pair,true)]]:[[],[],[]];
+ offsets=null;showLane(0);offsets=[0,0,0];
+ $('.turns').innerHTML=data?Array(repeats).fill(turns.map(([w,t,q,p])=>'<li>'+meta(w,t)+'<p class="'+(p?'partial':'')+'">'+q+'</p></li>').join('')).join(''):'<li class="detail">El transcript aparece acá. Si dos voces son la misma persona, las etiquetas se corrigen después.</li>';
+ const transcript=$('.turns');
+ // Start on a whole turn when possible. Keep the latest words visible.
+ transcript.style.height='';
+ const newest=[...transcript.children].reverse();
+ const last=newest[0];
+ const first=newest.filter(el=>last.offsetTop+last.offsetHeight-el.offsetTop<=transcript.clientHeight).pop();
+ if(first&&first!==last) transcript.style.height=Math.floor(last.getBoundingClientRect().bottom-first.getBoundingClientRect().top)+'px';
+ transcript.scrollTop=transcript.scrollHeight;
+ $('.mast').scrollTop=0;
+}
+tabs.forEach((tab,i)=>{
+ tab.onclick=()=>showLane(i);
+ tab.onkeydown=e=>{
+  const n={ArrowLeft:(i+2)%3,ArrowRight:(i+1)%3,Home:0,End:2}[e.key];
+  if(n!==undefined){e.preventDefault();tabs[n].focus();showLane(n)}
+ }
+});
+$('details').ontoggle=()=>$('#server').hidden=!$('details').open;
+$('#state').onchange=render;
+$('#theme').onchange=e=>document.documentElement.dataset.theme=e.target.value;
+$('#width').onchange=e=>{document.body.style.setProperty('--width',parseInt(e.target.value)+'px');render()};
+document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{$('#state').value=b.dataset.go;render()});
+render();
+</script>
+</html>

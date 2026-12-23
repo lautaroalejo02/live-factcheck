@@ -1,0 +1,13 @@
+{
+  "id": "msg_01",
+  "type": "message",
+  "role": "assistant",
+  "model": "rewrite-model",
+  "content": [
+    {"type": "thinking", "thinking": "ignored", "signature": "sig"},
+    {"type": "text", "text": "La inflación anual en Argentina está en el dos por ciento."}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 200, "output_tokens": 20}
+}
