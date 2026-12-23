@@ -591,7 +591,7 @@ def discover(
 
 def write_markdown(queue: QueueFile, path: Path) -> None:
     lines = [
-        "# Chequeado video queue",
+        "# Video queue",
         "",
         f"Updated {queue.updated_at}. Source: {queue.source}. Sorted by video-candidate score.",
         "Chequeado's rating is shown as published, with the tool's verdict it maps to. The tool's own pipeline decides the card.",
@@ -600,22 +600,34 @@ def write_markdown(queue: QueueFile, path: Path) -> None:
     for rank, item in enumerate(sorted(queue.items, key=lambda item: (-item.score, item.id)), start=1):
         mapped = item.rating_verdict or "no mapping"
         clean = "" if item.rating_clean else " ⚠ not a clean mapping"
-        lines.append(f"## {rank}. {item.speaker or 'Speaker unknown'} · {item.rating_label or 'no rating'} (→ {mapped}{clean}) · score {item.score}")
+        if item.origin == "scout":
+            lines.append(f"## {rank}. {item.speaker or 'Speaker unknown'} · scouted · score {item.score}")
+        else:
+            lines.append(f"## {rank}. {item.speaker or 'Speaker unknown'} · {item.rating_label or 'no rating'} (→ {mapped}{clean}) · score {item.score}")
         lines.append("")
         if item.statement:
             lines.append(f"> “{item.statement}”")
             lines.append("")
         if item.context:
             lines.append(f"- **Where/when:** {item.context}" + (f" ({item.said_on})" if item.said_on else ""))
-        lines.append(f"- **Chequeado:** [{item.article_title}]({item.article_url}), published {item.published_at[:10]}")
-        if item.video_links:
-            rendered = ", ".join(f"[{link.platform} {link.kind}]({link.url})" for link in item.video_links)
-            lines.append(f"- **Video in the article:** {rendered}")
+        if item.origin == "scout":
+            lines.append("- **Scouted** in a local file (no published check: the tool's own pipeline is the only check)")
+            if item.scout and item.scout.claim:
+                lines.append(f"- **Claim:** {item.scout.claim}")
         else:
-            lines.append("- **Find the video:** " + " · ".join(f"[{link.label}]({link.url})" for link in item.search_links))
-            for query in item.search_queries:
-                lines.append(f"  - query: `{query}`")
-        lines.append(f"- **Status:** {item.status}" + (f" · clip: `{item.clip_path}`" if item.clip_path else ""))
+            lines.append(f"- **Chequeado:** [{item.article_title}]({item.article_url}), published {item.published_at[:10]}")
+        if item.scout and item.scout.run_command:
+            lines.append(f"- **Make the video:** `{item.scout.run_command}`")
+        if item.origin == "chequeado":
+            if item.video_links:
+                rendered = ", ".join(f"[{link.platform} {link.kind}]({link.url})" for link in item.video_links)
+                lines.append(f"- **Video in the article:** {rendered}")
+            else:
+                lines.append("- **Find the video:** " + " · ".join(f"[{link.label}]({link.url})" for link in item.search_links))
+                for query in item.search_queries:
+                    lines.append(f"  - query: `{query}`")
+        lines.append(f"- **Status:** {item.status}" + (f" · clip: `{item.clip_path}`" if item.clip_path else "")
+                     + (f" {item.start}-{item.end} s" if item.clip_path and (item.start or item.end) else ""))
         for flag in item.flags:
             lines.append(f"- ⚠ {flag}")
         lines.append(f"- id `{item.id}` · score: {'; '.join(item.score_reasons) or 'n/a'}")

@@ -1,0 +1,145 @@
+{
+  "format": "factclip-sources@1",
+  "about": "Official and archive places to get footage of Argentine politicians legitimately. Edit freely. `licence_confirmed` quotes only what the site itself says; anything else is in `must_ask`. The tool never downloads video: you get the file yourself, under the terms that apply.",
+  "checked_on": "2026-12-22",
+  "sources": [
+    {
+      "id": "casarosada",
+      "name": "Casa Rosada: discursos y videos",
+      "url": "https://www.casarosada.gob.ar/informacion/discursos",
+      "url_status": "200 (2026-12-22)",
+      "also": [
+        "https://www.casarosada.gob.ar/informacion/videos",
+        "https://www.youtube.com/user/casarosada"
+      ],
+      "offers": "Presidential speeches (current government and older pages still listed), each speech page with the text and usually an embedded YouTube player; a videos section with older clips (Macri, Cristina Fernández). The official YouTube channel is linked from the site.",
+      "licence": "CC BY 2.5 AR",
+      "licence_confirmed": "Site footer (visible): \"Los contenidos de Casa Rosada están licenciados bajo Creative Commons Reconocimiento 2.5 Argentina License\", linking https://creativecommons.org/licenses/by/2.5/ar/.",
+      "licence_url": "https://www.casarosada.gob.ar/informacion/discursos",
+      "must_ask": "Whether the footer licence covers the videos embedded from YouTube (each YouTube video may carry its own licence; check it on the video page). For a commercial or ambiguous case, ask through the contact form.",
+      "contact": "https://contacto.casarosada.gob.ar/contacto/",
+      "attribution": "Fuente: Casa Rosada (CC BY 2.5 AR)",
+      "eras": "Recent presidencies; older material is partial."
+    },
+    {
+      "id": "argentina-gob-ar",
+      "name": "Argentina.gob.ar (national government portal)",
+      "url": "https://www.argentina.gob.ar/terminos-y-condiciones",
+      "url_status": "200 (2026-12-22)",
+      "also": [],
+      "offers": "Ministry and agency pages, some with video. The terms apply to the portal's own content.",
+      "licence": "CC BY 4.0, except where stated otherwise",
+      "licence_confirmed": "Términos y condiciones, \"Propiedad intelectual\": \"El Administrador licencia todos sus contenidos bajo la licencia Creative Commons Atribución 4.0 Internacional ... excepto cuando se declare lo contrario.\" (\"Administrador\" is defined there as the Estado Nacional.)",
+      "licence_url": "https://www.argentina.gob.ar/terminos-y-condiciones",
+      "must_ask": "Whether a given item is one of the exceptions. Material an agency supplies separately (for example AGN copies) may have its own conditions.",
+      "contact": "",
+      "attribution": "Fuente: Argentina.gob.ar (CC BY 4.0)",
+      "eras": ""
+    },
+    {
+      "id": "senado",
+      "name": "Senado de la Nación: Senado TV y versiones taquigráficas",
+      "url": "https://www.senado.gob.ar/",
+      "url_status": "200 (2026-12-22)",
+      "also": [
+        "https://www.senado.gob.ar/parlamentario/sesiones/enVivo",
+        "https://www.youtube.com/senadotvargentina"
+      ],
+      "offers": "Live Senado TV, session recordings on the linked YouTube channel, and shorthand transcripts of sessions (useful to confirm the exact words and the date).",
+      "licence": "unknown",
+      "licence_confirmed": "",
+      "licence_url": "",
+      "must_ask": "Reuse terms for session video: no licence or terms page was found on the site (checked 2026-12-22). Ask the Senado.",
+      "contact": "https://www.senado.gob.ar/FormularioContacto",
+      "attribution": "Fuente: Senado TV",
+      "eras": "Sessions; the archive depth on YouTube varies."
+    },
+    {
+      "id": "diputados",
+      "name": "Cámara de Diputados: sesiones y Diputados TV",
+      "url": "https://www.hcdn.gob.ar/",
+      "url_status": "403 to automated clients (2026-12-22); opens in a normal browser according to an archived copy",
+      "also": [
+        "https://www.youtube.com/channel/UC5KfW9_wv4tqbIPgY8tMG-w"
+      ],
+      "offers": "Session video (Diputados TV) and the official YouTube channel \"Honorable Cámara de Diputados de la Nación\".",
+      "licence": "unknown",
+      "licence_confirmed": "",
+      "licence_url": "",
+      "must_ask": "Reuse terms for session video. The live site refused automated reading, so nothing about its terms is confirmed here. Ask through the site's contact page.",
+      "contact": "https://www.hcdn.gob.ar/contacto.html (seen only in an archived copy)",
+      "attribution": "Fuente: Diputados TV",
+      "eras": "Sessions."
+    },
+    {
+      "id": "tvpublica",
+      "name": "Televisión Pública (Canal 7)",
+      "url": "https://www.canal7.com.ar/",
+      "url_status": "200 (2026-12-22); tvpublica.com.ar redirects here",
+      "also": [
+        "https://www.youtube.com/@CanalSieteOk"
+      ],
+      "offers": "Programme playlists and news on YouTube; a link to the RTA historical archive (Prisma).",
+      "licence": "unknown",
+      "licence_confirmed": "",
+      "licence_url": "",
+      "must_ask": "Reuse of news or speech footage: no terms page was found (checked 2026-12-22). Ask the channel; for archive material use the RTA archive entry.",
+      "contact": "hola@canal7.com.ar",
+      "attribution": "Fuente: Televisión Pública",
+      "eras": ""
+    },
+    {
+      "id": "rta-prisma",
+      "name": "Archivo Histórico de RTA (Prisma)",
+      "url": "https://www.archivorta.com.ar/",
+      "url_status": "200 (2026-12-22)",
+      "also": [
+        "https://www.archivorta.com.ar/reglamento/",
+        "https://www.archivorta.com.ar/servicios/",
+        "https://www.archivorta.com.ar/categoria/acto-politico"
+      ],
+      "offers": "Historical TV Pública and radio archive (from 1956), over 4,000 items online, with a political-acts category: the main source for Menem-era and older footage.",
+      "licence": "all rights reserved; paid licensing, free (copy cost only) possible for official records",
+      "licence_confirmed": "Footer: \"© Copyright 2021 Radio y Televisión Argentina S.E. - Todos los derechos reservados.\" Reglamento (dated 20 May 2024), clause f: \"Se podrá ceder gratuitamente el uso de determinados registros abonando sólo el costo de copiado del material audiovisual que se considere que posee carácter de información pública ...\", including records of official activity of the Executive, Legislative and Judicial powers, \"con el alcance y restricciones que las autoridades respectivas hayan impuesto\". Clause j: RTA sells rights to include material in new works, not files, and requires a credit with the RTA logo.",
+      "licence_url": "https://www.archivorta.com.ar/reglamento/",
+      "must_ask": "Every reuse, including whether a given speech qualifies for clause f (free use, copy cost only). The reglamento lists paid rates for other material. Use the contact form and the order guide linked from Servicios.",
+      "contact": "https://www.archivorta.com.ar/contacto/",
+      "attribution": "Archivo Histórico RTA (with the RTA logo, per the reglamento)",
+      "eras": "1956 onward."
+    },
+    {
+      "id": "agn",
+      "name": "Archivo General de la Nación: Documentos de Cine, Audio y Video",
+      "url": "https://www.argentina.gob.ar/interior/archivo-general-de-la-nacion",
+      "url_status": "200 (2026-12-22)",
+      "also": [
+        "https://www.argentina.gob.ar/interior/archivo-general/preguntas-frecuentes",
+        "https://www.argentina.gob.ar/servicio/solicitar-copias-de-documentos-fotograficos-audiovisuales-sonoros-y-escritos-en-alta",
+        "https://www.youtube.com/user/AgnArgentina"
+      ],
+      "offers": "Film, audio and video from 1900 to 2017 (more than 30,000 hours), including speeches and political figures; viewable online through its web viewer; paid high-resolution copies by clip and timecode.",
+      "licence": "not stated for footage",
+      "licence_confirmed": "",
+      "licence_url": "",
+      "must_ask": "Reuse rights for the copies and the \"requisitos y obligaciones\" the request form refers to (their text was not visible). The audio/video copy request said on 2026-12-22 that the service was temporarily suspended for a system update. The portal-wide CC BY 4.0 terms have an \"except where stated otherwise\" clause, so do not assume they cover archive copies.",
+      "contact": "https://agnbicentenario.mininterior.gob.ar/web/usuario/dashboard/consultas",
+      "attribution": "Archivo General de la Nación",
+      "eras": "1900-2017."
+    },
+    {
+      "id": "bcn",
+      "name": "Biblioteca del Congreso de la Nación",
+      "url": "https://bcn.gob.ar/",
+      "url_status": "200 (2026-12-22)",
+      "also": [],
+      "offers": "Library services and a YouTube channel; useful to locate dates and documents rather than footage.",
+      "licence": "unknown",
+      "licence_confirmed": "",
+      "licence_url": "",
+      "must_ask": "No licence statement found on the site (checked 2026-12-22).",
+      "contact": "https://bcn.gob.ar/contacto",
+      "attribution": "",
+      "eras": ""
+    }
+  ]
+}

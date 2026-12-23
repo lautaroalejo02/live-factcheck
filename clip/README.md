@@ -10,7 +10,7 @@ Three stages, with files between them:
 video.mp4 ──analyze──▶ cards.json (+ transcript.json) ──review (a person)──▶ cards.json ──render──▶ final.mp4
 ```
 
-Only `analyze` calls APIs. `render` never does. Around it, `discover` builds a queue of candidates from Chequeado's published checks and `export` packages a reviewed render for TikTok, Reels and Shorts (see "Content workflow").
+Only `analyze` calls APIs. `render` never does. Around it, `discover` builds a queue of candidates from Chequeado's published checks, `scout` finds the checkable moments in a long local file (a whole speech) with free local transcription and a capped API pass, `sources` lists official places to get footage, and `export` packages a reviewed render for TikTok, Reels and Shorts (see "Content workflow", "Scout" and "Footage sources").
 
 ## Install
 
@@ -80,12 +80,20 @@ $F render claim-horizontal.mp4 claim-horizontal-factclip/cards.json --draft
 $F render claim-horizontal.mp4 claim-horizontal-factclip/cards.json --draft --voice voice.m4a -o claim-horizontal-factclip/draft-voice.mp4
 ```
 
+For `scout` and the local transcriber there is a long-speech sample: an invented governor's 2.8-minute speech, mostly filler with nine checkable sentences, and `reference.json` with the true sentence times and figures:
+
+```bash
+backend/.venv/bin/python clip/samples/make_speech_sample.py      # writes clip/samples/out-speech/ (needs say, ffmpeg)
+cd clip/samples/out-speech
+../../../backend/.venv/bin/factclip scout speech.mp4 --no-api --speaker "Laura Ríos" --speaker-role gobernadora --date 2026-12-01
+```
+
 The first sample is an invented exchange spoken by `say`, in a horizontal (1280x720) and a vertical (720x1280) version. Its frames show a test pattern with a seconds counter and the audio waveform. The transcript has exact turn times and `gold` answers for the mock providers.
 
 ## Stage 1: analyze
 
 1. ffmpeg extracts the audio as 16 kHz mono WAV.
-2. ElevenLabs batch Scribe transcribes it, with diarization and word timestamps (`backend/src/live_factcheck/providers/elevenlabs_batch.py`). This needs `ELEVENLABS_API_KEY`. The model is `ELEVENLABS_BATCH_MODEL` (default `scribe_v2`) and the language is `ELEVENLABS_LANGUAGE` (default `es`).
+2. Speech-to-text with word timestamps. `--asr` (or `FILE_ASR_PROVIDER`) picks the engine: `elevenlabs` (the default) is ElevenLabs batch Scribe, paid, with diarization (`backend/src/live_factcheck/providers/elevenlabs_batch.py`; needs `ELEVENLABS_API_KEY`, model `ELEVENLABS_BATCH_MODEL`, default `scribe_v2`, language `ELEVENLABS_LANGUAGE`, default `es`). `local` is Parakeet on this Mac, free, one speaker (see "Local transcription").
 3. Words are grouped into turns. A turn breaks on a change of speaker, on a pause of 1.2 s or more, at the end of a sentence once the turn is 8 s long, and in any case at 30 s.
 4. The turns go through the backend's replay path (`Pipeline.iter_fixture`): rolling buffer, triage, claim extraction with the verbatim quote guard, claim cache, fact-check, escalation, and contradiction retrieval. Every live card rule therefore applies here too. A fast `supported` verdict is not shown without escalation. Quotes must be verbatim. Irony, jokes, hypotheticals, and quotations pass through the noise gate and produce no card. Confidence floors apply. Only fact-check cards go into `cards.json`. Rhetoric and contradiction cards are not rendered.
 5. Each card's time range is narrowed from the whole turn to the words of its quote.
@@ -98,6 +106,39 @@ The first sample is an invented exchange spoken by `say`, in a horizontal (1280x
 11. Period checks (`factclip/period.py`). analyze keeps the dates of the search results each verdict was judged on (`evidence_dates`) and fills `period_flags` with the reasons a card's period could not be confirmed against the statement date: no recorded or no dated evidence, sources dated after the statement, every dated source older than `--term-start`, a claim or explanation that names a month or quarter that had not ended on the statement date (or a later year), and a claim that still says "esa gestión", "este gobierno", "hoy" or "el año pasado". Flags never change a verdict or `include`. `factclip review` prints them as `PERIOD NOT CONFIRMED` under each included card and again under "check before publishing".
 
 Providers: `--providers auto` (the default) uses the live lanes when `TRIAGE_PROVIDER` is not `mock`. They are configured from the environment and the repo `.env`, the same way as the backend (see `.env.example`; the two-key Perplexity + ElevenLabs setup works). With mock providers, cards come only from `gold` blocks in the transcript.
+
+### Local transcription (`--asr local`, free)
+
+`FILE_ASR_PROVIDER=local` or `--asr local` transcribes on the Mac instead of calling ElevenLabs. Engine: [parakeet-mlx](https://github.com/senstella/parakeet-mlx) (Apache-2.0) running NVIDIA's `parakeet-tdt-0.6b-v3` (weights CC-BY-4.0; 25 European languages including Spanish) on Apple Silicon through MLX. Code: `backend/src/live_factcheck/providers/local_asr.py`. It returns the same transcript shape as Scribe (timed words, grouped into turns the same way).
+
+Install once (Apple Silicon only; nothing is imported unless you select it):
+
+```bash
+uv pip install -p backend/.venv/bin/python -e "backend[asr-local]"
+```
+
+The model downloads on first use: one 2.51 GB file into the Hugging Face cache (`~/.cache/huggingface/hub`; `HF_HOME` moves it, `LOCAL_ASR_CACHE_DIR` overrides it for this tool). `LOCAL_ASR_MODEL` picks another Parakeet MLX checkpoint or a local folder.
+
+Why this one (checked 2026-12-22 against each project's docs and measured on this machine): word timestamps come out of the model itself (Whisper needs an extra alignment pass), it is maintained (release 0.8.2 on 2026-12-15; mlx-whisper's last release was August 2025), its published Spanish error rates are on par with Whisper large-v3 (FLEURS 3.45 vs 3.12, MLS 4.39 vs 4.89, CoVoST 3.41 vs 4.32, NVIDIA's paper arXiv 2509.14128), and it was three times faster than `mlx-whisper` with `whisper-large-v3-turbo` here. faster-whisper and WhisperX run on the CPU only on a Mac; lightning-whisper-mlx is unmaintained and has no word timestamps.
+
+Measured on an Apple M6 with 32 GB (2026-12-22), synthetic Spanish speech from macOS `say` (`clip/samples/make_speech_sample.py`), model already downloaded:
+
+| File | Parakeet (this tool) | mlx-whisper large-v3-turbo |
+| --- | --- | --- |
+| 2.8 min | 1.9 s | 6.8 s |
+| 28 min | 19.6 s (86x real time), peak memory footprint 6.4 GB | 60.3 s (28x), 6.1 GB |
+| 100.7 min, through `factclip scout` | 68.6 s (88x), 6.6 GB | not run |
+| Figures read back ("dos coma cuatro por ciento", "doscientos once por ciento", "cinco coma siete por ciento", "tres mil cuatrocientos millones de dólares", "del cuarenta y uno al treinta y ocho por ciento") | all correct, as digits: 2,4%, 211%, 5,7%, 3.400 millones, 41 al 38% (one "ocho años" kept as words) | all correct |
+| Same audio with pink noise and echo | one change ("ocho" → "8") | two word errors ("pymes" → "fines", "humildad" → "unidad") |
+| Sentence starts vs. the true times | median 190 ms off, worst 350 ms | median 380 ms, worst 1.1 s |
+
+First load including the download took 45 s; later loads take 0.3 s. A synthetic voice is easier than a rally recording: check the first real speeches by ear, especially numbers said fast.
+
+What it does not do:
+
+- **No diarization.** Every word is `speaker_0`. A speech is one speaker, so that is fine; with an interviewer or a debate the turns are not split by who speaks and the cards name one speaker. Use `--asr elevenlabs` when several people talk.
+- **No language parameter.** The model detects the language; the transcript is labeled `ELEVENLABS_LANGUAGE` (`es`). Long stretches in another language come out in that language.
+- Long files are decoded in 120 s chunks with a 15 s overlap (the library merges them); on the 100-minute test every repeated figure survived the chunk joins.
 
 ### Speaker context
 
@@ -465,6 +506,8 @@ Chequeado's label is never used as the verdict. It is shown next to the tool's v
 | `flags` | Things to check: fabricated quote, roundup, statement guessed from the first quote, rating that does not map cleanly, unknown speaker. |
 | `clip_path`, `start`, `end`, `video_url`, `notes`, `post_url` | Yours. A refresh never overwrites them. `start`/`end` are seconds or `m:ss` in the clip. |
 | `workdir`, `export_dir` | Written by analyze and export. |
+| `origin` | `chequeado` (from discover, the default) or `scout` (added by `factclip scout --add`; no article fields, no rating). |
+| `scout` | Set by `scout --add`: `candidates` (the candidates.json), `candidate_id`, `claim`, `score`, `transcript` (the window transcript analyze uses with `--item`), `run_command`, `context` (the speaker context scout was given). |
 
 `queue.md` is the same queue as a readable list, best first, regenerated on every change. `factclip queue list [--status S]` prints it in the terminal.
 
@@ -478,6 +521,114 @@ After the pipeline runs, normally, `cards.json` gets:
 - On the card whose quote (or claim) covers at least 45% of the statement's content words (accents and stopwords ignored), `external` with Chequeado's label and mapped verdict, and Chequeado as a source with the article URL. If the card already cited Chequeado, the article replaces that link and the old URL goes into `note`, so the name is shown once. An unnamed speaker on that card gets the item's speaker name.
 
 The card's `verdict`, `explanation` and other sources are untouched. `factclip review` prints Chequeado's rating next to the tool's (`agrees`, `roughly agrees`, `DISAGREES with the tool`, `COMPARE BY HAND`), and "check before publishing" lists every disagreement and the case where no card matched the statement. Render ignores `reference` and `external`.
+
+## Scout: find the moments worth checking in a long file
+
+`factclip scout` takes a local video or audio file of any length (a 100-minute speech is fine) and lists the statements worth a video, each with a suggested clip window and the exact `run` command. It never downloads anything.
+
+```bash
+F=backend/.venv/bin/factclip
+$F scout discurso.mp4 --no-api --speaker "Javier Milei" --speaker-role presidente \
+   --date 2026-03-01 --event "Apertura de sesiones 2026" --country Argentina --term-start "diciembre de 2023"
+$F scout discurso.mp4 --dry-run ...          # rules + the API plan, no call, nothing written
+$F scout discurso.mp4 ...                     # rules, then triage + claim extraction on the top 25
+$F scout discurso.mp4 --check 2 ...           # also a preliminary fact check of the top 2 confirmed claims
+$F scout discurso.mp4 --add c7m31,c52m10 ...  # add chosen candidates to the queue (rerun is free: see caching)
+```
+
+What it does:
+
+1. **Transcribes the whole file once**, with the local transcriber by default (`--asr elevenlabs` to pay for diarization). The transcript goes to `<video>-scout/transcript.json` with the file's size and modification time in `transcript.meta.json`; a rerun on the same file reads it (0.3 s on the 100-minute test). `--retranscribe` redoes it, `--transcript FILE` uses yours. A dry run never starts a paid transcription.
+2. **Splits it into sentences**: at sentence punctuation, a pause of 0.9 s or more, a speaker change, or 60 words.
+3. **Rule pass (free)** scores every sentence (`score_sentence` and `WEIGHTS` in `factclip/scout.py`). Each signal counts once:
+
+   | Signal | Points | Examples |
+   | --- | --- | --- |
+   | percentage | +3 | `%`, "por ciento", "puntos porcentuales" |
+   | figure | +2, +0.5 per extra figure (two at most) | "5,7", "3.400 millones", "doscientos once"; a year alone is a date, not a figure |
+   | named measure (topic) | +2 | inflación, pobreza, indigencia, desempleo, empleo, salarios, jubilaciones, deuda, déficit/superávit, reservas, PBI, exportaciones, impuestos, inversión, tarifas, dólar, riesgo país, seguridad, educación, salud, vivienda, obra pública, ... |
+   | comparison | +1.5 | bajó, creció, aumentó, se redujo, la mitad, el doble, más que, "del 41 al 38" |
+   | superlative | +1.5 | récord, nunca, jamás, histórico, por primera vez, el más bajo, el mejor, ningún |
+   | money | +1 | pesos, dólares, millones de |
+   | date or period | +1 | a year, a month, trimestre, interanual, "cuando asumimos", "en los últimos diez años" |
+   | claims a result | +1 | logramos, hicimos, inauguramos, recibimos, bajamos |
+   | question | −3 | "¿...?" |
+   | hypothetical or promise | −3 | si fuera, si me preguntan, haría, vamos a |
+   | ceremony (only without a figure) | −2 | gracias, buenas tardes, saludar, viva, queridos |
+   | reported speech | −1.5 | dicen que, como dijo, algunos dicen |
+   | opinion | −1 | creo que, me parece |
+   | short (under 6 words) | −1.5 | |
+
+   A sentence is a candidate when it scores at least 3 (`--min-score`) and has at least one of figure, percentage, topic, comparison or superlative. These are keywords, not understanding: irony and quoted claims are what the API pass's noise gate is for.
+4. **Repeats are grouped**: a candidate that shares at least 60% of its content words with a better one (40% when the figures are the same) is listed under it as "also said at".
+5. **Chequeado matches**: when the queue file exists (`--queue`, default `factclip-queue/queue.json`), a candidate that covers at least 45% of a Chequeado statement's content words (the same test as `--item` linking) is marked and ranked up (+4): it has an independent check. When both `--speaker` and the item's speaker are known, their surnames must agree.
+6. **API pass (optional, capped)**: the top `--cap` candidates (default 25) go through the configured triage (`TRIAGE_PROVIDER`) and, for those triage confirms, the claim extraction (`CHAT_PROVIDER` with `REWRITE_MODEL`, with the speaker context so the claim names who and when). The quote guard applies: a claim's quote must be verbatim. Before any call it prints the plan: "up to N triage call(s) ... up to N claim-extraction call(s) ... at most M call(s) in all". No search and no verdict unless `--check K` (at most 5): each check is the fast check (1-2 searches and an evidence judgment) plus the escalation, about 4 calls; it is preliminary, and `run` checks again. `--no-api` skips the pass; with `TRIAGE_PROVIDER=mock` it is skipped too. Answers are cached in `candidates.json` and reused on a rerun under the same provider configuration, so `--add` after a run costs nothing.
+7. **Windows**: each candidate gets a clip window aligned to sentence boundaries: it starts 0.4 s before a sentence (one short sentence before the claim is kept when it is close, so "eso" has its referent), extends over following sentences to at least 15 s, then over earlier ones if still short, and never passes 30 s or cuts a sentence. A window transcript (`windows/<id>.transcript.json`, times shifted to the window) lets `run` skip speech-to-text. On the sample, re-transcribing the trimmed clip gave the same 43 words with a median start difference of 0 ms (worst 80 ms).
+8. **Output**: `<video>-scout/candidates.json` and `candidates.md`, ranked: confirmed first, then rules-only and errors, then what triage rejected (kept for reference); within each, by score (+4 for a Chequeado match).
+
+Ids are the start time (`c7m31` = 7:31), stable across reruns. Each `run_command` looks like:
+
+```bash
+factclip run /abs/discurso.mp4 --start 51.2 --end 70.7 --workdir /abs/discurso-factclip-c0m53 \
+  --transcript /abs/discurso-scout/windows/c0m53.transcript.json --speaker 'Laura Ríos' --speaker-role gobernadora --date 2026-12-01 --event 'Acto en la plaza'
+```
+
+`run` needs a video file; for an audio-only input the command is printed but there is no picture to render.
+
+### Cost
+
+The rule pass and local transcription cost nothing. The API pass is capped, not proportional to length: with the default cap it makes at most 25 triage calls and at most 25 claim-extraction calls per run, whether the file is 10 minutes or 2 hours (more candidates simply stay `rules_only`). With the planning prices in `SPEC.md` (Decider around $0.02 per million input tokens, about a thousand tokens per call), triage is well under a cent per run; claim extraction is 25 short calls to your `REWRITE_MODEL` (about 1-2k input tokens each), typically a few cents with a small model. `--check 2` adds 2 to 4 Fast Searches ($0.001 each) plus 2 evidence judgments and 2 escalations to `ESCALATION_MODEL`, which dominate. These are order-of-magnitude figures from the repo's planning numbers, not a quote; nothing was spent to measure them. Paid alternative for comparison: ElevenLabs Scribe was planned at about $0.22 per audio hour in `SPEC.md`.
+
+### `candidates.json` (format `factclip-scout@1`)
+
+| Field | Meaning |
+| --- | --- |
+| `video`, `duration_ms`, `generated_at` | The file scouted (absolute path) and when. |
+| `transcript`, `asr` | The cached transcript and the engine that made it. |
+| `context` | The speaker context given (`speaker`, `speaker_role`, `date`, `event`, `country`, `term_start`, `note`). |
+| `rules_version`, `min_score`, `sentences` | Rule set version, score floor, sentence count. |
+| `api` | `mode` (`none` or `live`), `reason` when none, `config` (triage and chat provider/model; cached answers are reused only under the same one), `cap`, `check`, `calls` made per lane, `reused` answers. |
+| `candidates[]` | Ranked list, below. |
+| `.id`, `.rank` | Start-time id (`c7m31`) and position. |
+| `.start_ms`, `.end_ms`, `.text` | The sentence in the source file, verbatim from the transcript. |
+| `.context_before` | The two sentences before it (sent to triage and extraction). |
+| `.score`, `.reasons`, `.figures`, `.topics` | Rule score and why. |
+| `.status`, `.status_note` | `rules_only` (not sent), `confirmed` (triage found a verifiable claim), `not_checkable`, `rejected` (noise gate or a question), `error` (a lane failed; the note says why). |
+| `.numerical_or_temporal` | Triage's flag, when it ran. |
+| `.standalone_claim`, `.claims[]` | The claim as extraction wrote it (with who and when), and each `{quote, standalone_claim}`; the sentence itself when no extraction model is set. |
+| `.check` | With `--check`: `{verdict, confidence, explanation, escalated, sources[]}`. Preliminary. |
+| `.queue_match` | `{id, statement, speaker, rating_label, url, overlap}` of the Chequeado item it matches. |
+| `.duplicates[]` | `{start_ms, end_ms, text}` of the repeats grouped under it. |
+| `.window` | `{start_ms, end_ms, sentences, note}`; `note` says when it could not reach 15 s or the sentence alone exceeds 30 s. |
+| `.window_transcript`, `.run_command` | The window's transcript and the command that makes the video. |
+
+### Into the queue (`--add`)
+
+`--add ID[,ID...]` (repeatable) writes the chosen candidates into the queue file after the run, with `--add-status` (default `clip_saved`, since the file is on disk):
+
+- A candidate that matches a Chequeado item fills that item instead: `clip_path`, `start`, `end` (the window), a note "scouted at 7:31 in file.mp4", and `scout`. It keeps the independent reference.
+- Otherwise a new item with `origin: "scout"`, id `sct-<hash of file and time>`, `statement` = the sentence, `speaker`/`said_on`/`context` from the scout context, `score` = rule score × 10, `clip_path`/`start`/`end` = the window, and `scout` (below). Adding it again updates the same item.
+
+Then `factclip run --item sct-...` works like any queue item: it trims to the window, uses the window transcript (no speech-to-text), takes role, country and term start from `scout.context`, and links no published check (`reference` stays empty, since there is none).
+
+## Footage sources (`factclip sources`)
+
+`factclip sources [ID] [--json] [--file PATH]` prints `clip/factclip/footage_sources.json`: official and archive places to get footage of Argentine politics, written by hand (not scraped) and meant to be edited. Each entry (`factclip-sources@1`) has `id`, `name`, `url`, `url_status` (what loading it returned and when), `also` (related pages and official channels), `offers`, `licence` (short), `licence_confirmed` (a quote of what the site itself says, empty when nothing was found), `licence_url` (where that quote is), `must_ask` (what to ask and of whom), `contact`, `attribution`, `eras`.
+
+As checked on 2026-12-22:
+
+| Source | Reuse terms found on the site |
+| --- | --- |
+| Casa Rosada (discursos, videos, YouTube channel) | Confirmed: footer "Los contenidos de Casa Rosada están licenciados bajo Creative Commons Reconocimiento 2.5 Argentina License". Ask whether it covers the embedded YouTube videos. |
+| Argentina.gob.ar | Confirmed: CC BY 4.0 for the portal's contents "excepto cuando se declare lo contrario". |
+| Senado (Senado TV, versiones taquigráficas) | None found; ask. |
+| Diputados (Diputados TV) | Site refused automated reading (403); nothing confirmed; ask. |
+| Televisión Pública | None found; ask. |
+| RTA historical archive (Prisma) | Confirmed: all rights reserved; paid licences, but its reglamento allows free use, paying only copying, of records of official activity "con el alcance y restricciones que las autoridades respectivas hayan impuesto". Ask per item. |
+| Archivo General de la Nación | No reuse terms for footage found; paid copies; the audio/video request was suspended for a system update on the day checked; ask. |
+| Biblioteca del Congreso | None found. |
+
+The tool still never downloads video: you get the file, under the terms that apply, and give `scout` or `run` the local path.
 
 ## Export: a folder ready to upload
 
@@ -530,14 +681,18 @@ What the owner would need: a TikTok developer account and app, a privacy policy 
 ## Tests
 
 ```bash
-cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, framing and timeline, time map, analyze (mock), selection, context and period checks, video copy, primary source, run, discover, queue, export, and the amended edit (cut, strip, headline, before/after, schedule, final card, caption, voice mix, picture checks)
-cd backend && .venv/bin/python -m pytest              # includes test_elevenlabs_batch.py
+cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, framing and timeline, time map, analyze (mock), selection, context and period checks, video copy, primary source, run, discover, queue, scout and sources, export, and the amended edit (cut, strip, headline, before/after, schedule, final card, caption, voice mix, picture checks)
+cd backend && .venv/bin/python -m pytest              # includes test_elevenlabs_batch.py and test_local_asr.py
 ```
 
-No test calls a vendor or Chequeado. The batch Scribe client is tested over `httpx.MockTransport`; discover runs against saved response shapes in `tests/fixtures/chequeado/` through a fake transport and a fake clock; video copy uses fake chat clients. Two tests need Chrome: a real draft render of a generated clip (`test_run.py`, also needs ffmpeg) and a check that scene frames come out the same in any order (`test_timeline.py`); they are skipped when the tools are missing. Every other clip test runs without them.
+No test calls a vendor or Chequeado. The local transcriber's tests use stand-in models; one real test transcribes a `say` sentence and is skipped unless parakeet-mlx and the downloaded model are present. Scout runs with fake lanes, a fake transcriber and stubbed ffmpeg. The batch Scribe client is tested over `httpx.MockTransport`; discover runs against saved response shapes in `tests/fixtures/chequeado/` through a fake transport and a fake clock; video copy uses fake chat clients. Two tests need Chrome: a real draft render of a generated clip (`test_run.py`, also needs ffmpeg) and a check that scene frames come out the same in any order (`test_timeline.py`); they are skipped when the tools are missing. Every other clip test runs without them.
 
 ## Known limits
 
+- Scout's rules are keywords. They miss a claim with no figure, measure or superlative ("bajamos la inflación" scores, "les devolvimos la esperanza" does not) and can rank up a figure in a joke; the API pass (noise gate) and you catch the rest. Sentence boundaries come from ASR punctuation; a run-on without punctuation is cut at pauses or 60 words.
+- Scout's windows are sentence-aligned, not shot-aligned: a window can start on a cutaway or a reaction shot.
+- The local transcriber was measured on synthetic speech only. Real rallies (crowd noise, applause, fast numbers, Rioplatense pronunciation) are harder; listen to the figures in the clips you publish. It has no diarization.
+- `run` on a clip where no card comes out (for example mock providers on a transcript without `gold`) reaches the renderer with zero cards, which then fails in the cover step. Pre-existing; scout does not change the renderer.
 - The batch Scribe request follows the API reference as read on 2026-12-21. It has not been run against the live API. The reference gives no list of model ids (its examples use `scribe_v2`) and no maximum duration.
 - Turn segmentation and quote timing come from word timestamps. If diarization merges two people, fix `speaker_id` or the times by hand.
 - Findings are shown one at a time. A finding that does not fit a pause plus a still of at most `max_still_s` waits for the out point (with its `excerpt`). Several such findings run back to back there, so a clip with many claims gets long; cut it shorter or drop cards.

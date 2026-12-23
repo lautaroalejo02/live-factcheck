@@ -44,7 +44,7 @@ from live_factcheck.fixtures import Fixture, FixtureUtterance
 from live_factcheck.ledger import Ledger
 from live_factcheck.pipeline import LaneServices, Pipeline, services_for_fixture
 from live_factcheck.protocol import AlertCard, ErrorMessage
-from live_factcheck.providers.elevenlabs_batch import ElevenLabsBatchTranscriber
+from live_factcheck.providers.local_asr import describe_file_asr, file_transcriber_for
 from live_factcheck.providers.base import FactChecker, FactCheckRequest, FactCheckResult
 from live_factcheck.providers.factory import build_live_lanes
 from live_factcheck.providers.mock import UtteranceGold
@@ -218,14 +218,12 @@ def build_cards(
     )
 
 
-async def transcribe(video: Path, settings: Settings) -> Transcript:
+async def transcribe(video: Path, settings: Settings, asr: str | None = None) -> Transcript:
+    """Speech-to-text for a local file. `asr` (local | elevenlabs) overrides FILE_ASR_PROVIDER."""
+
     with tempfile.TemporaryDirectory(prefix="factclip-") as tmp:
         audio = extract_audio(video, Path(tmp) / "audio.wav")
-        transcriber = ElevenLabsBatchTranscriber(
-            settings.elevenlabs_api_key,
-            settings.elevenlabs_batch_model,
-            settings.elevenlabs_language,
-        )
+        transcriber = file_transcriber_for(settings, asr)
         batch = await transcriber.transcribe(audio)
     return transcript_from_batch(batch, source=str(video), language=settings.elevenlabs_language or "es")
 
@@ -255,6 +253,7 @@ async def analyze(
     context: ClipContext | None = None,
     primary_source: bool = True,
     resolver: PrimarySourceResolver | None = None,
+    asr: str | None = None,
 ) -> AnalyzeResult:
     if escalate_all:
         settings = settings.model_copy(update={"factcheck_escalate_all": True})
@@ -262,10 +261,10 @@ async def analyze(
     settings = settings.model_copy(update={"primary_source_resolution": primary_source})
     media = probe(video)
     if transcript is None:
-        transcript = await transcribe(video, settings)
-        asr = f"elevenlabs batch ({settings.elevenlabs_batch_model})"
+        transcript = await transcribe(video, settings, asr)
+        asr_used = describe_file_asr(settings, asr)
     else:
-        asr = f"transcript file ({transcript.source or 'given'})"
+        asr_used = f"transcript file ({transcript.source or 'given'})"
     if transcript.duration_ms is None:
         transcript = transcript.model_copy(update={"duration_ms": media.duration_ms})
     chosen = choose_providers(settings, providers)
@@ -291,7 +290,7 @@ async def analyze(
         [alert for alert in alerts if alert.start_ms < media.duration_ms],
         media,
         video_path=str(video),
-        providers=provider_summary(settings, chosen, asr),
+        providers=provider_summary(settings, chosen, asr_used),
         warnings=warnings,
         evidence=evidence,
         context=context,

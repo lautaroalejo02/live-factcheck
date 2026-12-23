@@ -84,12 +84,26 @@ class SearchLink(_Strict):
     url: str
 
 
+class ScoutRef(_Strict):
+    """Where a scouted moment came from (`factclip scout --add`)."""
+
+    candidates: str  # the candidates.json it was chosen from
+    candidate_id: str
+    claim: str = ""  # the standalone claim, when the API pass wrote one
+    score: float = 0
+    transcript: str = ""  # the window transcript; analyze uses it instead of speech-to-text
+    run_command: str = ""
+    context: dict[str, str] = Field(default_factory=dict)  # speaker, role, date, ... as given to scout
+
+
 class QueueItem(_Strict):
     id: str
     status: Status = "new"
-    # From Chequeado.
-    article_url: str
-    article_title: str
+    # chequeado: from `factclip discover`; scout: a moment found by `factclip scout` (no published check).
+    origin: Literal["chequeado", "scout"] = "chequeado"
+    # From Chequeado (empty for a scouted item).
+    article_url: str = ""
+    article_title: str = ""
     published_at: str = ""
     check_type: str = ""  # frases (a statement), viral (a post), or ""
     statement: str = ""
@@ -118,6 +132,8 @@ class QueueItem(_Strict):
     notes: str = ""
     first_seen: str = ""
     updated_at: str = ""
+    # Set by `factclip scout --add`, on a scouted item or on the Chequeado item it matched.
+    scout: ScoutRef | None = None
 
 
 class QueueFile(_Strict):
@@ -134,7 +150,7 @@ class QueueFile(_Strict):
 
 
 # Fields a person or a later stage owns. A refresh from Chequeado never overwrites them.
-_KEPT = ("status", "video_url", "clip_path", "start", "end", "workdir", "export_dir", "post_url", "notes", "first_seen")
+_KEPT = ("status", "video_url", "clip_path", "start", "end", "workdir", "export_dir", "post_url", "notes", "first_seen", "scout")
 
 
 def now_iso() -> str:
