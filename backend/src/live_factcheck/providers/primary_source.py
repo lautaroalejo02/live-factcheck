@@ -249,7 +249,8 @@ _ORDINAL_WORDS = {
     "tercer": 3, "tercero": 3, "3er": 3, "3ro": 3, "3": 3, "iii": 3,
     "cuarto": 4, "4to": 4, "4": 4, "iv": 4,
 }
-_ORD = r"(primer|primero|segundo|tercer|tercero|cuarto|[1-4](?:er|ro|do|to)?|i{1,3}|iv)\s*[°º.]?"
+# "3er", "3ro", "3.er", "3º" (folded to "3o"), "3.º", "3°", "III", "tercer".
+_ORD = r"(primer|primero|segundo|tercer|tercero|cuarto|[1-4](?:\.?\s?(?:er|ro|do|to|o)(?![a-z]))?|i{1,3}|iv)\s*[°º.]?"
 _YEAR_RE = r"((?:19|20)\d\d)"
 _QUARTER = re.compile(rf"\b{_ORD}\s*trim(?:estre|\.)?\s*(?:de\s+|del\s+(?:ano\s+)?)?{_YEAR_RE}\b")
 _QUARTER_CODE = re.compile(rf"\b(?:t([1-4])|([1-4])t)\s*(?:de\s+)?{_YEAR_RE}\b")
@@ -258,25 +259,45 @@ _MONTH = re.compile(rf"\b({'|'.join(SPANISH_MONTHS)})\s*(?:de\s+|del\s+)?{_YEAR_
 _YEAR_ALONE = re.compile(rf"\b{_YEAR_RE}\b")
 
 
-def periods_in(text: str) -> list[Period]:
-    """Every period written in `text`, most precise forms first (quarters, months, semesters, then years)."""
+def _ordinal(token: str) -> int | None:
+    token = token.strip()
+    if token[:1].isdigit():
+        return int(token[0])
+    return _ORDINAL_WORDS.get(token)
+
+
+def period_matches(text: str) -> list[tuple[int, int, Period]]:
+    """Every period written in `text` with its span in `fold(text)`, most precise forms first
+    (quarters, months, semesters, then years). A year inside a precise period is not repeated."""
 
     folded = fold(text)
-    found: list[Period] = []
+    found: list[tuple[int, int, Period]] = []
     for match in _QUARTER.finditer(folded):
-        number = _ORDINAL_WORDS.get(match.group(1))
+        number = _ordinal(match.group(1))
         if number:
-            found.append(Period(int(match.group(2)), quarter=number))
+            found.append((match.start(), match.end(), Period(int(match.group(2)), quarter=number)))
     for match in _QUARTER_CODE.finditer(folded):
-        found.append(Period(int(match.group(3)), quarter=int(match.group(1) or match.group(2))))
+        found.append((match.start(), match.end(), Period(int(match.group(3)), quarter=int(match.group(1) or match.group(2)))))
     for match in _MONTH.finditer(folded):
-        found.append(Period(int(match.group(2)), month=SPANISH_MONTHS[match.group(1)]))
+        found.append((match.start(), match.end(), Period(int(match.group(2)), month=SPANISH_MONTHS[match.group(1)])))
     for match in _SEMESTER.finditer(folded):
-        number = _ORDINAL_WORDS.get(match.group(1))
+        number = _ordinal(match.group(1))
         if number in (1, 2):
-            found.append(Period(int(match.group(2)), semester=number))
+            found.append((match.start(), match.end(), Period(int(match.group(2)), semester=number)))
+    precise = [(start, end) for start, end, _ in found]
     for match in _YEAR_ALONE.finditer(folded):
-        found.append(Period(int(match.group(1))))
+        if not any(start <= match.start() and match.end() <= end for start, end in precise):
+            found.append((match.start(), match.end(), Period(int(match.group(1)))))
+    return found
+
+
+def periods_in(text: str) -> list[Period]:
+    """Every period written in `text`, most precise forms first (quarters, months, semesters, then years).
+
+    Each precise period also lists its year, as before: callers compare years against it."""
+
+    found = [period for _, _, period in period_matches(text)]
+    found += [Period(period.year) for period in found if period.precise]
     return found
 
 
@@ -733,12 +754,21 @@ class PrimarySourceResolver:
         return best
 
     async def _search(self, ident: Identification, institution: Institution) -> list[EvidenceItem] | None:
+        return await self.search_domains(search_query(ident), institution)
+
+    async def search_domains(self, query: str, institution: Institution) -> list[EvidenceItem] | None:
+        """ONE Fast Search restricted to `institution`'s domains. None when it cannot run.
+
+        Also used by the clip tool's follow-up for a missing before/after value (analysis time only)."""
+
+        if self.search is None:
+            return None
         allow = [domain for domain in institution.domains if not any(host_matches(domain, b) for b in self.policy.blocked)]
         if not allow:
             return None
         try:
             payload = await asyncio.wait_for(
-                self.search.search(search_query(ident), domain_filter=allow, timeout_s=self.search_timeout_s),  # type: ignore[union-attr]
+                self.search.search(query[:300], domain_filter=allow, timeout_s=self.search_timeout_s),  # type: ignore[union-attr]
                 timeout=self.search_timeout_s,
             )
         except (ProviderUnavailable, ProviderNotConfigured, TimeoutError) as exc:

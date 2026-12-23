@@ -19,6 +19,7 @@ from live_factcheck.providers.primary_source import (
     identify_by_rules,
     parse_evidence,
     parse_period,
+    period_matches,
     period_in,
     validate_identification,
 )
@@ -130,6 +131,15 @@ def test_figures_and_periods_compare_by_value_and_precision():
     assert not period_in("en 2025", Period(2025, quarter=3))
     assert Period(2025, quarter=3).short() == "3er trim. 2025"
     assert Period(2026, month=6).short() == "junio 2026"
+
+
+def test_ordinal_signs_on_quarters_and_semesters_are_read():
+    # "4º" folds to "4o": it used to fall through to the bare year.
+    for text in ("4º trim. 2023", "4.º trimestre de 2023", "4° trimestre 2023", "4to trim. 2023", "cuarto trimestre del año 2023"):
+        assert parse_period(text) == Period(2023, quarter=4), text
+    assert parse_period("3.er trim. 2025") == Period(2025, quarter=3)
+    assert parse_period("2.º sem. 2024") == Period(2024, semester=2)
+    assert period_matches("pasó de 5,7% en el 4º trim. 2023 a 6,6%")[0][2] == Period(2023, quarter=4)
 
 
 # ---------------------------------------------------------------- validation
