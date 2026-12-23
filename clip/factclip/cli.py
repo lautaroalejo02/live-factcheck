@@ -109,7 +109,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         result = asyncio.run(
             analyze(video, settings=settings, transcript=transcript, providers=args.providers,
                     ledger_path=args.ledger, context=context,
-                    primary_source=getattr(args, "primary_source", True))
+                    primary_source=getattr(args, "primary_source", True), asr=getattr(args, "asr", None))
         )
     except (ProviderNotConfigured, ProviderUnavailable, MediaError) as exc:
         print(f"analyze failed: {exc}", file=sys.stderr)
@@ -533,6 +533,7 @@ def motion_kwargs(args: argparse.Namespace) -> dict:
 
 ANALYZE_CONTEXT_KEYS = (
     "speaker", "speaker_short", "speaker_role", "date", "event", "country", "term_start", "context", "max_cards", "min_confidence",
+    "asr",
 )
 
 
@@ -758,6 +759,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def pipeline_options(p: argparse.ArgumentParser) -> None:
         p.add_argument("--transcript", help="use this transcript JSON instead of calling speech-to-text")
+        p.add_argument("--asr", choices=["local", "elevenlabs"], default=None,
+                       help="speech-to-text for the clip: local (Parakeet, free, one speaker) or elevenlabs "
+                            "(paid, diarized); default FILE_ASR_PROVIDER, else elevenlabs")
         p.add_argument("--providers", choices=["auto", "mock", "live"], default="auto",
                        help="auto: live lanes when TRIAGE_PROVIDER is not mock (default)")
         p.add_argument("--ledger", default=":memory:", help="DuckDB file for the claim cache (default: in memory)")
