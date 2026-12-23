@@ -1,4 +1,4 @@
-"""Command line: `factclip analyze | review | render | run | discover | queue | export`. See clip/README.md."""
+"""Command line: `factclip analyze | review | render | run | discover | queue | scout | sources | export`. See clip/README.md."""
 
 from __future__ import annotations
 
