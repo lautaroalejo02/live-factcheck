@@ -61,7 +61,8 @@ class FakeChat:
 
 
 GOOD = {
-    "hook_question": "¿No aumentó el desempleo?",
+    "headline": "No aumentó el desempleo",
+    "hook_question": "¿Es cierto que no aumentó el desempleo?",
     "cards": [
         {"id": "c1", "explanation": "Subió de 6,2 % a 7,6 % en 2024.",
          "topic": "Desempleo", "compare": {"said": 6, "data": 7.6, "unit": "%", "period": "2024", "source": "INDEC"}},
@@ -78,7 +79,8 @@ def test_model_copy_is_used_when_every_figure_is_in_the_evidence():
     assert len(chat.calls) == 1  # one call per clip
     system, user = chat.calls[0]
     assert "rioplatense" in system and "42 caracteres" in system and "9 palabras" in system
-    assert "36 caracteres" in system and "22 caracteres" in system and "5 caracteres" in system
+    assert "44 caracteres" in system and "22 caracteres" in system and "5 caracteres" in system
+    assert "32 caracteres" in system and "nunca a la persona" in system
     assert LONG in user and '"principal": true' in user
     c1, c2 = cards.cards
     assert c1.explanation == "Subió de 6,2 % a 7,6 % en 2024." and len(c1.explanation) <= COPY_LIMIT
@@ -86,7 +88,8 @@ def test_model_copy_is_used_when_every_figure_is_in_the_evidence():
     assert c1.topic == "Desempleo"
     assert c1.compare is not None and (c1.compare.said, c1.compare.data, c1.compare.source) == (6, 7.6, "INDEC")
     assert c2.topic == "Inflación de marzo" and c2.compare is None
-    assert cards.editorial.hook_question == "¿No aumentó el desempleo?"
+    assert cards.editorial.hook_question == "¿Es cierto que no aumentó el desempleo?"
+    assert cards.editorial.headline == "No aumentó el desempleo" and report.headline == "No aumentó el desempleo"
     assert report.model_cards == ["c1", "c2"] and report.origin == "model fake/model"
     assert all(card.reviewed is False for card in cards.cards)
 
@@ -130,10 +133,10 @@ def test_hook_with_a_figure_the_speaker_did_not_say_is_dropped():
 
 def test_hook_gets_spanish_question_marks():
     reply = json.loads(json.dumps(GOOD))
-    reply["hook_question"] = "\"No aumentó el desempleo\""
+    reply["hook_question"] = "\"Es cierto que no aumentó el desempleo\""
     cards = cards_file()
     asyncio.run(write_video_copy(cards, FakeChat(reply)))
-    assert cards.editorial.hook_question == "¿No aumentó el desempleo?"
+    assert cards.editorial.hook_question == "¿Es cierto que no aumentó el desempleo?"
 
 
 def test_broken_reply_or_failing_vendor_uses_the_template_for_every_card():
@@ -231,14 +234,14 @@ def test_model_copy_over_the_design_limits_is_rejected():
     reply["cards"][0]["explanation"] = "Subió: pasó de 6,2 % a 7,6 % entre fines de 2023 y 2024."  # 57 characters
     reply["cards"][1]["topic"] = "La inflación del mes de marzo"  # 6 words
     reply["cards"][0]["compare"] = {"said": 6, "data": 7.6, "unit": "%", "period": "1.er trimestre 2024", "source": "INDEC"}
-    reply["hook_question"] = "¿Es verdad que no aumentó el desempleo en el país?"
+    reply["hook_question"] = "¿Es verdad que no aumentó el desempleo en todo el país entero?"
     cards = cards_file()
     report = asyncio.run(write_video_copy(cards, FakeChat(reply)))
     c1, c2 = cards.cards
     assert "limit 42" in report.fallback_cards["c1"]
     assert c2.topic == "" and "topic rejected" in c2.copy_note
     assert c1.compare is None and "period" in c1.copy_note
-    assert cards.editorial.hook_question == "" and any("limit 36" in w for w in report.warnings)
+    assert cards.editorial.hook_question == "" and any("44 characters" in w for w in report.warnings)
 
 
 def test_compare_figures_longer_than_five_characters_fall_back_to_prose():

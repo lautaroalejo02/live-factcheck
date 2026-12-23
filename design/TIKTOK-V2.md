@@ -2,6 +2,8 @@
 
 Open [the standalone player](tiktok-v2.html) locally in Chrome. Start with **Reproducir**, or jump to **Veredicto** and then **Dato**. **Oír efectos** enables original synthesized cues. There is no voice recording. The illustration, publishers, claims, dates and figures are fictional. Preserve the example label on recordings. Changing the lead outcome loads a corresponding example, including different evidence. It must never become an override for a real card.
 
+**Amended 2026-12-22.** Where this text and the [Amendments](#amendments) at the end disagree, the amendments win. They came from reviewing a real draft: it opened on a stray word, played a fragment after the verdict, hid who spoke and when, and asked a question whose answer contradicted the verdict word.
+
 The edit has three beats. Hear the exact words. Read the judgment on that statement. See the one fact behind it. The question at frame zero previews the first beat. The last fact doubles as the end card.
 
 ## Why this reads as current
@@ -116,3 +118,34 @@ Count visible characters including punctuation and spaces. Treat these as genera
 3. Update video-copy constraints, preflight size checks and scheduling. Source naming becomes a hard gate. Preserve the scene recorder's change detection, including gradient parameters and word starts. Test random access on both sides of every cut.
 4. Replace the recap-duration assumption in review, render and export together. Mark the final sourced proof interval as the end card, validate it and extract the designed cover instead of grabbing a fixed offset. Keep all distinct source URLs in the export package. Update tests for timing, draft language, blank sources, long accented words and cover crops.
 5. Replace v1 cue timings and use the same frame map for audio, captions and mux. Verify on a muted phone, in mono and with the right rail and caption overlays visible.
+
+## Amendments
+
+Implemented in `clip/factclip` (README "Stage 2" and "Stage 3" give the fields). Each item replaces what the sections above say on the same point; the rest stands: render never calls an API, drafts are watermarked, a final render refuses unreviewed or unsourced cards, frames are deterministic, text stays in x [60,900) × y [180,1500), 30 fps, at most 3 flashes per second, no figure that the evidence lacks, primary-source attribution with intermediaries as "vía", and no wording that calls anyone a liar.
+
+**A1. Cut to the claim.** The video no longer plays the whole clip. Analyze stores a proposed `cut` (`in_ms`, `out_ms`, `reasons`, `dropped_before`, `dropped_after`, `kept_clause`) in cards.json. In: the start of the sentence, or of a later clause, that leads into the lead claim; the earliest one that puts the verdict by 10 s; it may drop the quote's lead-in, never the clause where the claim headline starts; never inside the previous word. Out: the end of the claim's sentence (its clause when the sentence runs on 6 s past the claim), keeping a following qualifying clause ("pero", "salvo", "sino", the "sino" of a "no solo") and flagging it. Review prints what is cut and why. Targets: verdict at about 7–10 s, total 18–25 s.
+
+**A2. Identity strip.** From frame 0 to the end, top left under the draft label: a lime series-mark box, then `MILEI · 1 MAR 2026` in a dark box, at most 24 characters. It shortens by rule (date to `MAR 2026`, then `2026`, then the name is cut with a period) and is never dropped. `context.speaker_short` sets the name (default: the last word of the speaker's name). The event is an optional second line (≤32 characters), the `series` label (`EJEMPLO FICTICIO`) a third. Replaces the flag.
+
+**A3. The opening is the attributed claim.** Default `editorial.hook_style: claim`: `MILEI: «No aumentó el desempleo»`, large for 45 frames, then a bar above the verdict area that stays through the verdict, the fact and the final card. The headline is the quote's own words in order: ≤32 characters, up to 5 skipped words inside its span, the same number of negations as that span, never starting right after a negation it leaves out. So it may shorten, never change meaning or polarity. The reviewer edits `editorial.headline`. `hook_style: question` uses a positive question whose answer is the verdict ("¿Es cierto que no aumentó el desempleo?" → FALSO): ≤9 words, ≤44 characters, never opening on a negation. Replaces the hook question of frames 0–51 and its compact variant.
+
+**A4. Before/after fact.** A claim with no spoken figure gets `before_after`: two values of the same measure, each under its period at the evidence's precision (`3.er trim. 2023: 5,7 %` → `3.er trim. 2025: 6,6 %`), and the source line `Fuente: INDEC (EPH)` (periods are on the values). Values at 140/150 px display, period labels 40 px drawn above them. The said-versus-data pair stays for claims with a figure. The video-copy step picks the variant and takes values and periods only from the evidence; the number check applies to both.
+
+**A5. Context beat.** Optional `context_beat` after the fact: `DESPUÉS: 8,3 % (3.er trim. 2026)` (or `ANTES`, `CONTEXTO`), ≤40 characters, at least 75 frames, a label chip plus text at y 1378. Labelled as later data, never the basis of the verdict (the caption says so). Off when its text is empty. Reviewer-editable; the model may propose one from the evidence only.
+
+**A6. No dead time.** A mid-video still is capped at `editorial.max_still_s` (0.9 s). A finding that needs more waits for the out point. After the out point the source picture keeps playing muted (120 ms fade), the findings run back to back, then the final card (90 frames), then the video stops. Source speech never resumes after a verdict. When the source runs out, its last frame is held. Replaces "the last fact is the end card" and the 3 s reprise.
+
+**A7. Disclosure.** The always-on "Chequeo automático" goes. A discreet series mark (`AL DATO`) sits in the strip on every frame. The disclosure "Chequeo asistido por IA, revisado por una persona" is in small type on the final card and in the export caption. The draft label "BORRADOR · SIN REVISIÓN" stays on every frame of a draft.
+
+**A8. Picture.** The gradient darkens only where text sits: stops at 0, .16, .40, .52, .68, .80, 1 with opacities .42, 0, 0, .30, .55, .45, .25 (Noche .42 in the middle). Two slow punch-ins on the same shot: 1.00 → 1.04 by the first verdict, 1.04 → 1.08 from the fact to the final card, then held. They are piecewise-linear in the output frame, drawn with a sub-pixel `perspective` warp. Review warns when the fill enlarges the source more than 2× (below 1080p) and recommends a 1080p source. Cover: the frame about 300 ms before the end of the lead quote, or `editorial.cover_ms`, carrying the strip, the claim and the verdict.
+
+**A9. Broadcaster logos.** A heuristic samples 12 frames and looks in each corner for static, high-contrast detail. Review names the corner and says whether the vertical crop shows it. `framing.focus_x` and `framing.zoom` (1–2) move it out.
+
+**A10. Narration.** Review writes `narration.txt` (claim, verdict, the fact with spoken periods, the context). `render --voice FILE` mixes a recording the reviewer made: it starts 10 frames after the fact appears, is matched to the speech's loudness, and the source is ducked 14 dB under it. No synthetic voice.
+
+**A11. Export.** The caption opens with the search phrasing ("¿Es cierto que no aumentó el desempleo? Qué dijo Milei y qué dice el INDEC."), then the attributed claim with date, the verdict and fact, the data with periods, the context, sources (primary first), the full quote, the disclosure and 3–5 specific hashtags (topic, person, series, country). `sources.txt` reads as a first comment. The checklist asks for the cover to be set by hand at the given time.
+
+**A12. Review structure.** Review prints the video second by second: cut, strip, opening, claim bar, speech, each verdict, fact and context, the final card. Then a totals line: length, verdict time against 7–10 s, mid-video stills against the cap, the held frame, and silent time (no source speech).
+
+**Layout used.** Draft label y 192, strip box below it. Claim bar kicker y 812, claim y 878 at 80 px (large opening: 150 px on one line, 136 px on two, 108 px on three). Captions y 1292. Verdict y 1127 at impact, settled y 990. Before/after labels y 1086, values y 1192. Source line y 1300, context y 1378. Final card footer y 1392 and 1442 over an 80% ink panel.
+

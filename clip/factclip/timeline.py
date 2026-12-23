@@ -2,30 +2,26 @@
 
 Pure functions of `cards.json` and the source size, so they are unit-tested. The
 canvas scene (`scene/scene.html`) only draws what this module decides, following
-`design/TIKTOK-V2.md` ("Al dato"): hear the exact words, read the judgment on
-that statement, see the one fact behind it.
+`design/TIKTOK-V2.md` ("Al dato") and its amendments: who said it and when, the
+claim in their words, the judgment on that statement, the one fact behind it, and a
+final card that stands alone.
 
-Clocks: card and word times in `cards.json` are source milliseconds. They are
-snapped up to source frames and mapped once to output frames through `TimeMap`,
-which knows every inserted still (see `timemap.py`).
+Clocks: card and word times in `cards.json` are source milliseconds. The cut
+(`cards.cut`, `cut.py`) moves them to the in point; they are snapped up to frames
+and mapped once to output frames through `TimeMap`, which knows every still.
 
-Per included card (a "beat"), on the source clock first:
+Per included card (a "beat"), on the cut's clock:
 - V (the verdict) is at least AIR_FRAMES after the quote's last word and
-  QUOTE_MIN_FRAMES after the quote started. When other speech runs through that
-  boundary, the finding waits for the next clean gap (no word within the air
-  before it or the handle after it) or the end of the clip: it is "delayed", and
-  its subject line shows the card's `excerpt` so it is clear which statement it answers.
-- The beat needs (D - V) + budget frames: 42 from V to D (48 when the clip has one
-  finding), then max(90, read_min_s, evidence words x read_s_per_word) of evidence.
-- A gap at V shorter than that gets a still for the missing frames: the neutral
-  frame V - 1 (a delayed finding: its own claim's V - 1) with silent audio, then the
-  source resumes. Speech is never frozen and no word is dropped or moved.
-- After the last finding, if the rest of the clip has no words the last fact stays
-  until the end; otherwise the clip plays out and the last finding comes back as
-  the end card. Either way the final sourced fact is the end card.
-When the stills would add more than `editorial.max_overrun_s`, every reading time
-above the floor is cut by one factor (`plan_schedule`); review warns when the floor
-still leaves too much.
+  QUOTE_MIN_FRAMES after the quote started.
+- The beat needs (D - V) + budget (+ the context line) frames: 42 from V to D (48
+  with a single finding), max(90, read_min_s, evidence words x read_s_per_word) of
+  evidence, then max(75, words x read_s_per_word) for the context line.
+- A finding mid-speech shows in a clean gap when the gap plus a still of at most
+  `editorial.max_still_s` (0.9 s) holds it. Otherwise it waits for the out point.
+- The claim that ends the heard speech, and every finding that waited, run back to
+  back after it over the source picture with its sound muted: no fragment after the
+  verdict is heard. Then the final card (3 s). When the source picture runs out,
+  its last frame is held under the rest.
 """
 
 from __future__ import annotations
@@ -36,6 +32,7 @@ from dataclasses import asdict, dataclass, field
 
 from factclip import editorial
 from factclip.cards import Card, CardsFile, Framing
+from factclip.cut import CutFrames, cut_view, outside_cut
 from factclip.timemap import Insert, TimeMap
 from factclip.transcript import Turn
 
@@ -74,7 +71,15 @@ DEFAULT_STYLE = "pulso"
 VERDICT_ORDER = ("refuted", "misleading", "supported", "uncertain")  # shape index in the scene
 
 # Edit timing (frames at 30 fps).
-HOOK_MIN_FRAMES = 45  # a full hook needs this clean lead-in; else a compact one through frame 45
+OPEN_FRAMES = 45  # the large opening, then it settles into the claim bar
+BAR_MOVE_FRAMES = 8
+FINAL_FRAMES = 90  # the final card
+CONTEXT_MIN_FRAMES = 75
+VERDICT_TARGET_FRAMES = 300  # the verdict should land by about 10 s
+TOTAL_TARGET_FRAMES = (540, 750)  # 18-25 s for one claim
+COVER_BEFORE_END_MS = 300  # the cover frame: near the end of the lead quote
+PUNCH_FIRST = 1.04
+PUNCH_SECOND = 1.08
 AIR_FRAMES = 4
 QUOTE_MIN_FRAMES = 36
 VERDICT_TO_FACT = 42
@@ -174,15 +179,23 @@ def placement_for(width: int, height: int, framing: Framing | None = None) -> Pl
         x, y = _even(CONTAIN_CENTER[0] - w / 2), _even(CONTAIN_CENTER[1] - h / 2)
         return Placement("contain", scale, w, h, x, y, True, (x + ex * scale, y + ey * scale))
     if framing.mode == "fit":
-        scale = min(cover, max(CANVAS_W / width, FIT_MAX_HEIGHT / height))
+        scale = min(cover, max(CANVAS_W / width, FIT_MAX_HEIGHT / height)) * framing.zoom
         blur = True
     else:
-        scale, blur = cover, False
+        scale, blur = cover * framing.zoom, False
     w, h = _even(width * scale), _even(height * scale)
     x = _axis(EYE_TARGET[0] - scale * ex, w, CANVAS_W)
     y = _axis(EYE_TARGET[1] - scale * ey, h, CANVAS_H)
     blur = blur and (w < CANVAS_W or h < CANVAS_H)
     return Placement(framing.mode, scale, w, h, x, y, blur, (x + ex * scale, y + ey * scale))
+
+
+
+
+def upscale(placement: Placement, zoom: float = PUNCH_SECOND) -> float:
+    """How much a source pixel is enlarged at the tightest punch-in."""
+
+    return placement.scale * zoom
 
 
 # ---------------------------------------------------------------- schedule
@@ -222,7 +235,7 @@ def is_clean(boundary: int, words: list[tuple[str, int, int]], fps: int = FPS) -
 
 
 def clean_boundary(earliest: int, words: list[tuple[str, int, int]], frames: int, fps: int = FPS) -> int:
-    """The first clean boundary at or after `earliest`; the end of the clip if none."""
+    """The first clean boundary at or after `earliest`; `frames` (the end of the speech) if none."""
 
     candidates = {earliest} | {frame_of_ms(end, fps) + AIR_FRAMES for _, _, end in words}
     for boundary in sorted(c for c in candidates if c >= earliest):
@@ -247,25 +260,34 @@ def speech_after(boundary: int, words: list[tuple[str, int, int]], frames: int, 
 class Pacing:
     read_min: int = 75
     per_word: float = 12
-    max_overrun: int = 450
     floor: int = READ_FLOOR_FRAMES
-    freeze: bool = True
+    max_still: int = 27  # longest frozen frame mid-video (editorial.max_still_s)
+    max_stills: int = 450  # all mid-video stills together (editorial.max_overrun_s)
 
     @classmethod
     def from_editorial(cls, edit, fps: int = FPS) -> "Pacing":
         return cls(
             read_min=round(edit.read_min_s * fps),
             per_word=edit.read_s_per_word * fps,
-            max_overrun=round(edit.max_overrun_s * fps),
             floor=max(READ_FLOOR_FRAMES, round(edit.read_floor_s * fps)),
-            freeze=edit.freeze,
+            max_still=0 if not edit.freeze else round(edit.max_still_s * fps),
+            max_stills=round(edit.max_overrun_s * fps),
         )
 
 
 def read_budget(card: Card, pacing: Pacing = Pacing()) -> int:
-    """Evidence frames from D, before any cap: max(90, read_min, words x per_word)."""
+    """Evidence frames from D: max(90, read_min, words x per_word)."""
 
     return max(READ_FLOOR_FRAMES, pacing.floor, pacing.read_min, math.ceil(pacing.per_word * editorial.evidence_words(card)))
+
+
+def context_budget(card: Card, pacing: Pacing = Pacing()) -> int:
+    """Frames of the optional context line after the fact (0 when it is off)."""
+
+    line = editorial.context_line(card)
+    if not line:
+        return 0
+    return max(CONTEXT_MIN_FRAMES, math.ceil(pacing.per_word * len(line.split())))
 
 
 @dataclass
@@ -274,130 +296,166 @@ class Beat:
     card: int  # index in the included cards
     v: int  # output frame of the verdict impact
     d: int  # output frame the evidence (dato) appears
-    end: int  # output frame the evidence leaves
-    boundary: int  # source frame the beat starts at
+    end: int  # output frame the beat leaves
+    boundary: int  # source frame (cut clock) the beat starts at
     still: int  # source frame of the neutral still
     inserted: int  # still frames inserted for this beat
     delayed: bool
     budget: int
-    reprise: bool = False  # the end card repeating the last finding after more speech
-
-
-@dataclass
-class _Plan:
-    inserts: list[Insert]
-    beats: list[dict]
-
-
-def _place(cards: list[Card], words: list[tuple[str, int, int]], frames: int, fps: int, budgets: list[int], freeze: bool) -> _Plan:
-    vd = VERDICT_TO_FACT_SINGLE if len(cards) == 1 else VERDICT_TO_FACT
-    inserts: list[Insert] = []
-    beats: list[dict] = []
-    cursor = 0
-    for index, card in enumerate(cards):
-        natural = natural_verdict(card, fps)
-        length = vd + budgets[index]
-        boundary = clean_boundary(max(natural, cursor), words, frames, fps)
-        still = max(0, min(natural, frames) - 1)
-        delayed = boundary > natural
-        if not freeze and boundary < frames:
-            # No stills: wait for a gap long enough to hold the whole beat, else the tail.
-            while boundary < frames and speech_after(boundary, words, frames, fps) - boundary < length:
-                boundary = clean_boundary(boundary + 1, words, frames, fps)
-            delayed = boundary > natural
-        if delayed and freeze:
-            played, held = 0, length  # its own neutral still: the footage now shows other speech
-        else:
-            gap = speech_after(boundary, words, frames, fps) - boundary
-            played = min(gap, length)
-            held = length - played
-        if boundary >= frames:
-            played, held = 0, length
-        insert_index = None
-        if held > 0:
-            inserts.append(Insert(boundary, still if delayed or boundary >= frames else max(0, boundary - 1), held))
-            insert_index = len(inserts) - 1
-        beats.append({"index": index, "boundary": boundary, "still": still, "held": held, "played": played,
-                      "delayed": delayed, "length": length, "vd": vd, "insert": insert_index})
-        cursor = boundary + played
-    return _Plan(inserts, beats)
+    ctx: int | None = None  # output frame the context line appears, when the card has one
+    tail: bool = False  # after the out point, over the muted source
+    final: bool = False  # the shareable final card
 
 
 @dataclass
 class PacingInfo:
-    inserted: int  # still frames with full reading times
-    overrun: int  # still frames after the cap
-    cap: int
-    factor: float  # 1.0 when no budget was cut
-    over_cap: bool  # still over the cap with every budget at the floor
+    stills: int  # frozen frames inserted mid-video (each under max_still)
+    hold: int  # frames under the final beats after the source ran out
+    tail_footage: int  # source frames played muted after the out point
+    final: int  # frames of the final card
+    deferred: list[str] = field(default_factory=list)  # findings moved after the out point
     budgets: list[int] = field(default_factory=list)
-    natural_budgets: list[int] = field(default_factory=list)
+    max_still: int = 0
 
 
 def plan_schedule(
-    cards: list[Card], words: list[tuple[str, int, int]], frames: int, fps: int = FPS, pacing: Pacing = Pacing()
+    cards: list[Card],
+    words: list[tuple[str, int, int]],
+    speech_end: int,
+    available: int,
+    fps: int = FPS,
+    pacing: Pacing = Pacing(),
+    lead: int = 0,
 ) -> tuple[TimeMap, list[Beat], PacingInfo]:
-    """Beats and the time map, with the cap on inserted stills."""
+    """Beats and the time map on the cut's clock (amendment A6).
 
-    natural = [read_budget(card, pacing) for card in cards]
+    `words` are the words heard (all before `speech_end`, the out point); `available` is how
+    many source frames exist from the in point. A finding shows in a clean gap after its
+    claim when the gap, plus a still of at most `max_still` frames, holds its whole beat;
+    otherwise it waits for the out point. After the out point the beats run back to back
+    over the source picture with its sound muted (no fragment is heard), then the final
+    card. When the source runs out first, its last frame is held under the remaining beats.
+    """
 
-    def budgets_at(k: float) -> list[int]:
-        return [max(min(pacing.floor, b), round(b * k)) for b in natural]
-
-    def held(plan: _Plan) -> int:
-        return sum(insert.frames for insert in plan.inserts)
-
-    plan = _place(cards, words, frames, fps, natural, pacing.freeze)
-    info = PacingInfo(held(plan), held(plan), pacing.max_overrun, 1.0, False, natural, natural)
-    if held(plan) > pacing.max_overrun:
-        low, high = 0.0, 1.0
-        for _ in range(20):
-            mid = (low + high) / 2
-            if held(_place(cards, words, frames, fps, budgets_at(mid), pacing.freeze)) <= pacing.max_overrun:
-                low = mid
-            else:
-                high = mid
-        plan = _place(cards, words, frames, fps, budgets_at(low), pacing.freeze)
-        info.overrun, info.factor, info.budgets = held(plan), low, budgets_at(low)
-        info.over_cap = info.overrun > pacing.max_overrun
-    budgets = info.budgets
-
-    # The end card: the last fact stays to the end, or comes back after the remaining speech.
-    reprise = None
-    if plan.beats:
-        last = plan.beats[-1]
-        resume = last["boundary"] + last["played"]
-        if any(start * fps / 1000 >= resume for _, start, _ in words) and resume < frames:
-            reprise = Insert(frames, frames - 1, budgets[-1])
-            plan.inserts.append(reprise)
-    timemap = TimeMap(fps, frames, tuple(plan.inserts))
+    vd = VERDICT_TO_FACT_SINGLE if len(cards) == 1 else VERDICT_TO_FACT
+    budgets = [read_budget(card, pacing) for card in cards]
+    lengths = [vd + budgets[i] + context_budget(card, pacing) for i, card in enumerate(cards)]
+    inserts: list[Insert] = []
+    placed: list[dict] = []
+    tail: list[int] = []
+    deferred: list[str] = []
+    cursor = 0
+    stills = 0
+    for index, card in enumerate(cards):
+        natural = natural_verdict(card, fps)
+        if tail:  # once a finding waits for the out point, the later ones do too (order is kept)
+            tail.append(index)
+            continue
+        boundary = clean_boundary(max(natural, cursor), words, speech_end, fps)
+        after = speech_after(boundary, words, speech_end, fps) if boundary < speech_end else speech_end
+        if after >= speech_end:
+            tail.append(index)  # nothing is said after it: it opens the tail
+            continue
+        gap = after - boundary
+        held = max(0, lengths[index] - gap)
+        if held > pacing.max_still or stills + held > pacing.max_stills:
+            tail.append(index)
+            deferred.append(card.id)
+            continue
+        insert_index = None
+        if held > 0:
+            inserts.append(Insert(boundary, max(0, boundary - 1), held))
+            insert_index = len(inserts) - 1
+            stills += held
+        placed.append({"index": index, "boundary": boundary, "held": held, "delayed": boundary > natural,
+                       "insert": insert_index, "still": max(0, boundary - 1)})
+        cursor = boundary + min(gap, lengths[index])
+    shift = sum(insert.frames for insert in inserts)
 
     beats: list[Beat] = []
-    for item in plan.beats:
-        card = cards[item["index"]]
+    probe = TimeMap(fps, max(1, available), tuple(inserts))
+    for item in placed:
+        index = item["index"]
         if item["insert"] is not None:
-            v = timemap.insert_start(item["insert"])
+            v = probe.insert_start(item["insert"])
         else:
-            v = timemap.event_frame(item["boundary"])
-        end = v + item["length"]
-        beats.append(Beat(card.id, item["index"], v, v + item["vd"], end, item["boundary"], item["still"],
-                          item["held"], item["delayed"], budgets[item["index"]]))
-    # The last fact stays to the end when nothing is said after it. Elsewhere a short leftover
-    # gap keeps the fact up rather than flashing bare footage before the next words.
-    for index, (beat, item) in enumerate(zip(beats, plan.beats)):
-        if index + 1 == len(beats) and reprise is None:
-            beat.end = timemap.output_frames
+            v = probe.event_frame(item["boundary"])
+        beats.append(_beat(cards[index], index, v, vd, budgets[index], lengths[index], pacing, item["boundary"],
+                           item["still"], item["held"], item["delayed"]))
+    # The tail: back to back after the claim that ends the speech, or after the out point.
+    position = cursor
+    for index in tail:
+        card = cards[index]
+        natural = natural_verdict(card, fps)
+        boundary = clean_boundary(max(natural, position), words, speech_end, fps)
+        quiet = boundary < speech_end and speech_after(boundary, words, speech_end, fps) >= speech_end
+        source_v = boundary if quiet else max(position, speech_end)
+        delayed = card.id in deferred or source_v > natural + AIR_FRAMES
+        beats.append(_beat(card, index, source_v + shift, vd, budgets[index], lengths[index], pacing, source_v,
+                           max(0, min(natural, available) - 1), 0, delayed, tail=True))
+        position = source_v + lengths[index]
+    last_end = max([b.end for b in beats], default=shift + min(speech_end, available))
+    final_frames = FINAL_FRAMES if beats else 0
+    total = last_end + final_frames
+    needed = total - shift  # source frames the output plays (the stills add `shift`)
+    played = min(available, needed)
+    hold = needed - played
+    if hold > 0:
+        inserts.append(Insert(played, played - 1, hold))
+    timemap = TimeMap(fps, max(1, played), tuple(inserts))
+    if beats:
+        beats.append(Beat(cards[lead].id, lead, last_end, last_end, total, played, played - 1, hold, False,
+                          FINAL_FRAMES, final=True))
+    # Short leftover gaps keep a mid-video fact up rather than flashing bare footage.
+    for index, beat in enumerate(beats):
+        if beat.tail or beat.final:
             continue
-        speech = timemap.event_frame(speech_after(item["boundary"] + item["played"], words, frames, fps))
-        next_start = beats[index + 1].v if index + 1 < len(beats) else timemap.output_frames
-        if 0 < speech - beat.end < EXTEND_MAX_FRAMES and speech <= next_start:
+        nxt = beats[index + 1].v if index + 1 < len(beats) else timemap.output_frames
+        speech = timemap.event_frame(speech_after(beat.boundary + (beat.end - beat.v) - beat.inserted, words, speech_end, fps))
+        if 0 < speech - beat.end < EXTEND_MAX_FRAMES and speech <= nxt:
             beat.end = speech
-    if reprise is not None:
-        last = beats[-1]
-        start = timemap.insert_start(len(timemap.inserts) - 1)
-        beats.append(Beat(last.id, last.card, start, start, timemap.output_frames, frames, frames - 1,
-                          reprise.frames, False, reprise.frames, reprise=True))
+    info = PacingInfo(stills=stills, hold=hold, tail_footage=max(0, played - speech_end), final=final_frames,
+                      deferred=deferred, budgets=budgets, max_still=pacing.max_still)
     return timemap, beats, info
+
+
+def _beat(card: Card, index: int, v: int, vd: int, budget: int, length: int, pacing: Pacing, boundary: int,
+          still: int, held: int, delayed: bool, tail: bool = False) -> Beat:
+    d = v + vd
+    ctx = d + budget if editorial.context_line(card) else None
+    return Beat(card.id, index, v, d, v + length, boundary, still, held, delayed, budget, ctx=ctx, tail=tail)
+
+
+def punch_ins(beats: list[Beat], total: int, enabled: bool = True) -> list[tuple[int, float]]:
+    """Zoom keyframes (output frame, scale) for the slow punch-ins on the same shot (A8).
+
+    One push during the claim (1.00 to 1.04 up to the first verdict), one during the fact
+    (to 1.08 by the final card), then held. Piecewise linear, a pure function of the beats."""
+
+    if not enabled or not beats or total <= 1:
+        return [(0, 1.0)]
+    first = next((b for b in beats if not b.final), beats[0])
+    final = next((b.v for b in beats if b.final), total)
+    keys = [(0, 1.0), (max(1, first.v), PUNCH_FIRST)]
+    if final > first.d:
+        keys += [(first.d, PUNCH_FIRST), (final, PUNCH_SECOND)]
+    if keys[-1][0] < total - 1:
+        keys.append((total - 1, keys[-1][1]))
+    out: list[tuple[int, float]] = []
+    for frame, zoom in keys:
+        if out and frame <= out[-1][0]:
+            continue
+        out.append((frame, zoom))
+    return out
+
+
+def zoom_at(keys: list[tuple[int, float]], frame: int) -> float:
+    if frame <= keys[0][0]:
+        return keys[0][1]
+    for (f0, z0), (f1, z1) in zip(keys, keys[1:]):
+        if frame <= f1:
+            return z0 + (z1 - z0) * (frame - f0) / (f1 - f0)
+    return keys[-1][1]
 
 
 # ---------------------------------------------------------------- captions
@@ -538,17 +596,20 @@ class Cue:
 
 
 def plan_cues(beats: list[Beat], hook: bool, total: int, speech: list[tuple[int, int]] | None = None, fps: int = FPS) -> list[Cue]:
-    """The cue track on the output clock. A cue that would land on a spoken word is muted."""
+    """The cue track on the output clock. A cue that would land on a spoken word is muted.
+    The final card adds no cue."""
 
     raw: list[Cue] = []
     if hook:
         raw.append(Cue("hook", CUES["hook"][0], CUES["hook"][4] + CUE_OFFSET_DB))
     for beat in beats:
-        if beat.reprise:
+        if beat.final:
             continue
         for kind in ("impact_low", "impact_high"):
             raw.append(Cue(kind, beat.v + CUES[kind][0], CUES[kind][4] + CUE_OFFSET_DB))
         raw.append(Cue("fact", beat.d + CUES["fact"][0], CUES["fact"][4] + CUE_OFFSET_DB))
+        if beat.ctx is not None:
+            raw.append(Cue("fact", beat.ctx + CUES["fact"][0], CUES["fact"][4] + CUE_OFFSET_DB))
     kept = []
     for cue in sorted(raw, key=lambda cue: (cue.frame, cue.kind)):
         if not 0 <= cue.frame < total:
@@ -567,30 +628,41 @@ def plan_cues(beats: list[Beat], hook: bool, total: int, speech: list[tuple[int,
 class Timeline:
     fps: int
     timemap: TimeMap
-    duration_ms: int
+    duration_ms: int  # of the source from the in point
     total_frames: int
     placement: Placement
     style: str
     draft: bool
     reviewed: bool
     low_motion: bool
-    hook: dict | None
+    opening: dict | None
     cards: list[dict]
     beats: list[Beat]
     captions: list[CaptionPage]
     cues: list[Cue]
-    flag: str
-    end_card: tuple[int, int] | None  # output frames [start, end) of the final sourced fact
-    cover_source_frame: int
+    identity: dict
+    end_card: tuple[int, int] | None  # output frames [start, end) of the final card
+    cover_source_frame: int  # absolute source frame (the in point added)
     cover: dict | None
     pacing: PacingInfo | None = None
     warnings: list[str] = field(default_factory=list)
+    offset: int = 0  # first source frame played (the cut's in point)
+    speech_end: int = 0  # cut-clock frame where source sound stops (the out point)
+    zoom: list[tuple[int, float]] = field(default_factory=lambda: [(0, 1.0)])
+    lead: int = 0
+    cut: CutFrames | None = None
+    quiet: int = 0  # output frames with no source speech (pauses under 0.7 s count as speech)
 
     @property
     def frame_count(self) -> int:
         return self.total_frames
 
+    @property
+    def hook(self) -> dict | None:
+        return self.opening
+
     def to_scene(self, *, cover: bool = False) -> dict:
+        final = next((beat for beat in self.beats if beat.final), None)
         return {
             "fps": self.fps,
             "frames": self.total_frames,
@@ -598,27 +670,68 @@ class Timeline:
             "draft": self.draft,
             "reviewed": self.reviewed,
             "lowMotion": self.low_motion,
-            "flag": self.flag,
-            "hook": self.hook,
+            "identity": self.identity,
+            "opening": self.opening,
+            "lead": self.lead,
             "cards": self.cards,
             "beats": [asdict(beat) for beat in self.beats],
             "captions": [asdict(page) for page in self.captions],
+            "final": {"start": final.v, "card": final.card, "footer": [editorial.SOURCES_NOTE, editorial.DISCLOSURE]} if final else None,
             "cover": self.cover if cover else None,
         }
 
 
 def scene_card(card: Card, delayed: bool) -> dict:
-    shown = editorial.pair(card)
+    kind = editorial.fact_kind(card)
     word = card.word
     return {
         "id": card.id,
         "shape": VERDICT_ORDER.index(card.verdict),
         "word": ["NO SE PUEDE", "SABER"] if word == "NO SE PUEDE SABER" else [word],
         "subject": editorial.subject(card, delayed),
-        "pair": shown,
-        "fact": None if shown else editorial.fact_lines(card.explanation),
-        "credit": editorial.credit(card),
+        "kind": kind,
+        "pair": editorial.pair(card) if kind == "pair" else None,
+        "ba": editorial.before_after(card) if kind == "before_after" else None,
+        "fact": editorial.fact_lines(card.explanation) if kind == "text" else None,
+        "credit": editorial.credit_line(card),
+        "context": editorial.context_line(card),
+        "contextLabel": card.context_beat.label if card.context_beat is not None and card.context_beat.text.strip() else "",
     }
+
+
+def opening_for(cards_file: CardsFile) -> dict | None:
+    """The large opening and the claim bar it settles into (A3)."""
+
+    if not cards_file.included():
+        return None
+    shown = editorial.opening(cards_file)
+    text = shown["text"]
+    if not text:
+        return None
+    width = 18 if shown["style"] == "claim" else 16
+    lines = next((found for count in (1, 2, 3) if (found := editorial.balanced_lines(text, count, width))), None)
+    lines = lines or editorial.balanced_lines(text, 3, 99) or [text]
+    return {
+        "style": shown["style"],
+        "kicker": shown["kicker"],
+        "text": text,
+        "lines": lines,
+        "large": bool(cards_file.editorial.hook),
+        "end": OPEN_FRAMES if cards_file.editorial.hook else 0,
+    }
+
+
+def quiet_frames(captions: list[CaptionPage], total: int, merge: int = 21) -> int:
+    """Output frames with no source speech; pauses shorter than `merge` frames count as speech."""
+
+    spans = sorted((w.start, max(w.end, w.start + 1)) for page in captions for w in page.words)
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start - merged[-1][1] < merge:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return max(0, total - sum(min(end, total) - start for start, end in merged if start < total))
 
 
 def build_timeline(
@@ -626,104 +739,165 @@ def build_timeline(
 ) -> Timeline:
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}")
-    included = cards_file.included()
-    duration = cards_file.video.duration_ms
-    frames = source_frames(duration, fps)
-    words = words_of(cards_file.transcript, duration)
-    edit = cards_file.editorial
-    timemap, beats, pacing_info = plan_schedule(included, words, frames, fps, Pacing.from_editorial(edit, fps))
-    captions = caption_pages(cards_file.transcript, timemap, duration, beats)
+    view, cut = cut_view(cards_file, fps)
+    included = view.included()
+    duration = view.video.duration_ms
+    speech_end = min(cut.speech_end, cut.available)
+    words = words_of(view.transcript, min(duration, round(speech_end * 1000 / fps) + 1))
+    edit = view.editorial
+    lead_card = editorial.lead_card(view)
+    lead = included.index(lead_card) if lead_card is not None else 0
+    pacing = Pacing.from_editorial(edit, fps)
+    timemap, beats, pacing_info = plan_schedule(included, words, speech_end, cut.available, fps, pacing, lead)
+    captions = caption_pages(view.transcript, timemap, duration, beats)
     total = timemap.output_frames
 
     scene_cards = []
     for index, card in enumerate(included):
-        delayed = any(beat.delayed for beat in beats if beat.card == index and not beat.reprise)
+        delayed = any(beat.delayed for beat in beats if beat.card == index and not beat.final)
         scene_cards.append(scene_card(card, delayed))
 
-    hook = None
-    question = editorial.hook_question(cards_file) if included else ""
-    if edit.hook and included:
-        first_speech = min([page.start for page in captions] + [beats[0].v])
-        compact = first_speech < HOOK_MIN_FRAMES
-        before, figure, after = editorial.split_hook(question)
-        hook = {
-            "lines": editorial.hook_lines(question),
-            "compact": compact,
-            "inline": [before, figure, after],
-            "end": HOOK_MIN_FRAMES if compact else first_speech,
-        }
+    opening = opening_for(view)
     cover = None
-    if included:
-        cover = {"lines": editorial.cover_lines(question), "card": 0}
-
+    if included and opening is not None:
+        cover = {"card": lead, "kicker": opening["kicker"], "lines": opening["lines"]}
     end_card = None
-    if beats:
-        last = beats[-1]
-        end_card = (last.v if last.reprise else last.d, last.end)
+    final = next((beat for beat in beats if beat.final), None)
+    if final is not None:
+        end_card = (final.v, final.end)
 
     speech = [(word.start, max(word.end, word.start + 1)) for page in captions for word in page.words]
-    warnings = list(editorial.copy_problems(cards_file))
+    warnings = list(editorial.copy_problems(view))
+    for card in outside_cut(cards_file):
+        warnings.append(f"{card.id} is outside the cut (in {cut.in_ms / 1000:.2f} s, out {cut.out_ms / 1000:.2f} s) and is not in the video")
     for beat in beats:
-        if beat.delayed and not beat.reprise and not included[beat.card].excerpt.strip():
+        if beat.delayed and not beat.final and not included[beat.card].excerpt.strip() and beat.card != lead:
             warnings.append(f"{beat.id} finding is delayed past other speech; add an `excerpt` so viewers know which statement it answers")
-    if pacing_info.over_cap:
-        warnings.append(
-            f"the stills add {pacing_info.overrun / fps:.1f} s, over editorial.max_overrun_s "
-            f"({pacing_info.cap / fps:.1f} s); split the clip into separate reviewed cuts"
-        )
-    lead_still = beats[0].still if beats else frames - 1
+    for card_id in pacing_info.deferred:
+        warnings.append(f"{card_id} needed a still over {pacing.max_still / fps:.1f} s; it is shown after the out point instead")
+    first = next((beat for beat in beats if not beat.final), None)
+    if first is not None and first.v > VERDICT_TARGET_FRAMES:
+        warnings.append(f"the verdict lands at {first.v / fps:.1f} s, past the {VERDICT_TARGET_FRAMES / fps:.0f} s target: "
+                        "move cut.in_ms to a later clause start")
+    if beats and not TOTAL_TARGET_FRAMES[0] <= total <= TOTAL_TARGET_FRAMES[1]:
+        warnings.append(f"the video is {total / fps:.1f} s; the target for one claim is "
+                        f"{TOTAL_TARGET_FRAMES[0] / fps:.0f}-{TOTAL_TARGET_FRAMES[1] / fps:.0f} s")
+    if final is not None and pacing_info.hold > final.end - final.v + pacing.max_still:
+        frozen = pacing_info.hold - (final.end - final.v)
+        warnings.append(f"the source ends {frozen / fps:.1f} s before the final card: its last frame is frozen under the "
+                        "fact; use a longer clip (the picture after the claim plays muted) or record the voice track")
+
+    if edit.cover_ms is not None:
+        cover_frame = frame_of_ms(edit.cover_ms, fps)
+    elif lead_card is not None:
+        cover_frame = frame_of_ms(max(lead_card.start_ms, lead_card.end_ms - COVER_BEFORE_END_MS), fps)
+    else:
+        cover_frame = 0
+    cover_frame = max(0, min(cover_frame, cut.available - 1))
     return Timeline(
         fps=fps,
         timemap=timemap,
         duration_ms=duration,
         total_frames=total,
-        placement=placement_for(cards_file.video.width, cards_file.video.height, cards_file.framing),
+        placement=placement_for(view.video.width, view.video.height, view.framing),
         style=style,
         draft=draft,
         reviewed=bool(included) and all(card.reviewed for card in included),
         low_motion=low_motion,
-        hook=hook,
+        opening=opening,
         cards=scene_cards,
         beats=beats,
         captions=captions,
-        cues=plan_cues(beats, hook is not None, total, speech, fps),
-        flag=editorial.flag_text(cards_file),
+        cues=plan_cues(beats, bool(opening and opening["large"]), total, speech, fps),
+        identity={
+            "mark": " ".join(edit.series_mark.split()).upper(),
+            "line": editorial.identity_line(view),
+            "event": editorial.event_line(view),
+            "label": editorial.flag_text(view),
+        },
         end_card=end_card,
-        cover_source_frame=lead_still,
+        cover_source_frame=cut.in_frame + cover_frame,
         cover=cover,
         pacing=pacing_info,
         warnings=warnings,
+        offset=cut.in_frame,
+        speech_end=speech_end,
+        zoom=punch_ins(beats, total, view.framing.punch_in),
+        lead=lead,
+        cut=cut,
+        quiet=quiet_frames(captions, total),
     )
 
 
-def describe_length(timeline: Timeline) -> list[str]:
-    """Lines for the review printout: how long the video is and where the time goes."""
+def describe_structure(timeline: Timeline, cards_file: CardsFile | None = None) -> list[str]:
+    """The video second by second, for the review printout (A12)."""
 
     fps = timeline.fps
-    tm = timeline.timemap
+    total = timeline.total_frames
 
-    def sec(frames: int) -> str:
-        return f"{frames / fps:.1f} s"
+    def s(frame: int) -> str:
+        return f"{frame / fps:5.1f}"
 
-    parts = [f"{sec(tm.source_frames)} clip"]
-    if tm.inserted:
-        parts.append(f"{sec(tm.inserted)} of stills")
-    lines = [f"{sec(timeline.total_frames)} ({timeline.total_frames} frames) = " + " + ".join(parts)]
+    lines = []
+    cut = timeline.cut
+    if cut is not None and cut.enabled:
+        lines.append(f"cut: source {cut.in_ms / 1000:.2f}-{cut.out_ms / 1000:.2f} s is heard "
+                     f"({cut.speech_end / fps:.1f} s of speech); the source picture after it plays muted")
+    identity = timeline.identity
+    strip = " ".join(part for part in (f"[{identity['mark']}]" if identity["mark"] else "", identity["line"]) if part)
+    extra = " / ".join(part for part in (identity["event"], identity["label"]) if part)
+    lines.append(f"{s(0)}-{s(total)}  identity strip: {strip or '(empty: pass --speaker and --date)'}" + (f" / {extra}" if extra else ""))
+    if timeline.opening is not None:
+        o = timeline.opening
+        what = f"{o['kicker']} {o['text']}".strip()
+        if o["large"]:
+            lines.append(f"{s(0)}-{s(o['end'])}  opening ({o['style']}), large: {what}")
+        lines.append(f"{s(o['end'])}-{s(total)}  claim bar: {what} (stays when the verdict lands)")
+    speech_pages = [page for page in timeline.captions]
+    if speech_pages:
+        lines.append(f"{s(speech_pages[0].start)}-{s(max(p.end for p in speech_pages))}  speech with captions "
+                     f"(\"{' '.join(w.text for w in speech_pages[0].words)} …\")")
     for beat in timeline.beats:
-        what = "end card (repeats the last finding after the remaining speech)" if beat.reprise else (
-            "verdict " + ("delayed to the next clean gap" if beat.delayed else "after its words")
-        )
-        held = f", {sec(beat.inserted)} still of source {beat.still / fps:.2f} s" if beat.inserted else ", no still (clean gap)"
-        lines.append(f"{beat.id}: {what} at {beat.v / fps:.2f} s, fact at {beat.d / fps:.2f} s, until {beat.end / fps:.2f} s{held}")
-    if timeline.end_card:
-        start, end = timeline.end_card
-        lines.append(f"end card (final sourced fact): {start / fps:.2f}-{end / fps:.2f} s")
+        card = timeline.cards[beat.card]
+        if beat.final:
+            lines.append(f"{s(beat.v)}-{s(beat.end)}  final card: strip, claim, {card['word'][-1]}, "
+                         f"{_fact_summary(card)}, {card['credit'] or 'NO SOURCE'}, series mark, "
+                         f"\"{editorial.SOURCES_NOTE}\", \"{editorial.DISCLOSURE}\"")
+            continue
+        where = "after the out point, over the muted picture" if beat.tail else "in a pause"
+        if beat.inserted:
+            where += f", {beat.inserted / fps:.1f} s still"
+        lines.append(f"{s(beat.v)}         verdict {' '.join(card['word'])} ({beat.id}, {where}"
+                     + (", delayed" if beat.delayed else "") + ")")
+        fact_end = beat.ctx if beat.ctx is not None else beat.end
+        lines.append(f"{s(beat.d)}-{s(fact_end)}  fact: {_fact_summary(card)} · {card['credit'] or 'NO SOURCE'}")
+        if beat.ctx is not None:
+            lines.append(f"{s(beat.ctx)}-{s(beat.end)}  context: {card['context']}")
+    first = next((beat for beat in timeline.beats if not beat.final), None)
     info = timeline.pacing
-    if info is not None and info.factor < 1.0:
-        lines.append(
-            f"reading times cut to {info.factor:.0%} so the stills stay under {sec(info.cap)} "
-            f"(they would have been {sec(info.inserted)}); editorial.max_overrun_s sets the cap"
-        )
-    if info is not None and info.over_cap:
-        lines.append(f"still {sec(info.overrun)} of stills with every reading time at the floor: use separate reviewed cuts")
+    stills = (info.stills if info else 0)
+    hold = info.hold if info else 0
+    if info is not None and info.tail_footage:
+        lines.append(f"after the out point: {info.tail_footage / fps:.1f} s of the source picture, muted")
+    lines.append(
+        f"total {total / fps:.1f} s"
+        + (f"; verdict at {first.v / fps:.1f} s (target 7-{VERDICT_TARGET_FRAMES / fps:.0f} s)" if first else "")
+        + f"; mid-video stills {stills / fps:.1f} s (cap {info.max_still / fps if info else 0:.1f} s each)"
+        + (f"; source ran out, last frame held {hold / fps:.1f} s under the fact and final card" if hold else "")
+        + f"; silent (no source speech) {timeline.quiet / fps:.1f} s (a recorded voice can cover the fact and context)"
+    )
     return lines
+
+
+def _fact_summary(card: dict) -> str:
+    if card.get("ba"):
+        ba = card["ba"]
+        return f"{ba['before']['period']}: {ba['before']['value']} → {ba['after']['period']}: {ba['after']['value']}"
+    if card.get("pair"):
+        p = card["pair"]
+        return f"{p['unit']} Dijo {p['said']} / El dato {p['data']}"
+    return " / ".join(card.get("fact") or [])
+
+
+def describe_length(timeline: Timeline) -> list[str]:
+    return describe_structure(timeline)

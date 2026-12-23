@@ -5,9 +5,11 @@ The folder holds:
                  +faststart, loudness normalized to -14 LUFS with a -1.5 dBTP true-peak ceiling
   cover.jpg      1080x1920, the designed cover render wrote (<render>.cover.png: the lead
                  finding's neutral still, the question and the verdict), or --cover-at
-  caption.txt    post text in Rioplatense Spanish with hashtags, within CAPTION_LIMIT
+  caption.txt    post text in Rioplatense Spanish: the search phrasing first ("¿Es cierto que …? Qué
+                 dijo X y qué dice el INDEC"), the claim, the verdict, the source, the full quote,
+                 the method disclosure, then 3-5 specific hashtags; within CAPTION_LIMIT
   hashtags.txt   the hashtags alone
-  sources.txt    every source URL, for the description or the first comment
+  sources.txt    the sources as a first comment, ready to paste
   checklist.md   what a person confirms before posting
   manifest.json  ffprobe of video.mp4, settings, provenance
 
@@ -29,12 +31,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from factclip import editorial
 from factclip.cards import Card, CardsFile, load_cards
 from factclip.media import MediaError, probe, require
 
 # TikTok Content Posting API: title "Maximum: 2,200 UTF-16 runes". Instagram: 2,200 characters.
 CAPTION_LIMIT = 2200
-MAX_HASHTAGS = 6
+MAX_HASHTAGS = 5
+MIN_HASHTAGS = 3
 # TikTok: "All creators can post 3-minute videos". YouTube Shorts: up to 3 minutes.
 SAFE_MAX_DURATION_S = 180
 LOUDNESS_I = -14.0
@@ -45,7 +49,9 @@ LENGTH_TOLERANCE_MS = 100
 
 VERDICT_EMOJI = {"refuted": "❌", "misleading": "⚠️", "supported": "✅", "uncertain": "❓"}
 VERDICT_HASHTAG = {"refuted": "#falso", "misleading": "#engañoso", "supported": "#verdadero", "uncertain": "#chequeo"}
-BASE_HASHTAGS = ["#chequeo", "#datos", "#argentina"]
+DEFAULT_COUNTRY = "Argentina"
+MONTH_NAMES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+               "noviembre", "diciembre")
 
 
 class ExportRefused(RuntimeError):
@@ -97,8 +103,20 @@ def check_render(cards: CardsFile, video: Path) -> tuple[int, int]:
         raise ExportRefused("the timeline has no end card (no included finding)")
     start, end = timeline.end_card
     if end != timeline.total_frames or end - start < END_CARD_MIN_FRAMES:
-        raise ExportRefused(f"the end card ({start}-{end} of {timeline.total_frames} frames) is not a final sourced fact of at least 3 s")
+        raise ExportRefused(f"the final card ({start}-{end} of {timeline.total_frames} frames) is not at the end or is under 3 s")
     return round(start * 1000 / timeline.fps), round(end * 1000 / timeline.fps)
+
+
+def cover_time(cards: CardsFile) -> float | None:
+    """Where in the video the cover frame shows (output seconds), to pick it in the app."""
+
+    from factclip.timeline import build_timeline
+
+    timeline = build_timeline(cards)
+    frame = timeline.cover_source_frame - timeline.offset
+    if not 0 <= frame < timeline.timemap.source_frames:
+        return None
+    return timeline.timemap.event_frame(frame) / timeline.fps
 
 
 def designed_cover(cards_path: Path, video: Path) -> Path:
@@ -165,32 +183,60 @@ def _card_block(cards: CardsFile, card: Card, *, explanation: bool, quote_limit:
 
 
 def hashtags(cards: CardsFile, topics: list[str] | None = None) -> list[str]:
+    """3 to 5 specific tags: the topic, the person, the series, the country (and one more topic).
+
+    No generic tags (#chequeo, #datos): a tag is something a person would search for."""
+
     tags: list[str] = []
 
     def add(tag: str) -> None:
-        if tag and tag.lower() not in {existing.lower() for existing in tags} and len(tags) < MAX_HASHTAGS:
+        if len(tag) > 2 and tag.lower() not in {existing.lower() for existing in tags} and len(tags) < MAX_HASHTAGS:
             tags.append(tag)
 
-    add(BASE_HASHTAGS[0])
-    included = cards.included()
-    main = next((card for card in included if cards.reference and card.id == cards.reference.matched_card), None)
-    main = main or next((card for card in included if card.verdict in {"refuted", "misleading"}), None)
-    if main or included:
-        add(VERDICT_HASHTAG[(main or included[0]).verdict])
-    names = [speaker_name(cards, card) for card in included] + ([cards.reference.speaker] if cards.reference else [])
-    for name in names:
+    lead = editorial.lead_card(cards)
+    name_slugs = set()
+    for name in [cards.context.speaker, cards.reference.speaker if cards.reference else ""]:
         if name:
-            add("#" + _tag_word(name, camel=True))
-            break
-    for topic in topics or []:
-        if len(tags) >= MAX_HASHTAGS - 1:
-            break
+            name_slugs.add(_tag_word(name.replace("-", " ")))
+    subject = ""
+    if lead is not None:
+        subject = lead.topic or (lead.before_after.label if lead.before_after else "")
+    extra = [topic for topic in topics or [] if _tag_word(topic.replace("-", " ")) not in name_slugs]
+    if not subject and extra:
+        subject = extra.pop(0).replace("-", " ")
+    if subject:
+        word = _tag_word(subject)
+        if len(word) > 20:
+            content = [w for w in subject.split() if len(w) > 3] or subject.split()
+            word = _tag_word(content[0])
+        add("#" + word)
+    person = _person(cards)
+    if person:
+        add("#" + _tag_word(person, camel=True))
+    mark = " ".join(cards.editorial.series_mark.split())
+    if mark:
+        add("#" + _tag_word(mark.title(), camel=True))
+    add("#" + _tag_word(cards.context.country.strip() or DEFAULT_COUNTRY, camel=True))
+    for topic in extra:
         word = _tag_word(topic.replace("-", " "))
         if 3 <= len(word) <= 24:
             add("#" + word)
-    for tag in BASE_HASHTAGS[1:]:
-        add(tag)
+            break
+    if len(tags) < MIN_HASHTAGS and lead is not None:
+        add(VERDICT_HASHTAG[lead.verdict])
     return tags
+
+
+def _person(cards: CardsFile) -> str:
+    """The speaker as people search for them: the short name in its written form ("Milei")."""
+
+    from factclip.narration import _name
+
+    name = _name(cards)
+    if name:
+        return name
+    lead = editorial.lead_card(cards)
+    return speaker_name(cards, lead) if lead is not None else ""
 
 
 def _tag_word(text: str, camel: bool = False) -> str:
@@ -201,33 +247,114 @@ def _tag_word(text: str, camel: bool = False) -> str:
     return "".join(word.lower() for word in words)
 
 
+def long_date(value: str) -> str:
+    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", value.strip())
+    if not match:
+        return value.strip()
+    year, month, day = (int(part) for part in match.groups())
+    return f"{day} de {MONTH_NAMES[month - 1]} de {year}" if 1 <= month <= 12 else value.strip()
+
+
+def heard_quote(cards: CardsFile) -> str:
+    """The full quote for the caption: the lead card's quote and whatever the cut plays around
+    it (a kept "sino" clause), from the earlier start to the later end. The video may start
+    after the quote's lead-in; the caption never does."""
+
+    lead = editorial.lead_card(cards)
+    if lead is None:
+        return ""
+    quote = " ".join(lead.quote.split())
+    cut = cards.cut
+    if cut is not None and cut.enabled:
+        start, stop = min(cut.in_ms, lead.start_ms), max(cut.out_ms, lead.end_ms)
+        words = [w.text.strip() for turn in cards.transcript for w in turn.words
+                 if start - 1 <= w.start_ms < stop and w.text.strip()]
+        heard = " ".join(words)
+        if heard and editorial.fold(quote) not in editorial.fold(heard):
+            return quote  # the transcript does not hold the quote as written: keep the reviewer's text
+        if heard:
+            return heard
+    return quote
+
+
+def search_line(cards: CardsFile) -> str:
+    """The phrasing a person would type: "¿Es cierto que no aumentó el desempleo? Qué dijo Milei y qué dice el INDEC"."""
+
+    lead = editorial.lead_card(cards)
+    if lead is None:
+        return ""
+    person = _person(cards)
+    who = editorial.with_article(editorial.producer(lead)) or "los datos"
+    text = editorial.headline(cards)
+    if text:
+        question = f"¿Es cierto que {text[0].lower() + text[1:]}?"
+    else:
+        question = f"¿Es cierto lo que dijo {person}?" if person else "¿Es cierto?"
+    return f"{question} Qué dijo {person} y qué dice {who}." if person else f"{question} Qué dice {who}."
+
+
+def _fact_sentence(card: Card) -> str:
+    ba = editorial.before_after(card)
+    if ba is not None:
+        return (f"Dato: {ba['before']['value']} ({ba['before']['period']}) → {ba['after']['value']} "
+                f"({ba['after']['period']}).").replace(editorial.NNBSP, " ").replace(editorial.NBSP, " ")
+    return ""
+
+
 def caption(cards: CardsFile, tags: list[str], limit: int = CAPTION_LIMIT) -> str:
-    """Template caption. Shrinks (fewer explanations, shorter quotes) until it fits `limit` UTF-16 units."""
+    """Template caption. Shrinks (fewer explanations, shorter quotes) until it fits `limit` UTF-16 units.
+
+    Order (A11): the search phrasing, the claim, the verdict and its fact, the source, the full
+    quote, the other findings, the method disclosure, the hashtags."""
 
     included = cards.included()
+    lead = editorial.lead_card(cards) or included[0]
+    person = _person(cards) or speaker_name(cards, lead)
     names = source_names(cards)
-    footer = []
+    text_headline = editorial.headline(cards)
+    when = ", ".join(part for part in (long_date(cards.context.date), " ".join(cards.context.event.split())) if part)
+    head: list[str] = [search_line(cards)]
+    claim = f"{person}: «{text_headline}»" if person and text_headline else (f"«{text_headline}»" if text_headline else "")
+    if claim:
+        head.append(claim + (f" ({when})." if when else ""))
+    verdict_short = f"{VERDICT_EMOJI[lead.verdict]} {lead.word.capitalize()}."
+    verdict = f"{verdict_short} {' '.join(lead.explanation.split())}".strip()
+    head.append(verdict)
+    fact = _fact_sentence(lead)
+    if fact:
+        head.append(fact)
+    line = editorial.context_line(lead)
+    if line:
+        head.append(f"{line.replace(': ', ' (dato posterior, no es la base del veredicto): ', 1) if lead.context_beat and lead.context_beat.label == 'DESPUÉS' else line}.")
+    if lead.external is not None:
+        head.append(f"{lead.external.publisher} lo calificó como «{lead.external.label}».")
     if names:
-        footer.append(f"Fuentes: {', '.join(names)}. Los links están en el primer comentario.")
+        head.append(f"Fuentes: {', '.join(names)}.")
+    footer = []
     if cards.reference:
         footer.append(f"Basado en un chequeo de {cards.reference.publisher} (chequeado.com).")
-    footer.append("Chequeo automático con revisión humana.")
+    footer.append(f"{editorial.DISCLOSURE}. Los links están en el primer comentario.")
     tag_line = " ".join(tags)
-    attempts = [(True, None), (True, 140), (False, 140), (False, 80), (False, 40)]
+    quote = heard_quote(cards)
+    others = [card for card in included if card.id != lead.id]
+    attempts = [(True, None), (True, 300), (False, 300), (False, 140), (False, 60)]
     text = ""
     for explanation_on, quote_limit in attempts:
-        blocks = [
-            _card_block(cards, card, explanation=explanation_on or index == 0, quote_limit=quote_limit)
-            for index, card in enumerate(included)
-        ]
+        shown = quote if not quote_limit or len(quote) <= quote_limit else quote[: quote_limit - 1].rsplit(" ", 1)[0] + "…"
+        blocks = ["\n".join(part for part in head if part)]
+        if shown:
+            blocks.append(f"Cita completa: “{shown}”")
+        blocks += [_card_block(cards, card, explanation=explanation_on, quote_limit=quote_limit) for card in others]
         text = "\n\n".join(blocks + ["\n".join(footer), tag_line]).strip()
         if utf16_len(text) <= limit:
             return text
-    # Last resort: first card only.
-    text = "\n\n".join([_card_block(cards, included[0], explanation=False, quote_limit=40), "\n".join(footer), tag_line])
-    while utf16_len(text) > limit:
-        text = text[:-2] + "…"
-    return text
+    # Last resort: the lead's explanation goes, then the head is cut; the disclosure and tags stay.
+    head = [verdict_short if part == verdict else part for part in head]
+    tail = "\n\n" + "\n".join(footer) + "\n\n" + tag_line
+    body = "\n".join(part for part in head if part)
+    while body and utf16_len(body + tail) > limit:
+        body = body[:-2].rstrip() + "…"
+    return (body + tail).strip()
 
 
 def _primary_lines(card: Card, seen: set[str]) -> list[str]:
@@ -262,7 +389,7 @@ def fold_in(needle: str, haystack: str) -> bool:
 
 
 def sources_text(cards: CardsFile) -> str:
-    lines = ["Fuentes del chequeo:"]
+    lines = ["Fuentes del chequeo 👇"]
     seen: set[str] = set()
     for card in cards.included():
         lines.extend(_primary_lines(card, seen))
@@ -277,11 +404,17 @@ def sources_text(cards: CardsFile) -> str:
         lines.append(f"• Chequeado — {cards.reference.title}: {cards.reference.url}")
     if len(lines) == 1:
         lines.append("(sin fuentes con link)")
+    quote = heard_quote(cards)
+    lead = editorial.lead_card(cards)
+    if quote and lead is not None and (cards.cut is not None and cards.cut.kept_clause or len(quote) > len(lead.quote) + 20):
+        lines.append(f"Cita completa: “{quote}”")
+    lines.append(f"{editorial.DISCLOSURE}.")
     return "\n".join(lines) + "\n"
 
 
-def checklist(cards: CardsFile, *, caption_len: int, duration_s: float, warnings: list[str]) -> str:
+def checklist(cards: CardsFile, *, caption_len: int, duration_s: float, warnings: list[str], cover_s: float | None = None) -> str:
     included = cards.included()
+    cover_hint = f", at about {cover_s:.1f} s" if cover_s is not None else ""
     all_sourced = all(any(source.url for source in card.sources) for card in included)
     ref = cards.reference
     disagreements = [card for card in included if card.external and card.external.verdict != card.verdict]
@@ -308,12 +441,14 @@ def checklist(cards: CardsFile, *, caption_len: int, duration_s: float, warnings
         "",
         "- [ ] I watched the whole video.mp4 with sound, start to end.",
         "- [ ] Each quote on screen is what the person says in the clip, at that moment.",
-        "- [ ] The disclosure label \"Chequeo automático · con revisión humana\" is visible, and the caption says so.",
+        f"- [ ] The final card shows \"{editorial.DISCLOSURE}\", and the caption says so.",
+        "- [ ] The identity strip names the right person and the date the statement was made.",
         "- [ ] The cover (cover.jpg) does not misrepresent the verdict or the person: check the expression and the crop.",
+        f"- [ ] I set the cover by hand in the app (TikTok picks a frame; choose the one closest to cover.jpg{cover_hint}).",
         "- [ ] Watched on a phone with sound off, in mono, and with the right rail and caption overlays visible.",
         "- [ ] I have the right to use this clip (my own recording, or a use the source allows).",
         "- [ ] I picked the privacy level by hand in the TikTok app.",
-        "- [ ] sources.txt is pasted as the first comment or in the description.",
+        "- [ ] sources.txt is pasted as the first comment (if the app cuts a long comment, post the first link and put the rest in the description).",
     ]
     if ref:
         lines.append("- [ ] I read Chequeado's article; the video credits Chequeado and does not copy its text.")
@@ -469,7 +604,8 @@ def export(
     files["caption"].write_text(text + "\n", encoding="utf-8")
     files["hashtags"].write_text(" ".join(tags) + "\n", encoding="utf-8")
     files["sources"].write_text(sources_text(cards), encoding="utf-8")
-    files["checklist"].write_text(checklist(cards, caption_len=utf16_len(text), duration_s=duration_s, warnings=warnings), encoding="utf-8")
+    files["checklist"].write_text(checklist(cards, caption_len=utf16_len(text), duration_s=duration_s, warnings=warnings,
+                                            cover_s=cover_time(cards)), encoding="utf-8")
     manifest = {
         "format": "factclip-export@1",
         "exported_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),

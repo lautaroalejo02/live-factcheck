@@ -60,12 +60,10 @@ def test_hook_lines_put_the_figure_or_key_phrase_in_the_middle():
     assert editorial.cover_lines("¿Entregaron 800 casas?") == ["¿Entregaron", "800 casas?"]
 
 
-def test_kicker_uses_only_confirmed_names_and_the_flag_only_short_ones():
+def test_the_label_under_the_strip_is_the_series_only():
     assert editorial.hook_kicker(cards()) == ""
-    assert editorial.flag_text(cards()) == ""  # unknown speaker: no flag
-    assert editorial.flag_text(cards(speakers={"speaker_1": "Intendente"})) == "INTENDENTE"
-    long = cards(editorial_fields={"hook_kicker": "Ana Pérez, intendenta · 12/6/2026"})
-    assert editorial.hook_kicker(long) == "Ana Pérez, intendenta · 12/6/2026" and editorial.flag_text(long) == ""
+    assert editorial.flag_text(cards()) == ""
+    assert editorial.flag_text(cards(speakers={"speaker_1": "Intendente"})) == ""  # the identity strip names people
     assert editorial.flag_text(cards(editorial_fields={"series": "Ejemplo ficticio"})) == "EJEMPLO FICTICIO"
 
 
@@ -108,14 +106,15 @@ def test_fact_lines_balance_two_lines_of_21():
 def test_copy_problems_name_the_element_and_the_limit():
     long = cards({"explanation": "La serie oficial del registro marca 320 casas entregadas en junio.",
                   "topic": "Casas entregadas en el mes de junio", "sources": [{"name": "Registro Nacional de Obras Públicas"}]},
-                 editorial_fields={"hook_question": "¿Es verdad que entregaron 800 viviendas en junio?"})
+                 editorial_fields={"hook_style": "question", "hook_question": "¿Es verdad que entregaron 800 viviendas en junio?"})
     notes = "\n".join(editorial.copy_problems(long))
-    assert "hook question is 49 characters, limit 36" in notes
+    assert "question is over 9 words or 44 characters" in notes
     assert "c1 topic is 35 characters, limit 22" in notes
     assert "c1 explanation is 66 characters, limit 42" in notes
     assert "c1 source name is 35 characters, limit 24" in notes
     fine = cards({"explanation": "Se entregaron 320 casas.", "topic": "Casas", "sources": [{"name": "Registro"}]},
                  editorial_fields={"hook_question": "¿Entregaron 800 viviendas?"})
+    fine.context.speaker, fine.context.date = "Ana Pérez", "2026-06-12"
     assert editorial.copy_problems(fine) == []
 
 

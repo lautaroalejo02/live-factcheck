@@ -121,7 +121,8 @@ def test_run_writes_the_draft_from_the_video_the_cards_were_made_for(stubbed, tm
     assert cards.speakers["speaker_1"] == "Ana Pérez"
     assert cards.editorial.hook_kicker.startswith("Ana Pérez")
     out = capsys.readouterr().out
-    assert "video length:" in out and "rendering a watermarked DRAFT" in out
+    assert "structure (output seconds):" in out and "rendering a watermarked DRAFT" in out
+    assert "cut (edit `cut`" in out and (workdir / "narration.txt").is_file()
 
     # Second run: cards.json exists, analyze is skipped, the same clip is rendered again.
     draft.unlink()

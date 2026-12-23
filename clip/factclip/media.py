@@ -90,6 +90,26 @@ def probe(path: str | Path) -> MediaInfo:
     )
 
 
+def probe_audio(path: str | Path) -> MediaInfo:
+    """An audio-only file (a recorded narration): duration and whether it has sound. No picture."""
+
+    ffprobe = require("ffprobe")
+    if not Path(path).is_file():
+        raise MediaError(f"audio not found: {path}")
+    result = subprocess.run(
+        [ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise MediaError(f"ffprobe could not read {path}: {result.stderr.strip()[:300]}")
+    data = json.loads(result.stdout or "{}")
+    streams = data.get("streams") or []
+    audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
+    duration = float(data.get("format", {}).get("duration") or (audio or {}).get("duration") or 0)
+    return MediaInfo(width=0, height=0, duration_ms=round(duration * 1000), fps=30.0, has_audio=audio is not None and duration > 0)
+
+
 def extract_audio(video: str | Path, out: str | Path) -> Path:
     """16 kHz mono 16-bit WAV: small to upload and enough for speech recognition."""
 

@@ -105,17 +105,16 @@ def queued(n=4, duration=45000, **editorial):
     return cards_file(cards, duration=duration, editorial=editorial)
 
 
-def test_long_explanations_no_longer_stretch_the_video_past_the_cap():
-    uncapped = build_timeline(queued(max_overrun_s=600))
-    capped = build_timeline(queued())
-    fps = 30
-    assert uncapped.timemap.inserted > 60 * fps  # findings queued after the speech, each 21 s long
-    assert capped.timemap.inserted <= 15 * fps
-    assert capped.pacing.factor < 1 and not capped.pacing.over_cap
-    assert all(b >= 90 for b in capped.pacing.budgets)
-    lines = describe_length(capped)
-    assert "s clip" in lines[0] and "of stills" in lines[0]
-    assert any("cut to" in line and "editorial.max_overrun_s" in line for line in lines)
+def test_findings_after_the_speech_run_back_to_back_without_mid_video_stills():
+    timeline = build_timeline(queued())
+    findings = [beat for beat in timeline.beats if not beat.final]
+    assert len(findings) == 4 and all(beat.tail for beat in findings)
+    assert timeline.pacing.stills == 0  # nothing is frozen mid-video
+    assert all(b.v == a.end for a, b in zip(findings, findings[1:]))  # back to back
+    final = timeline.beats[-1]
+    assert final.final and final.v == findings[-1].end and timeline.end_card == (final.v, timeline.total_frames)
+    lines = describe_length(timeline)
+    assert any(line.startswith("total ") and "mid-video stills 0.0 s" in line for line in lines)
 
 
 def test_reading_rule_is_configurable():
@@ -126,14 +125,7 @@ def test_reading_rule_is_configurable():
     assert fast.total_frames < slow.total_frames
 
 
-def test_floor_wins_over_the_cap_and_says_so():
-    tight = build_timeline(queued(n=4, max_overrun_s=0, read_floor_s=2.0))
-    assert tight.pacing.over_cap and all(b == 90 for b in tight.pacing.budgets)  # never under 3 s
-    assert any("separate reviewed cuts" in line for line in describe_length(tight))
-    assert any("separate reviewed cuts" in warning for warning in tight.warnings)
-
-
 def test_short_copy_keeps_the_default_budget():
     cards = cards_file([card("c1", 2000, "el desempleo bajó al 5 % en 2024", verdict="refuted")], duration=20000)
     timeline = build_timeline(cards)
-    assert timeline.pacing.factor == 1.0 and timeline.pacing.budgets == [90]
+    assert timeline.pacing.budgets == [90]

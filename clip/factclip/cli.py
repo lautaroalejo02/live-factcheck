@@ -96,7 +96,8 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     # Built before analyze: the context shapes claim extraction and the evidence check, so it
     # cannot wait until the cards exist. With --item the empty fields default from the item.
     context = context_from_item(
-        item, speaker=getattr(args, "speaker", None), role=getattr(args, "speaker_role", None),
+        item, speaker=getattr(args, "speaker", None), speaker_short=getattr(args, "speaker_short", None),
+        role=getattr(args, "speaker_role", None),
         date=getattr(args, "date", None), event=getattr(args, "event", None),
         country=getattr(args, "country", None), term_start=getattr(args, "term_start", None),
         note=getattr(args, "context", None),
@@ -147,7 +148,7 @@ def describe_context(context) -> str:
     """One line for the operator: what the checks will know about who said it and when."""
 
     parts = [
-        ("speaker", context.speaker), ("role", context.speaker_role), ("date", context.date), ("event", context.event),
+        ("speaker", context.speaker), ("short name", context.speaker_short), ("role", context.speaker_role), ("date", context.date), ("event", context.event),
         ("country", context.country), ("term start", context.term_start), ("note", context.note),
     ]
     given = [f"{label}: {value}" for label, value in parts if value.strip()]
@@ -164,7 +165,37 @@ def _queue_status(cards: CardsFile, status: str, **fields: str) -> None:
         print(f"queue: {ref.item_id} -> {status}")
 
 
-def print_review(cards: CardsFile) -> None:
+def picture_notes_for(cards: CardsFile, video: Path | None) -> list[str]:
+    from factclip.picture import picture_notes
+
+    if video is None and cards.video.path:
+        video = Path(cards.video.path)
+    return picture_notes(cards, video)
+
+
+def print_cut(cards: CardsFile) -> None:
+    """Where the video starts and ends in the source, what is cut and why (A1)."""
+
+    from factclip.cut import outside_cut
+
+    cut = cards.cut
+    print("cut (edit `cut` in cards.json: in_ms, out_ms; \"enabled\": false plays the whole clip):")
+    if cut is None:
+        print("  none: the whole clip plays (no words or no included card to build it from)\n")
+        return
+    state = "" if cut.enabled else "  (DISABLED: the whole clip plays)"
+    print(f"  source {_ms(cut.in_ms)}-{_ms(cut.out_ms)} ({(cut.out_ms - cut.in_ms) / 1000:.1f} s of speech), "
+          f"built around {cut.card or 'the lead card'}, {cut.method}{state}")
+    for reason in cut.reasons:
+        print(f"  - {reason}")
+    if cut.kept_clause:
+        print("  KEPT CLAUSE: the out point keeps a clause that qualifies the claim; the export caption carries the full quote")
+    for card in outside_cut(cards):
+        print(f"  {card.id} is outside the cut and will not be in the video")
+    print()
+
+
+def print_review(cards: CardsFile, video: Path | None = None) -> None:
     print(f"video: {cards.video.path or '(unknown)'}  {cards.video.width}x{cards.video.height}  {_ms(cards.video.duration_ms)}")
     if cards.reference:
         ref = cards.reference
@@ -223,12 +254,22 @@ def print_review(cards: CardsFile) -> None:
         if card.include:
             from factclip import editorial
 
+            ba = editorial.before_after(card)
             shown = editorial.pair(card)
-            if shown:
+            if ba:
+                print(f"  video fact:  {ba['before']['period']}: {ba['before']['value']} / "
+                      f"{ba['after']['period']}: {ba['after']['value']}  (before/after)")
+            elif shown:
                 print(f"  video fact:  {shown['unit']} / Dijo {shown['said']} / El dato {shown['data']}")
             else:
                 print(f"  video fact:  {' / '.join(editorial.fact_lines(card.explanation))}")
-            print(f"  source line: {editorial.credit(card) or 'MISSING (final render refused; a draft shows Falta la fuente)'}")
+            problem = editorial.before_after_problem(card)
+            if problem:
+                print(f"  before/after: {problem}")
+            context = editorial.context_line(card)
+            if context:
+                print(f"  context:     {context}  (later data, never the basis of the verdict; empty `context_beat.text` turns it off)")
+            print(f"  source line: {editorial.credit_line(card) or 'MISSING (final render refused; a draft shows Falta la fuente)'}")
         if card.confidence is not None:
             print(f"  pipeline:    confidence {card.confidence:.2f}, escalated {card.escalated}")
         if card.evidence_dates:
@@ -237,10 +278,12 @@ def print_review(cards: CardsFile) -> None:
             label = "PERIOD NOT CONFIRMED" if card.include else "period (dropped card)"
             print(f"  {label}: {flag}")
         print()
+    print_cut(cards)
     print_copy(cards)
     print_framing(cards)
     print_length(cards)
     notes = advisories(cards)
+    notes += picture_notes_for(cards, video)
     if notes:
         print("check before publishing:")
         for note in notes:
@@ -282,16 +325,21 @@ def print_copy(cards: CardsFile) -> None:
     from factclip import editorial
 
     included = cards.included()
-    question = editorial.hook_question(cards) if included else ""
-    print("on-screen copy (edit `editorial` in cards.json; empty fields use these templates):")
-    print(f"  flag:        {editorial.flag_text(cards) or '(none)'}")
-    if cards.editorial.hook and included:
-        lines = " / ".join(line["text"] for line in editorial.hook_lines(question) if line["text"])
-        print(f"  hook:        {question}  ->  {lines}")
-    else:
-        print("  hook:        (none)")
+    print("on-screen copy (edit `editorial` and `context` in cards.json; empty fields use these templates):")
+    mark = " ".join(cards.editorial.series_mark.split()).upper()
+    strip = " ".join(part for part in (f"[{mark}]" if mark else "", editorial.identity_line(cards)) if part)
+    print(f"  identity:    {strip or '(empty: pass --speaker and --date)'}"
+          + (f" / {editorial.event_line(cards)}" if editorial.event_line(cards) else "")
+          + (f" / {editorial.flag_text(cards)}" if editorial.flag_text(cards) else ""))
     if included:
-        print(f"  cover:       {' / '.join(line for line in editorial.cover_lines(question) if line)}")
+        shown = editorial.opening(cards)
+        print(f"  opening:     {shown['style']} (editorial.hook_style){'' if cards.editorial.hook else ' (hook: false, no large opening)'}")
+        print(f"  claim:       {editorial.claim_kicker(cards)} «{editorial.headline(cards)}»"
+              + ("  (editorial.headline)" if cards.editorial.headline.strip() else "  (template)"))
+        print(f"  question:    {editorial.hook_question(cards) if cards.editorial.hook_question.strip() else editorial.default_question(cards)}"
+              "  (for hook_style: question)")
+        cover_at = f"{cards.editorial.cover_ms / 1000:.2f} s (editorial.cover_ms)" if cards.editorial.cover_ms is not None else "near the end of the lead quote"
+        print(f"  cover:       frame at {cover_at}; strip, claim and verdict")
     print()
 
 
@@ -331,12 +379,14 @@ def print_framing(cards: CardsFile) -> None:
 
 
 def print_length(cards: CardsFile) -> None:
-    """How long the video will be, and why (the render's timeline, computed without rendering)."""
+    """The video second by second, before rendering (A12): strip, claim, verdict, fact, context,
+    final card, total length and silent time."""
 
-    from factclip.timeline import build_timeline, describe_length
+    from factclip.timeline import build_timeline, describe_structure
 
-    print("video length:")
-    for line in describe_length(build_timeline(cards, draft=bool(cards.unreviewed()))):
+    print("structure (output seconds):")
+    timeline = build_timeline(cards, draft=bool(cards.unreviewed()))
+    for line in describe_structure(timeline):
         print(f"  {line}")
     print()
 
@@ -373,6 +423,22 @@ def write_preview(cards: CardsFile, cards_path: Path, video: Path) -> Path:
     return out
 
 
+def write_narration(cards: CardsFile, cards_path: Path) -> None:
+    """narration.txt next to cards.json: a script for an optional recorded voice (A10)."""
+
+    from factclip import narration
+    from factclip.timeline import build_timeline
+
+    if not cards.included():
+        return
+    timeline = build_timeline(cards, draft=True)
+    first = next((beat for beat in timeline.beats if not beat.final), None)
+    room = (timeline.total_frames - first.d) / timeline.fps if first else None
+    out = narration.write(cards, cards_path.with_name("narration.txt"), room)
+    print(f"narration script (optional voice track, record it yourself): {out}")
+    print(f"  {narration.script(cards)}")
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     path = Path(args.cards)
     try:
@@ -380,7 +446,9 @@ def cmd_review(args: argparse.Namespace) -> int:
     except ValidationError as exc:
         print(f"{path} is not valid:\n{exc}", file=sys.stderr)
         return 1
-    print_review(cards)
+    video_arg = Path(args.video) if getattr(args, "video", None) else None
+    print_review(cards, video_arg)
+    write_narration(cards, path)
     if getattr(args, "preview", False):
         video = Path(args.video) if getattr(args, "video", None) else Path(cards.video.path)
         if not video.is_file():
@@ -425,6 +493,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             keep_frames=Path(args.keep_frames) if args.keep_frames else None,
             crf=args.crf,
             preset=args.preset,
+            voice=Path(args.voice) if getattr(args, "voice", None) else None,
             **motion_kwargs(args),
         )
     except RenderRefused as exc:
@@ -463,7 +532,7 @@ def motion_kwargs(args: argparse.Namespace) -> dict:
 
 
 ANALYZE_CONTEXT_KEYS = (
-    "speaker", "speaker_role", "date", "event", "country", "term_start", "context", "max_cards", "min_confidence",
+    "speaker", "speaker_short", "speaker_role", "date", "event", "country", "term_start", "context", "max_cards", "min_confidence",
 )
 
 
@@ -523,6 +592,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     return cmd_render(
         argparse.Namespace(
             video=str(video), cards=str(cards_path), out=str(out), draft=draft, keep_frames=None, crf=args.crf, preset=args.preset,
+            voice=None,
             **{key: getattr(args, key) for key in ("style", "no_sfx", "no_cover", "low_motion", "workers")},
         )
     )
@@ -692,7 +762,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="auto: live lanes when TRIAGE_PROVIDER is not mock (default)")
         p.add_argument("--ledger", default=":memory:", help="DuckDB file for the claim cache (default: in memory)")
         p.add_argument("--speaker", help="display name of the main speaker (with --item: the item's speaker)")
-        p.add_argument("--speaker-role", help="role shown in the hook kicker, e.g. \"presidente\"")
+        p.add_argument("--speaker-short", dest="speaker_short",
+                       help="the name on the identity strip, e.g. \"MILEI\" (default: the last word of --speaker)")
+        p.add_argument("--speaker-role", help="role of the speaker, e.g. \"presidente\" (for the checks)")
         p.add_argument("--date", help="when it was said (YYYY-MM-DD or free text; with --item: the item's date)")
         p.add_argument("--event", help="where it was said, e.g. \"cadena nacional\"")
         p.add_argument("--country", help="where the speaker holds office, e.g. \"Argentina\"")
@@ -746,7 +818,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="with --approve: do not ask")
     p.add_argument("--preview", action="store_true",
                    help="write framing.png next to cards.json: the lead still as cropped, with the face box and platform zones")
-    p.add_argument("--video", help="with --preview: the clip (default: video.path in cards.json)")
+    p.add_argument("--video", help="the clip, for --preview and the picture checks (default: video.path in cards.json)")
     p.set_defaults(func=cmd_review)
 
     p = sub.add_parser("render", help="video + cards.json -> vertical mp4 (no API calls)")
@@ -755,6 +827,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--out", help="output mp4 (default: final.mp4 or draft.mp4 next to cards.json)")
     p.add_argument("--draft", action="store_true", help="allow unreviewed cards; burns a BORRADOR watermark")
     p.add_argument("--keep-frames", help="keep the overlay PNGs in this directory")
+    p.add_argument("--voice", help="a recorded narration (e.g. of narration.txt) mixed over the fact and context beats, "
+                   "with the source ducked there; no synthetic voice is made")
     encode_options(p)
     p.set_defaults(func=cmd_render)
 
