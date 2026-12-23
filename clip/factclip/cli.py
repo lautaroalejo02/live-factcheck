@@ -92,6 +92,11 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         print(f"{out} exists; pass --force to overwrite it (your review edits would be lost)", file=sys.stderr)
         return 2
     transcript = load_transcript(args.transcript) if args.transcript else None
+    scouted = item.scout.transcript if item is not None and item.scout is not None else ""
+    if transcript is None and scouted and Path(scouted).is_file() and args.start is None and args.end is None:
+        # The scout window's transcript: same words, times already shifted to the trimmed clip.
+        print(f"using the scout window transcript {scouted} (no speech-to-text)")
+        transcript = load_transcript(scouted)
     settings = Settings()
     # Built before analyze: the context shapes claim extraction and the evidence check, so it
     # cannot wait until the cards exist. With --item the empty fields default from the item.
@@ -117,7 +122,14 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             print("set the key in the environment or .env, or pass --transcript FILE", file=sys.stderr)
         return 1
     out.parent.mkdir(parents=True, exist_ok=True)
-    if item is not None:
+    if item is not None and item.origin == "scout":
+        from factclip.queue import update_item
+
+        print(f"queue item {item.id} is a scouted moment: no published check to link")
+        update_item(args.queue, item.id, status="analyzed", clip_path=str(original), workdir=str(out.parent.resolve()),
+                    start=args.start if args.start is not None else item.start,
+                    end=args.end if args.end is not None else item.end)
+    elif item is not None:
         from factclip.queue import update_item
         from factclip.reference import attach_reference
 
@@ -630,18 +642,24 @@ def cmd_discover(args: argparse.Namespace) -> int:
 
 def _print_queue(items) -> None:
     for item in items:
-        print(f"[{item.id}] score {item.score}  {item.status}  {item.rating_label or 'no rating'} (~{item.rating_verdict or 'none'})"
-              + ("" if item.rating_clean else "  !mapping"))
+        if item.origin == "scout":
+            print(f"[{item.id}] score {item.score}  {item.status}  scouted (no published check)")
+        else:
+            print(f"[{item.id}] score {item.score}  {item.status}  {item.rating_label or 'no rating'} (~{item.rating_verdict or 'none'})"
+                  + ("" if item.rating_clean else "  !mapping"))
         print(f"  {item.speaker or 'speaker unknown'}: \"{item.statement or item.article_title}\"")
         if item.video_links:
             print(f"  video: {item.video_links[0].url} ({item.video_links[0].platform} {item.video_links[0].kind})")
         elif item.search_links:
             print(f"  search: {item.search_links[0].url}")
         if item.clip_path:
-            print(f"  clip: {item.clip_path}")
+            print(f"  clip: {item.clip_path}" + (f"  {item.start}-{item.end} s" if item.start or item.end else ""))
         for flag in item.flags:
             print(f"  ! {flag}")
-        print(f"  {item.article_url}")
+        if item.scout and item.scout.run_command:
+            print(f"  make it: {item.scout.run_command}")
+        if item.article_url:
+            print(f"  {item.article_url}")
 
 
 def cmd_queue(args: argparse.Namespace) -> int:
@@ -691,6 +709,100 @@ def cmd_queue(args: argparse.Namespace) -> int:
     save_queue(queue, queue_path)
     write_markdown(queue, queue_path.with_suffix(".md"))
     _print_queue([item])
+    return 0
+
+
+def _scout_context(args: argparse.Namespace):
+    from factclip.selection import context_from_item
+
+    return context_from_item(
+        None, speaker=args.speaker, speaker_short=args.speaker_short, role=args.speaker_role, date=args.date,
+        event=args.event, country=args.country, term_start=args.term_start, note=args.context,
+    )
+
+
+def cmd_scout(args: argparse.Namespace) -> int:
+    from live_factcheck.config import Settings
+    from live_factcheck.providers.base import ProviderNotConfigured, ProviderUnavailable
+
+    from factclip.media import MediaError
+    from factclip.scout import ScoutOptions, ScoutStopped, add_to_queue, load_scout, ms_label, run_scout, scout_dir
+
+    video = Path(args.video).expanduser()
+    if not video.is_file():
+        print(f"file not found: {video}", file=sys.stderr)
+        return 1
+    workdir = Path(args.workdir) if args.workdir else scout_dir(video)
+    if args.check and args.no_api:
+        print("--check needs the API pass; drop --no-api", file=sys.stderr)
+        return 2
+    if args.check > 5:
+        print("--check is capped at 5 (each check is a search, a judgment and an escalation)", file=sys.stderr)
+        return 2
+    context = _scout_context(args)
+    print(f"context: {describe_context(context)}")
+    transcript = load_transcript(args.transcript) if args.transcript else None
+    options = ScoutOptions(cap=args.cap, check=args.check, api=not args.no_api, dry_run=args.dry_run,
+                           min_score=args.min_score, queue_path=args.queue, program=args.program)
+    try:
+        scout = asyncio.run(run_scout(
+            video, settings=Settings(), context=context, options=options, asr=args.asr, workdir=workdir,
+            transcript=transcript, transcript_label=str(Path(args.transcript).resolve()) if args.transcript else "",
+            refresh=args.retranscribe,
+        ))
+    except ScoutStopped as exc:
+        print(str(exc))
+        return 0
+    except (ProviderNotConfigured, ProviderUnavailable, MediaError) as exc:
+        print(f"scout failed: {exc}", file=sys.stderr)
+        return 1
+    print()
+    shown = scout.candidates[: args.show]
+    for c in shown:
+        tag = f"  [Chequeado {c.queue_match.id}: {c.queue_match.rating_label or 'checked'}]" if c.queue_match else ""
+        print(f"{c.rank:>2}. [{c.id}] {ms_label(c.start_ms)}  score {c.score:g}  {c.status}{tag}")
+        print(f"    «{c.text}»")
+        if c.standalone_claim and c.standalone_claim != c.text:
+            print(f"    claim: {c.standalone_claim}")
+        print(f"    why: {'; '.join(c.reasons)}")
+        if c.check:
+            print(f"    preliminary check: {c.check.verdict} ({c.check.confidence:.2f})")
+        if c.duplicates:
+            print(f"    also said at: {', '.join(ms_label(d.start_ms) for d in c.duplicates)}")
+        w = c.window
+        print(f"    window {ms_label(w.start_ms)}-{ms_label(w.end_ms)} ({(w.end_ms - w.start_ms) / 1000:.1f} s)"
+              + (f"  ! {w.note}" if w.note else ""))
+        print(f"    {c.run_command}")
+    if len(scout.candidates) > len(shown):
+        print(f"... {len(scout.candidates) - len(shown)} more in the files")
+    if args.dry_run:
+        print("\ndry run: nothing written, no API call made")
+        return 0
+    print(f"\nwrote {workdir / 'candidates.json'} and {workdir / 'candidates.md'} ({len(scout.candidates)} candidates)")
+    if args.add:
+        ids = [part.strip() for value in args.add for part in value.split(",") if part.strip()]
+        try:
+            for line in add_to_queue(load_scout(workdir / "candidates.json"), ids, args.queue, status=args.add_status):
+                print(f"queue: {line}")
+        except KeyError as exc:
+            print(exc.args[0], file=sys.stderr)
+            return 1
+        print(f"queue: wrote {args.queue} and {Path(args.queue).with_suffix('.md')}")
+    return 0
+
+
+def cmd_sources(args: argparse.Namespace) -> int:
+    from factclip.sources import load_sources, print_sources
+
+    try:
+        sources = load_sources(args.file)
+    except (OSError, ValueError) as exc:
+        print(f"could not read the sources file: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(sources.model_dump_json(indent=2))
+        return 0
+    print_sources(sources, only=args.id)
     return 0
 
 
@@ -884,6 +996,44 @@ def build_parser() -> argparse.ArgumentParser:
                    "(seconds or m:ss; default: the render's .cover.png)")
     p.add_argument("--force", action="store_true", help="replace an existing export folder")
     p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("scout", help="find the checkable moments in a long local video (rules first, capped API)")
+    p.add_argument("video", help="local video or audio file of any length")
+    p.add_argument("--asr", choices=["local", "elevenlabs"], default="local",
+                   help="speech-to-text for the whole file: local (free, default) or elevenlabs (paid)")
+    p.add_argument("--transcript", help="use this transcript JSON instead of transcribing")
+    p.add_argument("--retranscribe", action="store_true", help="ignore the cached transcript")
+    p.add_argument("--workdir", help="where the transcript and candidates go (default: <video>-scout/)")
+    p.add_argument("--no-api", action="store_true", help="rules only: no API call at all")
+    p.add_argument("--dry-run", action="store_true", help="print the candidates and the API plan; call nothing, write nothing")
+    p.add_argument("--cap", type=int, default=25, help="candidates sent to triage and claim extraction (default 25)")
+    p.add_argument("--check", type=int, default=0,
+                   help="also fact-check the top N confirmed claims (at most 5; about 4 calls each; default 0)")
+    p.add_argument("--min-score", dest="min_score", type=float, default=3.0, help="rule score floor (default 3)")
+    p.add_argument("--show", type=int, default=10, help="candidates to print (default 10)")
+    p.add_argument("--queue", default=DEFAULT_QUEUE, help=f"queue to match against and add to (default: {DEFAULT_QUEUE})")
+    p.add_argument("--add", action="append", metavar="IDS",
+                   help="add these candidate ids (comma-separated, or repeat) to the queue after the run")
+    p.add_argument("--add-status", dest="add_status", default="clip_saved",
+                   choices=["new", "video_found", "clip_saved", "analyzed", "reviewed", "rendered", "posted"],
+                   help="status of the added items (default clip_saved: the file is on disk)")
+    p.add_argument("--program", default="factclip", help="command name used in the printed run commands (default factclip)")
+    p.add_argument("--speaker", help="who speaks (goes into the claims and the run commands)")
+    p.add_argument("--speaker-short", dest="speaker_short", help="name on the identity strip")
+    p.add_argument("--speaker-role", help="role, e.g. \"presidente\"")
+    p.add_argument("--date", help="when it was said (YYYY-MM-DD)")
+    p.add_argument("--event", help="where it was said")
+    p.add_argument("--country", help="where the speaker holds office")
+    p.add_argument("--term-start", dest="term_start", help="when the speaker's term began, as you want it written")
+    p.add_argument("--context", help="free-text note for the prompts")
+    p.set_defaults(func=cmd_scout)
+
+    p = sub.add_parser("sources", help="official and archive places to get footage, with what their reuse terms say")
+    p.add_argument("id", nargs="?", help="show one source")
+    p.add_argument("--file", help="another sources JSON (default: factclip/footage_sources.json)")
+    p.add_argument("--json", action="store_true", help="print the file as JSON")
+    p.set_defaults(func=cmd_sources)
+
     return parser
 
 

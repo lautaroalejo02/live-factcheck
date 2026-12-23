@@ -219,18 +219,23 @@ def context_from_item(
         return value if value is not None else fallback
 
     item_event = item_note = ""
+    # A scouted item keeps the context scout was given (role, country, term start, ...).
+    scouted = dict(item.scout.context) if item is not None and getattr(item, "scout", None) is not None else {}
     if item is not None and item.context:
         if len(item.context) <= 40:
             item_event = item.context
         else:
             item_note = item.context
+    if scouted:
+        item_event = scouted.get("event", item_event)
+        item_note = scouted.get("note", item_note)
     return ClipContext(
         speaker=pick(speaker, item.speaker if item is not None else ""),
-        speaker_short=pick(speaker_short, ""),
-        speaker_role=pick(role, ""),
+        speaker_short=pick(speaker_short, scouted.get("speaker_short", "")),
+        speaker_role=pick(role, scouted.get("speaker_role", "")),
         date=pick(date, item.said_on if item is not None else ""),
         event=pick(event, item_event),
-        country=pick(country, ""),
-        term_start=pick(term_start, ""),
+        country=pick(country, scouted.get("country", "")),
+        term_start=pick(term_start, scouted.get("term_start", "")),
         note=pick(note, item_note),
     )

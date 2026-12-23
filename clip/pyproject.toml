@@ -18,7 +18,7 @@ build-backend = "setuptools.build_meta"
 include = ["factclip*"]
 
 [tool.setuptools.package-data]
-factclip = ["scene/*", "scene/fonts/*"]
+factclip = ["scene/*", "scene/fonts/*", "footage_sources.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
