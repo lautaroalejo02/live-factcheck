@@ -497,7 +497,7 @@ def cmd_review(args: argparse.Namespace) -> int:
 
 def cmd_render(args: argparse.Namespace) -> int:
     from factclip.media import MediaError
-    from factclip.render import RenderRefused, render
+    from factclip.render import NothingToRender, RenderRefused, render
 
     video = Path(args.video)
     cards_path = Path(args.cards)
@@ -514,6 +514,9 @@ def cmd_render(args: argparse.Namespace) -> int:
             voice=Path(args.voice) if getattr(args, "voice", None) else None,
             **motion_kwargs(args),
         )
+    except NothingToRender as exc:
+        print(f"nothing rendered: {exc}", file=sys.stderr)
+        return 3
     except RenderRefused as exc:
         print(f"render refused: {exc}", file=sys.stderr)
         return 3
@@ -601,6 +604,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     if code:
         return code
     cards = load_cards(cards_path)
+    if not cards.included():
+        from factclip.render import NOTHING_TO_RENDER
+
+        print(f"\nnothing rendered: {NOTHING_TO_RENDER}")
+        return 0
     video = analyzed_video(cards, original)
     draft = bool(cards.unreviewed())
     if draft:

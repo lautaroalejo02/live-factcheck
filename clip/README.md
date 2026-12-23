@@ -51,6 +51,8 @@ python -m factclip render clip.mp4 clip-factclip/cards.json    # -> final.mp4 (r
 python -m factclip render clip.mp4 clip-factclip/cards.json --draft   # watermarked preview
 ```
 
+When no card is included (nothing checkable came out, or you set every card to `include: false`), `run` stops after review with "nothing rendered: no card to show" and exit code 0, and writes no draft; `render` refuses the same file with exit code 3.
+
 Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Analyze and run also take the speaker context, `--speaker "Nombre"`, `--speaker-role`, `--date` (YYYY-MM-DD; a free-text date is shown but cannot be checked), `--event`, `--country`, `--term-start` and `--context` (see "Speaker context" below), which name the main speaker on the cards, build the hook kicker and tell the checks whose term and which date are meant (with `--item` they default to the queue item's speaker, date and context sentence); `--max-cards N` (findings included by default; about three per 45 s otherwise) and `--min-confidence X` (cards below it are not included by default; 0.75 unless set). `--speaker-short NAME` sets the name on the identity strip (default: the last word of `--speaker`). Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`. `render --voice take.m4a` mixes a recording you made over the fact and context (see "Voice track").
 
 ### Try it with no key
@@ -692,7 +694,6 @@ No test calls a vendor or Chequeado. The local transcriber's tests use stand-in 
 - Scout's rules are keywords. They miss a claim with no figure, measure or superlative ("bajamos la inflación" scores, "les devolvimos la esperanza" does not) and can rank up a figure in a joke; the API pass (noise gate) and you catch the rest. Sentence boundaries come from ASR punctuation; a run-on without punctuation is cut at pauses or 60 words.
 - Scout's windows are sentence-aligned, not shot-aligned: a window can start on a cutaway or a reaction shot.
 - The local transcriber was measured on synthetic speech only. Real rallies (crowd noise, applause, fast numbers, Rioplatense pronunciation) are harder; listen to the figures in the clips you publish. It has no diarization.
-- `run` on a clip where no card comes out (for example mock providers on a transcript without `gold`) reaches the renderer with zero cards, which then fails in the cover step. Pre-existing; scout does not change the renderer.
 - The batch Scribe request follows the API reference as read on 2026-12-21. It has not been run against the live API. The reference gives no list of model ids (its examples use `scribe_v2`) and no maximum duration.
 - Turn segmentation and quote timing come from word timestamps. If diarization merges two people, fix `speaker_id` or the times by hand.
 - Findings are shown one at a time. A finding that does not fit a pause plus a still of at most `max_still_s` waits for the out point (with its `excerpt`). Several such findings run back to back there, so a clip with many claims gets long; cut it shorter or drop cards.
