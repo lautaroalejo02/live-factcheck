@@ -302,7 +302,7 @@ def test_transcript_is_cached_next_to_the_file(video, monkeypatch):
     monkeypatch.setattr("factclip.media.extract_audio", lambda src, out: Path(out))
     first = asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
                                   transcriber=FakeTranscriber(), log=lambda *_: None))
-    assert len(calls) == 1 and first.asr.startswith("local parakeet-mlx")
+    assert len(calls) == 1 and first.asr.startswith("local mlx-whisper")
     asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
                           transcriber=FakeTranscriber(), log=lambda *_: None))
     assert len(calls) == 1  # cached
@@ -310,6 +310,12 @@ def test_transcript_is_cached_next_to_the_file(video, monkeypatch):
     asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
                           transcriber=FakeTranscriber(), log=lambda *_: None))
     assert len(calls) == 2  # the file changed
+    second = asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
+                                   asr="parakeet", transcriber=FakeTranscriber(), log=lambda *_: None))
+    assert len(calls) == 3 and second.asr.startswith("local parakeet-mlx")  # another engine: not the cached one
+    asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
+                          asr="parakeet", transcriber=FakeTranscriber(), log=lambda *_: None))
+    assert len(calls) == 3
 
 
 # --- queue ------------------------------------------------------------------------------

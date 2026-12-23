@@ -2,9 +2,9 @@
 
 Pipeline (see clip/README.md "Scout"):
 
-1. Transcribe the whole file once. The default is the local transcriber (Parakeet, free);
-   the transcript is cached in `<video>-scout/transcript.json` with the file's size and
-   modification time, so a rerun costs nothing.
+1. Transcribe the whole file once. The default is the local transcriber (Whisper with the
+   language forced, free); the transcript is cached in `<video>-scout/transcript.json` with
+   the file's size and modification time and the engine, so a rerun costs nothing.
 2. Split the words into sentences (sentence punctuation, a pause, or 60 words).
 3. Rule pass, free: `score_sentence` scores each sentence on figures, percentages, money,
    dates, named measures (inflación, pobreza, desempleo, ...), comparatives, superlatives
@@ -595,12 +595,15 @@ async def cached_transcript(video: Path, workdir: Path, settings: Any, asr: str,
 
     path, meta_path = workdir / "transcript.json", workdir / "transcript.meta.json"
     signature = file_signature(video)
+    described = describe_file_asr(settings, asr)
     if path.exists() and meta_path.exists() and not refresh:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta.get("source") == signature:
+        if meta.get("source") != signature:
+            log("the video changed since the cached transcript; transcribing again")
+        elif str(meta.get("asr", "")) != described:
+            log(f"the cached transcript was made with {meta.get('asr') or 'another engine'}; transcribing again with {described}")
+        else:
             return load_transcript(path), str(meta.get("asr", "")), True
-        log("the video changed since the cached transcript; transcribing again")
-    described = describe_file_asr(settings, asr)
     log(f"transcribing the whole file with {described} (once; cached in {path})")
     started = datetime.now(timezone.utc)
     with tempfile.TemporaryDirectory(prefix="factclip-scout-") as tmp:
