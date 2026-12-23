@@ -8,9 +8,11 @@ Pipeline (see clip/README.md "Scout"):
 2. Split the words into sentences (sentence punctuation, a pause, or 60 words).
 3. Rule pass, free: `score_sentence` scores each sentence on figures, percentages, money,
    dates, named measures (inflación, pobreza, desempleo, ...), comparatives, superlatives
-   ("récord", "nunca") and claims about results, minus questions, hypotheticals,
-   ceremony (thanks, greetings) and reported speech. Sentences at or above
-   `MIN_RULE_SCORE` with at least one substantive signal are candidates.
+   ("récord", "nunca"), claims about results, and a change in a named measure stated as
+   past fact ("no aumentó el desempleo"), more so with a claimed scope ("durante nuestra
+   gestión"); minus questions, hypotheticals, ceremony (thanks, greetings) and reported
+   speech. Sentences at or above `MIN_RULE_SCORE` with at least one substantive signal are
+   candidates. Each candidate whose text looks language-mixed gets `language_warning`.
 4. Near-duplicates (the same claim said twice) are grouped under the best-scored one.
    Candidates that match an item of the Chequeado queue (the same overlap test as
    `reference.attach_reference`) are marked and ranked up: they have an independent check.
@@ -48,11 +50,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from factclip.cards import ClipContext
 from factclip.jsonfmt import pretty_json
+from factclip.language import language_warning
 from factclip.reference import MATCH_THRESHOLD, overlap
 from factclip.transcript import Transcript, Word, load_transcript, save_transcript, transcript_from_batch, words_to_turns
 
 SCOUT_FORMAT = "factclip-scout@1"
-RULES_VERSION = 1
+RULES_VERSION = 2
 DEFAULT_CAP = 25
 MAX_CHECK = 5
 MIN_RULE_SCORE = 3.0
@@ -151,7 +154,27 @@ _MONEY = re.compile(r"\$|\b(?:usd|u\$s|dolares|pesos|euros|millones de|mil millo
 _DATE = re.compile(
     r"\b(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|"
     r"trimestre|semestre|interanual|anual|mensual|ano pasado|este ano|ultimos? \w+ (?:anos|meses)|"
-    r"hace \w+ (?:anos|meses)|desde (?:que|el|la|hace)|cuando asumimos|cuando llegamos|en (?:mi|nuestro) gobierno)\b"
+    r"hace \w+ (?:anos|meses)|desde (?:que|el|la|hace)|cuando asumimos|cuando llegamos|en (?:mi|nuestro) gobierno|"
+    r"(?:durante|en) (?:nuestra|mi|esta) (?:gestion|presidencia)|durante (?:nuestro|mi|este) (?:gobierno|mandato))\b"
+)
+# A claimed scope for a change: whose term or which period ("durante nuestra gestión", "desde que
+# asumimos", "en 2025"). It turns "bajó el desempleo" into a claim about a checkable period.
+_SCOPE = re.compile(
+    r"\b(?:(?:durante|en) (?:nuestra|mi|esta|la) (?:gestion|presidencia|administracion)|"
+    r"(?:durante|en) (?:nuestro|mi|este|el) (?:gobierno|mandato)|"
+    r"desde que (?:asumimos|asumi|llegamos|llegue|gobernamos|empezamos|estamos)|cuando (?:asumimos|asumi|llegamos|llegue)|"
+    r"(?:en|durante) (?:estos|los ultimos) (?:\w+ )?(?:anos|meses)|(?:este|el) ano pasado|este ano|"
+    r"(?:en|durante|desde) (?:el )?(?:ano )?(?:19[5-9]\d|20[0-4]\d)|desde diciembre|(?:\w+ )?anos de gestion)\b"
+)
+# A change stated as a past fact (past or perfect tense). Present tense ("suben los salarios") is
+# how doctrine is phrased, so it does not count. "bajo" without its accent is also the preposition
+# ("bajo la pobreza"): it counts only after the measure ("el desempleo bajo").
+_DIRECTION = re.compile(
+    r"^(?:bajo|bajaron|bajamos|subio|subieron|subimos|crecio|crecieron|crecimos|cayo|cayeron|aumento|aumentaron|"
+    r"aumentamos|disminuyo|disminuyeron|disminuimos|redujo|redujeron|redujimos|mejoro|mejoraron|mejoramos|empeoro|"
+    r"empeoraron|duplico|duplicaron|duplicamos|triplico|triplicaron|triplicamos|perforo|desplomo|recupero|"
+    r"recuperaron|recuperamos|bajado|subido|crecido|caido|aumentado|disminuido|reducido|mejorado|empeorado|"
+    r"duplicado|triplicado|recuperado)$"
 )
 # Named measures -> topic label (viewer-facing words, Spanish).
 _MEASURES: list[tuple[str, str]] = [
@@ -182,6 +205,10 @@ _MEASURES: list[tuple[str, str]] = [
     (r"industria|industrial", "industria"),
 ]
 _MEASURE_RES = [(re.compile(rf"\b(?:{pattern})\b"), label) for pattern, label in _MEASURES]
+# Measures a change can be claimed about: the topic words plus work itself.
+_TREND_MEASURES = [pattern for pattern, _ in _MEASURES] + [r"trabajo|trabajan|ocupacion|ocupados|desocupacion"]
+_TREND_MEASURE_RE = re.compile(rf"\b(?:{'|'.join(_TREND_MEASURES)})\b")
+TREND_DISTANCE = 6  # words between the measure and the verb
 _COMPARATIVE = re.compile(
     r"\b(?:bajo|bajamos|bajaron|subio|subimos|subieron|crecio|crecimos|crecieron|cayo|cayeron|aumento|aumentamos|"
     r"aumentaron|redujo|redujimos|se redujo|disminuyo|duplico|duplicamos|triplico|se duplico|se triplico|mitad|"
@@ -198,7 +225,10 @@ _RESULT = re.compile(
 )
 _HYPOTHETICAL = re.compile(
     r"\b(?:si fuera|si fuese|si me preguntan|imaginen|imaginemos|supongamos|haria|harian|podria|podriamos|ojala|"
-    r"que pasaria|si ganamos|vamos a)\b"
+    r"que pasaria|si ganamos|vamos a|seria|serian|habria|habrian|estaria|estarian|tendria|tendrian|tendriamos|"
+    r"hubiera|hubieran|hubiese|hubiesen)\b"
+    # "si el progreso técnico generara ...": si + an imperfect subjunctive within five words
+    r"|\bsi (?:\w+ ){0,4}?(?!para\b|cara\b|clara\b)\w{2,}(?:aran?|ieran?|asen?|iesen?)\b"
 )
 _CEREMONY = re.compile(
     r"\b(?:gracias|buenas tardes|buenas noches|buenos dias|saludar|saludo|viva|bienvenidos|aplausos|"
@@ -218,6 +248,8 @@ WEIGHTS: dict[str, float] = {
     "comparative": 1.5,
     "superlative": 1.5,
     "result": 1.0,
+    "trend": 2.5,  # a named measure next to a past change ("no aumentó el desempleo", "la pobreza bajó")
+    "scoped_trend": 2.0,  # ... and a claimed scope ("durante nuestra gestión", "desde que asumimos", "en 2025")
     "question": -3.0,
     "hypothetical": -3.0,
     "ceremony": -2.0,  # only when the sentence has no figure
@@ -275,6 +307,37 @@ def figures_in(text: str) -> list[str]:
     return found
 
 
+_TOKEN = re.compile(r"[\wáéíóúüñÁÉÍÓÚÜÑ]+")
+
+
+def trend_claim(text: str) -> tuple[str, bool] | None:
+    """A named measure within TREND_DISTANCE words of a past change, as ("no aumento ... desempleo", negated)."""
+
+    raw = [token.lower() for token in _TOKEN.findall(text)]
+    folded = [fold(token) for token in raw]
+    joined, starts, offset = "", [], 0
+    for token in folded:
+        starts.append(offset)
+        joined += token + " "
+        offset += len(token) + 1
+    measures = [sum(1 for start in starts if start <= m.start()) - 1 for m in _TREND_MEASURE_RE.finditer(joined)]
+    if not measures:
+        return None
+    for index, token in enumerate(folded):
+        if not _DIRECTION.match(token):
+            continue
+        near = [m for m in measures if abs(m - index) <= TREND_DISTANCE]
+        if token == "bajo" and raw[index] == "bajo":
+            near = [m for m in near if m < index]  # unaccented: only "<measure> bajo", never "bajo la ..."
+        if not near:
+            continue
+        negated = index > 0 and folded[index - 1] in {"no", "nunca", "jamas"} or (
+            index > 1 and folded[index - 2] == "no" and folded[index - 1] in {"se", "ha", "han", "hemos", "solo"})
+        first, last = min(near[0], index), max(near[0], index)
+        return " ".join(raw[first:last + 1]), negated
+    return None
+
+
 def score_sentence(text: str) -> RuleScore:
     """The free rule pass: a score, the reasons, the figures and topics it names. See WEIGHTS."""
 
@@ -315,7 +378,15 @@ def score_sentence(text: str) -> RuleScore:
     result = _RESULT.search(folded)
     if result:
         add("result", f"claims a result ({result.group(0)})")
-    if text.strip().endswith("?") or text.strip().startswith("¿"):
+    question = text.strip().endswith("?") or text.strip().startswith("¿")
+    trend = None if question else trend_claim(text)  # a question claims nothing
+    if trend:
+        span, negated = trend
+        add("trend", f"change in a measure{' (negated)' if negated else ''}: {span}")
+        scope = _SCOPE.search(folded)
+        if scope:
+            add("scoped_trend", f"claimed scope ({scope.group(0)})")
+    if question:
         add("question", "question")
     hypothetical = _HYPOTHETICAL.search(folded)
     if hypothetical:
@@ -328,7 +399,7 @@ def score_sentence(text: str) -> RuleScore:
         add("opinion", "opinion")
     if len(text.split()) < 6:
         add("short", "short")
-    substantive = bool(figures or percent or topics or superlative or comparative)
+    substantive = bool(figures or percent or topics or superlative or comparative or trend)
     return RuleScore(round(score, 2), reasons, figures, topics, substantive)
 
 
@@ -393,6 +464,8 @@ class Candidate(_Model):
     reasons: list[str] = Field(default_factory=list)
     figures: list[str] = Field(default_factory=list)
     topics: list[str] = Field(default_factory=list)
+    # Non-empty when the sentence still looks language-mixed (factclip.language): read it first.
+    language_warning: str = ""
     status: Status = "rules_only"
     status_note: str = ""
     numerical_or_temporal: bool | None = None
@@ -795,11 +868,17 @@ def write_markdown(scout: ScoutFile, path: Path) -> None:
         "not_checkable / rejected = triage said no (kept for reference). Times are in the source file.",
         "",
     ]
+    mixed = [c.id for c in scout.candidates if c.language_warning]
+    if mixed:
+        lines += [f"**⚠ {len(mixed)} candidate(s) look language-mixed** (the transcript may have drifted out of "
+                  f"Spanish; listen before running them): {', '.join(mixed)}.", ""]
     for c in scout.candidates:
         head = f"## {c.rank}. [{c.id}] {ms_label(c.start_ms)}–{ms_label(c.end_ms)} · score {c.score:g} · {c.status}"
         if c.queue_match:
             head += f" · Chequeado: {c.queue_match.rating_label or 'checked'}"
         lines += [head, "", f"> «{c.text}»", ""]
+        if c.language_warning:
+            lines.append(f"- **⚠ Language:** {c.language_warning}")
         if c.standalone_claim and c.standalone_claim != c.text:
             lines.append(f"- **Claim:** {c.standalone_claim}")
         lines.append(f"- **Why:** {'; '.join(c.reasons) or 'n/a'}")
@@ -853,7 +932,7 @@ def build_candidates(transcript: Transcript, sentences: list[Sentence], *, video
         candidates.append(Candidate(
             id=candidate_id(sentence.start_ms, taken), start_ms=sentence.start_ms, end_ms=sentence.end_ms,
             text=sentence.text, context_before=before, score=rules.score, reasons=rules.reasons,
-            figures=rules.figures, topics=rules.topics,
+            figures=rules.figures, topics=rules.topics, language_warning=language_warning(sentence.text),
             window=suggest_window(sentences, sentence.index, duration_ms),
         ))
     return candidates

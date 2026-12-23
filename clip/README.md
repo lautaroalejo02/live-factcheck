@@ -565,16 +565,22 @@ What it does:
    | comparison | +1.5 | bajó, creció, aumentó, se redujo, la mitad, el doble, más que, "del 41 al 38" |
    | superlative | +1.5 | récord, nunca, jamás, histórico, por primera vez, el más bajo, el mejor, ningún |
    | money | +1 | pesos, dólares, millones de |
-   | date or period | +1 | a year, a month, trimestre, interanual, "cuando asumimos", "en los últimos diez años" |
+   | date or period | +1 | a year, a month, trimestre, interanual, "cuando asumimos", "en los últimos diez años", "durante nuestra gestión" |
    | claims a result | +1 | logramos, hicimos, inauguramos, recibimos, bajamos |
+   | change in a measure | +2.5 | a named measure (the topics above, plus trabajo, ocupación) within 6 words of a change in the past or perfect tense: "no aumentó el desempleo", "la pobreza bajó", "hemos triplicado el salario". Negation counts ("no aumentó"). Present tense ("suben los salarios") is how doctrine is said and does not count; unaccented "bajo" counts only after the measure ("el desempleo bajo"), since "bajo la pobreza" is the preposition. Not in a question. |
+   | claimed scope (with a change) | +2 | "durante nuestra gestión", "en nuestro gobierno", "desde que asumimos", "en estos dos años", "en 2025", "el año pasado" |
    | question | −3 | "¿...?" |
-   | hypothetical or promise | −3 | si fuera, si me preguntan, haría, vamos a |
+   | hypothetical or promise | −3 | si fuera, si me preguntan, haría, vamos a, sería, habría, estarían, hubiera, "si el progreso técnico generara ..." (si + imperfect subjunctive) |
    | ceremony (only without a figure) | −2 | gracias, buenas tardes, saludar, viva, queridos |
    | reported speech | −1.5 | dicen que, como dijo, algunos dicen |
    | opinion | −1 | creo que, me parece |
    | short (under 6 words) | −1.5 | |
 
-   A sentence is a candidate when it scores at least 3 (`--min-score`) and has at least one of figure, percentage, topic, comparison or superlative. These are keywords, not understanding: irony and quoted claims are what the API pass's noise gate is for.
+   A sentence is a candidate when it scores at least 3 (`--min-score`) and has at least one of figure, percentage, topic, comparison, superlative or a change in a measure. These are keywords, not understanding: irony and quoted claims are what the API pass's noise gate is for.
+
+   The change rules (rules version 2) exist for claims with no figure. In the real 102-minute test speech, "durante nuestra gestión, no sólo que no aumentó el desempleo, sino que además ... aumentó la cantidad de personas que buscan trabajo" (1:06:52; INDEC: 5,7 % → 6,6 %) scored 3.5 under version 1, far below weaker sentences. It now scores 9 and ranks 8th of 83. The change rule fires on 9 of the speech's 591 sentences, so it does not flood the list. The counterfactuals "si el progreso técnico generara desempleo ... sería del 90%" and "habría un desempleo de 90 %" dropped from 7 to 4.
+
+   **Language check.** Every candidate is also checked for text that drifted out of Spanish (`factclip/language.py`): two or more English (or unambiguous Italian) function words that are not also Spanish words ("the", "of", "with", "when"; never "a", "no", "he", "has", "me", "son"), or one that makes up at least 15% of a short sentence. A flagged candidate keeps its rank and gets `language_warning` in `candidates.json`, a "⚠ Language" line in `candidates.md` (plus a count at the top), and "! LANGUAGE" under it in the printed list, with the ids again at the end. Listen to it before running it: its captions and the claim sent to extraction would carry the drifted words. On the old Parakeet transcript of the test speech it flagged 20 of 58 candidates ("Hoy a 30% of commercial exterior from the PBI ..."); on the Whisper transcript, 0 of 83.
 4. **Repeats are grouped**: a candidate that shares at least 60% of its content words with a better one (40% when the figures are the same) is listed under it as "also said at".
 5. **Chequeado matches**: when the queue file exists (`--queue`, default `factclip-queue/queue.json`), a candidate that covers at least 45% of a Chequeado statement's content words (the same test as `--item` linking) is marked and ranked up (+4): it has an independent check. When both `--speaker` and the item's speaker are known, their surnames must agree.
 6. **API pass (optional, capped)**: the top `--cap` candidates (default 25) go through the configured triage (`TRIAGE_PROVIDER`) and, for those triage confirms, the claim extraction (`CHAT_PROVIDER` with `REWRITE_MODEL`, with the speaker context so the claim names who and when). The quote guard applies: a claim's quote must be verbatim. Before any call it prints the plan: "up to N triage call(s) ... up to N claim-extraction call(s) ... at most M call(s) in all". No search and no verdict unless `--check K` (at most 5): each check is the fast check (1-2 searches and an evidence judgment) plus the escalation, about 4 calls; it is preliminary, and `run` checks again. `--no-api` skips the pass; with `TRIAGE_PROVIDER=mock` it is skipped too. Answers are cached in `candidates.json` and reused on a rerun under the same provider configuration, so `--add` after a run costs nothing.
@@ -601,13 +607,14 @@ The rule pass and local transcription cost nothing. The API pass is capped, not 
 | `video`, `duration_ms`, `generated_at` | The file scouted (absolute path) and when. |
 | `transcript`, `asr` | The cached transcript and the engine that made it. |
 | `context` | The speaker context given (`speaker`, `speaker_role`, `date`, `event`, `country`, `term_start`, `note`). |
-| `rules_version`, `min_score`, `sentences` | Rule set version, score floor, sentence count. |
+| `rules_version`, `min_score`, `sentences` | Rule set version (2: change in a measure, claimed scope, wider hypotheticals), score floor, sentence count. |
 | `api` | `mode` (`none` or `live`), `reason` when none, `config` (triage and chat provider/model; cached answers are reused only under the same one), `cap`, `check`, `calls` made per lane, `reused` answers. |
 | `candidates[]` | Ranked list, below. |
 | `.id`, `.rank` | Start-time id (`c7m31`) and position. |
 | `.start_ms`, `.end_ms`, `.text` | The sentence in the source file, verbatim from the transcript. |
 | `.context_before` | The two sentences before it (sent to triage and extraction). |
 | `.score`, `.reasons`, `.figures`, `.topics` | Rule score and why. |
+| `.language_warning` | Empty, or why the sentence looks language-mixed (see "Language check"). Read it before running the candidate. |
 | `.status`, `.status_note` | `rules_only` (not sent), `confirmed` (triage found a verifiable claim), `not_checkable`, `rejected` (noise gate or a question), `error` (a lane failed; the note says why). |
 | `.numerical_or_temporal` | Triage's flag, when it ran. |
 | `.standalone_claim`, `.claims[]` | The claim as extraction wrote it (with who and when), and each `{quote, standalone_claim}`; the sentence itself when no extraction model is set. |

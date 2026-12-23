@@ -776,6 +776,8 @@ def cmd_scout(args: argparse.Namespace) -> int:
         tag = f"  [Chequeado {c.queue_match.id}: {c.queue_match.rating_label or 'checked'}]" if c.queue_match else ""
         print(f"{c.rank:>2}. [{c.id}] {ms_label(c.start_ms)}  score {c.score:g}  {c.status}{tag}")
         print(f"    «{c.text}»")
+        if c.language_warning:
+            print(f"    ! LANGUAGE: {c.language_warning}")
         if c.standalone_claim and c.standalone_claim != c.text:
             print(f"    claim: {c.standalone_claim}")
         print(f"    why: {'; '.join(c.reasons)}")
@@ -789,6 +791,9 @@ def cmd_scout(args: argparse.Namespace) -> int:
         print(f"    {c.run_command}")
     if len(scout.candidates) > len(shown):
         print(f"... {len(scout.candidates) - len(shown)} more in the files")
+    mixed = [c.id for c in scout.candidates if c.language_warning]
+    if mixed:
+        print(f"\n{len(mixed)} candidate(s) look language-mixed (listen before running them): {', '.join(mixed)}")
     if args.dry_run:
         print("\ndry run: nothing written, no API call made")
         return 0
