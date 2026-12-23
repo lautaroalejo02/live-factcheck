@@ -103,7 +103,7 @@ def test_cut_keeps_the_sino_clause_of_a_no_solo_claim_in_a_run_on_sentence():
     assert cut.dropped_after.startswith("y eso")
 
 
-def test_cut_starts_at_a_clause_when_the_sentence_would_put_the_verdict_past_ten_seconds():
+def test_cut_starts_at_a_clause_when_the_sentence_would_put_the_verdict_past_eleven_seconds():
     long_lead = timed("Mirá yo te digo una cosa que la gente sabe muy bien porque lo vive todos los días, "
                       "nuestra gestión bajó la inflación.", 0, per_word=500)
     claim_start = long_lead["words"][-5]["start_ms"]
@@ -114,8 +114,8 @@ def test_cut_starts_at_a_clause_when_the_sentence_would_put_the_verdict_past_ten
         "transcript": [long_lead],
     })
     cut = propose_cut(cards)
-    assert cut.in_ms > 0 and cut.out_ms - cut.in_ms <= 10000
-    assert any("past the 10 s target" in reason for reason in cut.reasons)
+    assert cut.in_ms > 0 and cut.out_ms - cut.in_ms <= 11000
+    assert any("past the 11 s soft target" in reason for reason in cut.reasons)
 
 
 def test_cut_may_drop_the_quotes_lead_in_but_never_its_core():
@@ -131,6 +131,56 @@ def test_cut_may_drop_the_quotes_lead_in_but_never_its_core():
     durante = next(w for w in claim["words"] if w["text"] == "durante")
     assert durante["start_ms"] - 200 <= cut.in_ms <= durante["start_ms"]  # "Pese a lo que dicen los críticos," goes
     assert any("lead-in" in reason and "críticos" in reason for reason in cut.reasons)
+
+
+MILEI = ("durante nuestra gestión no solo que no aumentó el desempleo, sino que además esto pasó en un contexto "
+         "donde aumentó la cantidad de personas que buscan trabajo.")
+
+
+def milei_cut(per_word: int, pause_after_gestion: int = 320) -> tuple[CardsFile, list[dict]]:
+    """The real shape: a lead-in sentence, then the claim with a pause (no comma) after "gestión"."""
+
+    lead = timed("Les digo algo.", 0, uid="t0")
+    words, at = [], lead["end_ms"] + 800
+    for word in MILEI.split():
+        words.append({"text": word, "start_ms": at, "end_ms": at + per_word - 40})
+        at += per_word + (pause_after_gestion if word == "gestión" else 0)
+    claim = {"utterance_id": "t1", "speaker_id": "speaker_0", "start_ms": words[0]["start_ms"], "end_ms": words[-1]["end_ms"],
+             "text": MILEI, "words": words}
+    cards = CardsFile.model_validate({
+        "video": {"width": 1280, "height": 720, "duration_ms": claim["end_ms"] + 3000},
+        "context": {"speaker": "Javier Milei", "speaker_short": "MILEI"},
+        "editorial": {"headline": "No aumentó el desempleo"},
+        "cards": [unemployment_card(quote=MILEI.rstrip("."), start_ms=claim["start_ms"], end_ms=claim["end_ms"])],
+        "transcript": [lead, claim],
+    })
+    return cards, words
+
+
+def test_cut_keeps_the_claims_subject_and_time_frame_when_the_verdict_lands_a_bit_late():
+    # From "durante" the verdict lands at about 11.8 s: past the 11 s soft target, under 12 s.
+    cards, words = milei_cut(per_word=410)
+    cut = propose_cut(cards)
+    durante = words[0]
+    assert durante["start_ms"] - 200 <= cut.in_ms <= durante["start_ms"]  # not "no solo que …"
+    landing = (cut.out_ms + 133 - cut.in_ms) / 1000
+    assert 11 < landing <= 12
+    assert any("kept the claim's clause" in reason and "durante nuestra gestión" in reason for reason in cut.reasons)
+
+
+def test_cut_goes_into_the_claims_clause_only_past_about_twelve_seconds_and_says_so():
+    cards, words = milei_cut(per_word=520)
+    cut = propose_cut(cards)
+    no = next(w for w in words if w["text"] == "no")
+    assert no["start_ms"] - 400 <= cut.in_ms <= no["start_ms"]  # the pause after "gestión"
+    assert any("CUT INTO THE CLAIM'S CLAUSE" in reason and "durante nuestra gestión" in reason for reason in cut.reasons)
+
+
+def test_cut_in_range_starts_at_the_claims_sentence_without_a_note():
+    cards, words = milei_cut(per_word=250)
+    cut = propose_cut(cards)
+    assert words[0]["start_ms"] - 200 <= cut.in_ms <= words[0]["start_ms"]
+    assert not any("claim's clause" in reason or "CLAUSE" in reason for reason in cut.reasons)
 
 
 def test_cut_view_shifts_every_clock_and_mutes_after_the_out_point():
