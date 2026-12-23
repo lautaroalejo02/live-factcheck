@@ -340,7 +340,7 @@ def print_copy(cards: CardsFile) -> None:
     if included:
         shown = editorial.opening(cards)
         print(f"  opening:     {shown['style']} (editorial.hook_style){'' if cards.editorial.hook else ' (hook: false, no large opening)'}")
-        print(f"  claim:       {editorial.claim_kicker(cards)} «{editorial.headline(cards)}»"
+        print(f"  claim:       {editorial.claim_kicker(cards)} {editorial.OPEN_QUOTE}{editorial.headline(cards)}{editorial.CLOSE_QUOTE}"
               + ("  (editorial.headline)" if cards.editorial.headline.strip() else "  (template)"))
         print(f"  question:    {editorial.hook_question(cards) if cards.editorial.hook_question.strip() else editorial.default_question(cards)}"
               "  (for hook_style: question)")

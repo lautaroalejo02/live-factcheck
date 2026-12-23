@@ -244,7 +244,7 @@ def test_template_headline_is_verbatim_and_attributed():
     assert text and editorial.check_headline(text, CLAIM) is None
     assert editorial.fold(text).startswith("no aumento el desempleo")
     opening = editorial.opening(cards)
-    assert opening["style"] == "claim" and opening["kicker"] == "PÉREZ:" and opening["text"] == f"«{text}»"
+    assert opening["style"] == "claim" and opening["kicker"] == "PÉREZ:" and opening["text"] == f"“{text}”"
 
 
 def test_a_reviewer_headline_that_flips_polarity_is_reported():

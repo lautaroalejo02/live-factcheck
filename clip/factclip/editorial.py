@@ -676,6 +676,11 @@ def question_problem(text: str, *, model: bool = False) -> str | None:
     return None
 
 
+# The display face (Anton) draws « » as small low chevrons that read as "<<" and ">>" at
+# video size; its typographic double quotes are full-height and unmistakable.
+OPEN_QUOTE, CLOSE_QUOTE = "\u201c", "\u201d"
+
+
 def opening(cards: CardsFile) -> dict[str, str]:
     """The opening and the claim bar: {"style", "kicker", "text"}."""
 
@@ -686,7 +691,7 @@ def opening(cards: CardsFile) -> dict[str, str]:
     if not text:
         card = lead_card(cards)
         text = short_text(card.quote, HEADLINE_MAX_CHARS) if card is not None else ""
-    return {"style": "claim", "kicker": claim_kicker(cards), "text": f"«{text}»" if text else ""}
+    return {"style": "claim", "kicker": claim_kicker(cards), "text": f"{OPEN_QUOTE}{text}{CLOSE_QUOTE}" if text else ""}
 
 
 # ---- before/after (A4) and context (A5)
