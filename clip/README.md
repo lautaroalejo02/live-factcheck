@@ -51,6 +51,8 @@ python -m factclip render clip.mp4 clip-factclip/cards.json    # -> final.mp4 (r
 python -m factclip render clip.mp4 clip-factclip/cards.json --draft   # watermarked preview
 ```
 
+When no card is included (nothing checkable came out, or you set every card to `include: false`), `run` stops after review with "nothing rendered: no card to show" and exit code 0, and writes no draft; `render` refuses the same file with exit code 3.
+
 Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Analyze and run also take the speaker context, `--speaker "Nombre"`, `--speaker-role`, `--date` (YYYY-MM-DD; a free-text date is shown but cannot be checked), `--event`, `--country`, `--term-start` and `--context` (see "Speaker context" below), which name the main speaker on the cards, build the hook kicker and tell the checks whose term and which date are meant (with `--item` they default to the queue item's speaker, date and context sentence); `--max-cards N` (findings included by default; about three per 45 s otherwise) and `--min-confidence X` (cards below it are not included by default; 0.75 unless set). `--speaker-short NAME` sets the name on the identity strip (default: the last word of `--speaker`). Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`. `render --voice take.m4a` mixes a recording you made over the fact and context (see "Voice track").
 
 ### Try it with no key
@@ -93,7 +95,7 @@ The first sample is an invented exchange spoken by `say`, in a horizontal (1280x
 ## Stage 1: analyze
 
 1. ffmpeg extracts the audio as 16 kHz mono WAV.
-2. Speech-to-text with word timestamps. `--asr` (or `FILE_ASR_PROVIDER`) picks the engine: `elevenlabs` (the default) is ElevenLabs batch Scribe, paid, with diarization (`backend/src/live_factcheck/providers/elevenlabs_batch.py`; needs `ELEVENLABS_API_KEY`, model `ELEVENLABS_BATCH_MODEL`, default `scribe_v2`, language `ELEVENLABS_LANGUAGE`, default `es`). `local` is Parakeet on this Mac, free, one speaker (see "Local transcription").
+2. Speech-to-text with word timestamps. `--asr` (or `FILE_ASR_PROVIDER`) picks the engine: `elevenlabs` (the default) is ElevenLabs batch Scribe, paid, with diarization (`backend/src/live_factcheck/providers/elevenlabs_batch.py`; needs `ELEVENLABS_API_KEY`, model `ELEVENLABS_BATCH_MODEL`, default `scribe_v2`, language `ELEVENLABS_LANGUAGE`, default `es`). `local` runs on this Mac, free, one speaker: Whisper with the language forced by default, or Parakeet (see "Local transcription").
 3. Words are grouped into turns. A turn breaks on a change of speaker, on a pause of 1.2 s or more, at the end of a sentence once the turn is 8 s long, and in any case at 30 s.
 4. The turns go through the backend's replay path (`Pipeline.iter_fixture`): rolling buffer, triage, claim extraction with the verbatim quote guard, claim cache, fact-check, escalation, and contradiction retrieval. Every live card rule therefore applies here too. A fast `supported` verdict is not shown without escalation. Quotes must be verbatim. Irony, jokes, hypotheticals, and quotations pass through the noise gate and produce no card. Confidence floors apply. Only fact-check cards go into `cards.json`. Rhetoric and contradiction cards are not rendered.
 5. Each card's time range is narrowed from the whole turn to the words of its quote.
@@ -109,36 +111,49 @@ Providers: `--providers auto` (the default) uses the live lanes when `TRIAGE_PRO
 
 ### Local transcription (`--asr local`, free)
 
-`FILE_ASR_PROVIDER=local` or `--asr local` transcribes on the Mac instead of calling ElevenLabs. Engine: [parakeet-mlx](https://github.com/senstella/parakeet-mlx) (Apache-2.0) running NVIDIA's `parakeet-tdt-0.6b-v3` (weights CC-BY-4.0; 25 European languages including Spanish) on Apple Silicon through MLX. Code: `backend/src/live_factcheck/providers/local_asr.py`. It returns the same transcript shape as Scribe (timed words, grouped into turns the same way).
+`FILE_ASR_PROVIDER=local` or `--asr local` transcribes on the Mac instead of calling ElevenLabs. Code: `backend/src/live_factcheck/providers/local_asr.py`. It returns the same transcript shape as Scribe (timed words, grouped into turns the same way). Two engines, both on Apple Silicon through MLX; `local` means `LOCAL_ASR_ENGINE` (default `whisper`), and `--asr whisper` / `--asr parakeet` (or `FILE_ASR_PROVIDER=whisper|parakeet`) pick one directly:
 
-Install once (Apple Silicon only; nothing is imported unless you select it):
+| Engine | What runs | Model | Notes |
+| --- | --- | --- | --- |
+| `whisper` (default) | [mlx-whisper](https://github.com/ml-explore/mlx-examples) 0.4.3 (MIT) | `mlx-community/whisper-large-v3-turbo` (`LOCAL_WHISPER_MODEL`), one 1.61 GB file | Language forced to `ELEVENLABS_LANGUAGE` (`es`), word timestamps, `condition_on_previous_text` off. |
+| `parakeet` | [parakeet-mlx](https://github.com/senstella/parakeet-mlx) 0.8.2 (Apache-2.0) | NVIDIA `parakeet-tdt-0.6b-v3` (`LOCAL_ASR_MODEL`, CC-BY-4.0), one 2.51 GB file | No language parameter; 2.5x faster; drifts into English on real speeches (below). |
+
+Install once (Apple Silicon only; neither package is imported unless its engine is selected):
 
 ```bash
 uv pip install -p backend/.venv/bin/python -e "backend[asr-local]"
 ```
 
-The model downloads on first use: one 2.51 GB file into the Hugging Face cache (`~/.cache/huggingface/hub`; `HF_HOME` moves it, `LOCAL_ASR_CACHE_DIR` overrides it for this tool). `LOCAL_ASR_MODEL` picks another Parakeet MLX checkpoint or a local folder.
+Models download on first use into the Hugging Face cache (`~/.cache/huggingface/hub`; `HF_HOME` moves it, `LOCAL_ASR_CACHE_DIR` overrides it for this tool). Either model setting also takes a local folder. Scout's transcript cache remembers the engine: a cached transcript made by another engine is redone, not reused.
 
-Why this one (checked 2026-12-22 against each project's docs and measured on this machine): word timestamps come out of the model itself (Whisper needs an extra alignment pass), it is maintained (release 0.8.2 on 2026-12-15; mlx-whisper's last release was August 2025), its published Spanish error rates are on par with Whisper large-v3 (FLEURS 3.45 vs 3.12, MLS 4.39 vs 4.89, CoVoST 3.41 vs 4.32, NVIDIA's paper arXiv 2509.14128), and it was three times faster than `mlx-whisper` with `whisper-large-v3-turbo` here. faster-whisper and WhisperX run on the CPU only on a Mac; lightning-whisper-mlx is unmaintained and has no word timestamps.
+**Why Whisper is the default.** Parakeet was first chosen on synthetic `say` speech, where it was faster and more precise in time. On a real speech (102 minutes, Argentine Spanish, one speaker at a lectern, applause and chanting from the chamber; measured 2026-12-22 on an Apple M6 with 32 GB) it switched language on long stretches. It translated rather than transcribed ("Fruit of this, the grand mayor of the empresas were deficitarian"), once went into Italian ("Un cambio di epoca che può resumirse"), and dropped words: 70 words where Whisper heard 261 in one two-minute stretch. A figure-free false claim at 1:06:55 came out as "no aumental disemplay", which no rule can find. What was tried, on 10-, 6- and 2-minute excerpts and then the whole file:
 
-Measured on an Apple M6 with 32 GB (2026-12-22), synthetic Spanish speech from macOS `say` (`clip/samples/make_speech_sample.py`), model already downloaded:
+| | Parakeet (greedy, 120 s chunks) | Parakeet, beam + booster penalizing English words | Parakeet, 30-60 s chunks | Whisper turbo, `es` forced |
+| --- | --- | --- | --- | --- |
+| Sentences with 2+ English function words, minutes 20-30 | 17 of 38 | 0 of 23, but it skipped about a minute of speech | 21-22 (worse) | 0 of 51 |
+| Whole file: sentences with 2+ English function words | 176 of 531 | not run | not run | 0 of 591 |
+| Whole file: words | 7,966 | | | 10,138 |
+| Whole file through `factclip scout`, model cached | 76 s (from the cached run) | | | 186 s (33x real time) |
+| Peak memory footprint (whole file) | not measured on this file (6.6 GB on a synthetic 100-minute one) | | | 5.7 GB with MLX's buffer cache capped at 1 GB (12.5 GB uncapped) |
+| Scout candidates with 2+ English function words | 21 of 58 | | | 0 of 83 |
 
-| File | Parakeet (this tool) | mlx-whisper large-v3-turbo |
-| --- | --- | --- |
-| 2.8 min | 1.9 s | 6.8 s |
-| 28 min | 19.6 s (86x real time), peak memory footprint 6.4 GB | 60.3 s (28x), 6.1 GB |
-| 100.7 min, through `factclip scout` | 68.6 s (88x), 6.6 GB | not run |
-| Figures read back ("dos coma cuatro por ciento", "doscientos once por ciento", "cinco coma siete por ciento", "tres mil cuatrocientos millones de dólares", "del cuarenta y uno al treinta y ocho por ciento") | all correct, as digits: 2,4%, 211%, 5,7%, 3.400 millones, 41 al 38% (one "ocho años" kept as words) | all correct |
-| Same audio with pink noise and echo | one change ("ocho" → "8") | two word errors ("pymes" → "fines", "humildad" → "unidad") |
-| Sentence starts vs. the true times | median 190 ms off, worst 350 ms | median 380 ms, worst 1.1 s |
+parakeet-mlx 0.8.2 has no way to pin the language: `transcribe` takes chunking and a `DecodingConfig`, and the only steering is beam-search word boosting, which is the column above. A hybrid (Parakeet, then Whisper on the drifted sentences) would have had to re-decode 61 spans covering 32% of the file to save about 100 s. It would still keep Parakeet's errors that do not look English ("situation", "pression", "necessitados", dropped words). Whisper alone is simpler and better.
 
-First load including the download took 45 s; later loads take 0.3 s. A synthetic voice is easier than a rally recording: check the first real speeches by ear, especially numbers said fast.
+Figures, checked against the published text of the same speech: Whisper wrote every one of 31 figures in 20 sentences correctly (57%, "7 de cada 10", 5%, 30%, "6 meses", 10%, 300%, 17%, 65%, 20%, 492,9%, 600.000, 137,5%, 25.000 and 45.000 millones de dólares, 32 proyectos, 11 provincias, 60.000 puestos, 20%, 40%, 2.000 millones de dólares, 65%, 6,6%, 3,3%, "más del 10%", 1,5%, 50% de M2, 41.000 millones, 25.000 millones, 57% → 30%, 500%, 1.100%). Two slips elsewhere: "dos puntos y medio" came out "2.5" (now written "2,5", see below), and "17.000% anualizado" lost its "%". A published text is what was prepared, not a recording; listen to the figures in a clip before you publish it.
+
+What the Whisper path adds after decoding:
+
+- Figures split across its word timings are joined back: "5 ,7%" → "5,7%", "30 %" → "30%", "F -16" → "F-16".
+- In Spanish (and other decimal-comma languages) "2.5" becomes "2,5". "2.000" (thousands) is left alone.
+- A decoding loop on crowd noise ("tuiro, tuiro, tuiro, ..." thirty times) keeps one copy when a 1-4 word unit repeats 8 times or more in a row. Real chants in the test speech ("¡Presidente!", "¡Libertad!") repeated at most 7 times and stay.
+
+On the synthetic 2.8-minute sample (`make_speech_sample.py`): Whisper 6.9 s, Parakeet 2.5 s, both with every figure right. Sentence starts are a median 373 ms off the true times for Whisper (worst 1.1 s) and 184 ms for Parakeet (worst 350 ms). Scout's windows start 0.4 s before a sentence and `run` cuts again on word timings, so check the in point in review.
 
 What it does not do:
 
 - **No diarization.** Every word is `speaker_0`. A speech is one speaker, so that is fine; with an interviewer or a debate the turns are not split by who speaks and the cards name one speaker. Use `--asr elevenlabs` when several people talk.
-- **No language parameter.** The model detects the language; the transcript is labeled `ELEVENLABS_LANGUAGE` (`es`). Long stretches in another language come out in that language.
-- Long files are decoded in 120 s chunks with a 15 s overlap (the library merges them); on the 100-minute test every repeated figure survived the chunk joins.
+- A quoted sentence in another language is written in that language ("Make America Great Again"); scout flags such text (see "Scout").
+- Parakeet decodes long files in 120 s chunks with a 15 s overlap; Whisper uses its own 30 s windows over the whole file.
 
 ### Speaker context
 
@@ -538,7 +553,7 @@ $F scout discurso.mp4 --add c7m31,c52m10 ...  # add chosen candidates to the que
 
 What it does:
 
-1. **Transcribes the whole file once**, with the local transcriber by default (`--asr elevenlabs` to pay for diarization). The transcript goes to `<video>-scout/transcript.json` with the file's size and modification time in `transcript.meta.json`; a rerun on the same file reads it (0.3 s on the 100-minute test). `--retranscribe` redoes it, `--transcript FILE` uses yours. A dry run never starts a paid transcription.
+1. **Transcribes the whole file once**, with the local transcriber by default (Whisper with the language forced; `--asr parakeet` for the faster engine, `--asr elevenlabs` to pay for diarization). The transcript goes to `<video>-scout/transcript.json` with the file's size and modification time in `transcript.meta.json` with the engine; a rerun on the same file with the same engine reads it (0.3 s on the 100-minute test), another engine transcribes again. `--retranscribe` redoes it, `--transcript FILE` uses yours. A dry run never starts a paid transcription.
 2. **Splits it into sentences**: at sentence punctuation, a pause of 0.9 s or more, a speaker change, or 60 words.
 3. **Rule pass (free)** scores every sentence (`score_sentence` and `WEIGHTS` in `factclip/scout.py`). Each signal counts once:
 
@@ -550,16 +565,22 @@ What it does:
    | comparison | +1.5 | bajó, creció, aumentó, se redujo, la mitad, el doble, más que, "del 41 al 38" |
    | superlative | +1.5 | récord, nunca, jamás, histórico, por primera vez, el más bajo, el mejor, ningún |
    | money | +1 | pesos, dólares, millones de |
-   | date or period | +1 | a year, a month, trimestre, interanual, "cuando asumimos", "en los últimos diez años" |
+   | date or period | +1 | a year, a month, trimestre, interanual, "cuando asumimos", "en los últimos diez años", "durante nuestra gestión" |
    | claims a result | +1 | logramos, hicimos, inauguramos, recibimos, bajamos |
+   | change in a measure | +2.5 | a named measure (the topics above, plus trabajo, ocupación) within 6 words of a change in the past or perfect tense: "no aumentó el desempleo", "la pobreza bajó", "hemos triplicado el salario". Negation counts ("no aumentó"). Present tense ("suben los salarios") is how doctrine is said and does not count; unaccented "bajo" counts only after the measure ("el desempleo bajo"), since "bajo la pobreza" is the preposition. Not in a question. |
+   | claimed scope (with a change) | +2 | "durante nuestra gestión", "en nuestro gobierno", "desde que asumimos", "en estos dos años", "en 2025", "el año pasado" |
    | question | −3 | "¿...?" |
-   | hypothetical or promise | −3 | si fuera, si me preguntan, haría, vamos a |
+   | hypothetical or promise | −3 | si fuera, si me preguntan, haría, vamos a, sería, habría, estarían, hubiera, "si el progreso técnico generara ..." (si + imperfect subjunctive) |
    | ceremony (only without a figure) | −2 | gracias, buenas tardes, saludar, viva, queridos |
    | reported speech | −1.5 | dicen que, como dijo, algunos dicen |
    | opinion | −1 | creo que, me parece |
    | short (under 6 words) | −1.5 | |
 
-   A sentence is a candidate when it scores at least 3 (`--min-score`) and has at least one of figure, percentage, topic, comparison or superlative. These are keywords, not understanding: irony and quoted claims are what the API pass's noise gate is for.
+   A sentence is a candidate when it scores at least 3 (`--min-score`) and has at least one of figure, percentage, topic, comparison, superlative or a change in a measure. These are keywords, not understanding: irony and quoted claims are what the API pass's noise gate is for.
+
+   The change rules (rules version 2) exist for claims with no figure. In the real 102-minute test speech, "durante nuestra gestión, no sólo que no aumentó el desempleo, sino que además ... aumentó la cantidad de personas que buscan trabajo" (1:06:52; INDEC: 5,7 % → 6,6 %) scored 3.5 under version 1, far below weaker sentences. It now scores 9 and ranks 8th of 83. The change rule fires on 9 of the speech's 591 sentences, so it does not flood the list. The counterfactuals "si el progreso técnico generara desempleo ... sería del 90%" and "habría un desempleo de 90 %" dropped from 7 to 4.
+
+   **Language check.** Every candidate is also checked for text that drifted out of Spanish (`factclip/language.py`): two or more English (or unambiguous Italian) function words that are not also Spanish words ("the", "of", "with", "when"; never "a", "no", "he", "has", "me", "son"), or one that makes up at least 15% of a short sentence. A flagged candidate keeps its rank and gets `language_warning` in `candidates.json`, a "⚠ Language" line in `candidates.md` (plus a count at the top), and "! LANGUAGE" under it in the printed list, with the ids again at the end. Listen to it before running it: its captions and the claim sent to extraction would carry the drifted words. On the old Parakeet transcript of the test speech it flagged 20 of 58 candidates ("Hoy a 30% of commercial exterior from the PBI ..."); on the Whisper transcript, 0 of 83.
 4. **Repeats are grouped**: a candidate that shares at least 60% of its content words with a better one (40% when the figures are the same) is listed under it as "also said at".
 5. **Chequeado matches**: when the queue file exists (`--queue`, default `factclip-queue/queue.json`), a candidate that covers at least 45% of a Chequeado statement's content words (the same test as `--item` linking) is marked and ranked up (+4): it has an independent check. When both `--speaker` and the item's speaker are known, their surnames must agree.
 6. **API pass (optional, capped)**: the top `--cap` candidates (default 25) go through the configured triage (`TRIAGE_PROVIDER`) and, for those triage confirms, the claim extraction (`CHAT_PROVIDER` with `REWRITE_MODEL`, with the speaker context so the claim names who and when). The quote guard applies: a claim's quote must be verbatim. Before any call it prints the plan: "up to N triage call(s) ... up to N claim-extraction call(s) ... at most M call(s) in all". No search and no verdict unless `--check K` (at most 5): each check is the fast check (1-2 searches and an evidence judgment) plus the escalation, about 4 calls; it is preliminary, and `run` checks again. `--no-api` skips the pass; with `TRIAGE_PROVIDER=mock` it is skipped too. Answers are cached in `candidates.json` and reused on a rerun under the same provider configuration, so `--add` after a run costs nothing.
@@ -586,13 +607,14 @@ The rule pass and local transcription cost nothing. The API pass is capped, not 
 | `video`, `duration_ms`, `generated_at` | The file scouted (absolute path) and when. |
 | `transcript`, `asr` | The cached transcript and the engine that made it. |
 | `context` | The speaker context given (`speaker`, `speaker_role`, `date`, `event`, `country`, `term_start`, `note`). |
-| `rules_version`, `min_score`, `sentences` | Rule set version, score floor, sentence count. |
+| `rules_version`, `min_score`, `sentences` | Rule set version (2: change in a measure, claimed scope, wider hypotheticals), score floor, sentence count. |
 | `api` | `mode` (`none` or `live`), `reason` when none, `config` (triage and chat provider/model; cached answers are reused only under the same one), `cap`, `check`, `calls` made per lane, `reused` answers. |
 | `candidates[]` | Ranked list, below. |
 | `.id`, `.rank` | Start-time id (`c7m31`) and position. |
 | `.start_ms`, `.end_ms`, `.text` | The sentence in the source file, verbatim from the transcript. |
 | `.context_before` | The two sentences before it (sent to triage and extraction). |
 | `.score`, `.reasons`, `.figures`, `.topics` | Rule score and why. |
+| `.language_warning` | Empty, or why the sentence looks language-mixed (see "Language check"). Read it before running the candidate. |
 | `.status`, `.status_note` | `rules_only` (not sent), `confirmed` (triage found a verifiable claim), `not_checkable`, `rejected` (noise gate or a question), `error` (a lane failed; the note says why). |
 | `.numerical_or_temporal` | Triage's flag, when it ran. |
 | `.standalone_claim`, `.claims[]` | The claim as extraction wrote it (with who and when), and each `{quote, standalone_claim}`; the sentence itself when no extraction model is set. |
@@ -685,14 +707,13 @@ cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, frami
 cd backend && .venv/bin/python -m pytest              # includes test_elevenlabs_batch.py and test_local_asr.py
 ```
 
-No test calls a vendor or Chequeado. The local transcriber's tests use stand-in models; one real test transcribes a `say` sentence and is skipped unless parakeet-mlx and the downloaded model are present. Scout runs with fake lanes, a fake transcriber and stubbed ffmpeg. The batch Scribe client is tested over `httpx.MockTransport`; discover runs against saved response shapes in `tests/fixtures/chequeado/` through a fake transport and a fake clock; video copy uses fake chat clients. Two tests need Chrome: a real draft render of a generated clip (`test_run.py`, also needs ffmpeg) and a check that scene frames come out the same in any order (`test_timeline.py`); they are skipped when the tools are missing. Every other clip test runs without them.
+No test calls a vendor or Chequeado. The local transcriber's tests use stand-in models; two real tests transcribe a `say` sentence, each skipped unless its package (parakeet-mlx, mlx-whisper) and downloaded model are present. Scout runs with fake lanes, a fake transcriber and stubbed ffmpeg. The batch Scribe client is tested over `httpx.MockTransport`; discover runs against saved response shapes in `tests/fixtures/chequeado/` through a fake transport and a fake clock; video copy uses fake chat clients. Two tests need Chrome: a real draft render of a generated clip (`test_run.py`, also needs ffmpeg) and a check that scene frames come out the same in any order (`test_timeline.py`); they are skipped when the tools are missing. Every other clip test runs without them.
 
 ## Known limits
 
-- Scout's rules are keywords. They miss a claim with no figure, measure or superlative ("bajamos la inflación" scores, "les devolvimos la esperanza" does not) and can rank up a figure in a joke; the API pass (noise gate) and you catch the rest. Sentence boundaries come from ASR punctuation; a run-on without punctuation is cut at pauses or 60 words.
+- Scout's rules are keywords. They miss a claim with no figure, measure, change or superlative ("no aumentó el desempleo durante nuestra gestión" scores, "les devolvimos la esperanza" does not) and can rank up a figure in a joke; the API pass (noise gate) and you catch the rest. The language check is a word list: it does not catch a drift into Spanish-looking nonsense, and it flags a quoted English phrase. Sentence boundaries come from ASR punctuation; a run-on without punctuation is cut at pauses or 60 words.
 - Scout's windows are sentence-aligned, not shot-aligned: a window can start on a cutaway or a reaction shot.
-- The local transcriber was measured on synthetic speech only. Real rallies (crowd noise, applause, fast numbers, Rioplatense pronunciation) are harder; listen to the figures in the clips you publish. It has no diarization.
-- `run` on a clip where no card comes out (for example mock providers on a transcript without `gold`) reaches the renderer with zero cards, which then fails in the cover step. Pre-existing; scout does not change the renderer.
+- The local transcriber was measured on synthetic speech and one real 102-minute speech (Whisper: 31 of 31 checked figures right, against a published text rather than the audio; two slips elsewhere, see "Local transcription"). Rallies with heavier crowd noise and speakers who talk over each other are harder; listen to the figures in the clips you publish. It has no diarization. Whisper's word times are coarser than Parakeet's (median 373 ms off at sentence starts on the sample).
 - The batch Scribe request follows the API reference as read on 2026-12-21. It has not been run against the live API. The reference gives no list of model ids (its examples use `scribe_v2`) and no maximum duration.
 - Turn segmentation and quote timing come from word timestamps. If diarization merges two people, fix `speaker_id` or the times by hand.
 - Findings are shown one at a time. A finding that does not fit a pause plus a still of at most `max_still_s` waits for the out point (with its `excerpt`). Several such findings run back to back there, so a clip with many claims gets long; cut it shorter or drop cards.

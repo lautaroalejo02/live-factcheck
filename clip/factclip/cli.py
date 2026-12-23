@@ -497,7 +497,7 @@ def cmd_review(args: argparse.Namespace) -> int:
 
 def cmd_render(args: argparse.Namespace) -> int:
     from factclip.media import MediaError
-    from factclip.render import RenderRefused, render
+    from factclip.render import NothingToRender, RenderRefused, render
 
     video = Path(args.video)
     cards_path = Path(args.cards)
@@ -514,6 +514,9 @@ def cmd_render(args: argparse.Namespace) -> int:
             voice=Path(args.voice) if getattr(args, "voice", None) else None,
             **motion_kwargs(args),
         )
+    except NothingToRender as exc:
+        print(f"nothing rendered: {exc}", file=sys.stderr)
+        return 3
     except RenderRefused as exc:
         print(f"render refused: {exc}", file=sys.stderr)
         return 3
@@ -601,6 +604,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     if code:
         return code
     cards = load_cards(cards_path)
+    if not cards.included():
+        from factclip.render import NOTHING_TO_RENDER
+
+        print(f"\nnothing rendered: {NOTHING_TO_RENDER}")
+        return 0
     video = analyzed_video(cards, original)
     draft = bool(cards.unreviewed())
     if draft:
@@ -768,6 +776,8 @@ def cmd_scout(args: argparse.Namespace) -> int:
         tag = f"  [Chequeado {c.queue_match.id}: {c.queue_match.rating_label or 'checked'}]" if c.queue_match else ""
         print(f"{c.rank:>2}. [{c.id}] {ms_label(c.start_ms)}  score {c.score:g}  {c.status}{tag}")
         print(f"    «{c.text}»")
+        if c.language_warning:
+            print(f"    ! LANGUAGE: {c.language_warning}")
         if c.standalone_claim and c.standalone_claim != c.text:
             print(f"    claim: {c.standalone_claim}")
         print(f"    why: {'; '.join(c.reasons)}")
@@ -781,6 +791,9 @@ def cmd_scout(args: argparse.Namespace) -> int:
         print(f"    {c.run_command}")
     if len(scout.candidates) > len(shown):
         print(f"... {len(scout.candidates) - len(shown)} more in the files")
+    mixed = [c.id for c in scout.candidates if c.language_warning]
+    if mixed:
+        print(f"\n{len(mixed)} candidate(s) look language-mixed (listen before running them): {', '.join(mixed)}")
     if args.dry_run:
         print("\ndry run: nothing written, no API call made")
         return 0
@@ -877,8 +890,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def pipeline_options(p: argparse.ArgumentParser) -> None:
         p.add_argument("--transcript", help="use this transcript JSON instead of calling speech-to-text")
-        p.add_argument("--asr", choices=["local", "elevenlabs"], default=None,
-                       help="speech-to-text for the clip: local (Parakeet, free, one speaker) or elevenlabs "
+        p.add_argument("--asr", choices=["local", "whisper", "parakeet", "elevenlabs"], default=None,
+                       help="speech-to-text for the clip: local (LOCAL_ASR_ENGINE, default whisper), whisper "
+                            "(Spanish forced, free), parakeet (faster, free, can drift into English) or elevenlabs "
                             "(paid, diarized); default FILE_ASR_PROVIDER, else elevenlabs")
         p.add_argument("--providers", choices=["auto", "mock", "live"], default="auto",
                        help="auto: live lanes when TRIAGE_PROVIDER is not mock (default)")
@@ -1005,8 +1019,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("scout", help="find the checkable moments in a long local video (rules first, capped API)")
     p.add_argument("video", help="local video or audio file of any length")
-    p.add_argument("--asr", choices=["local", "elevenlabs"], default="local",
-                   help="speech-to-text for the whole file: local (free, default) or elevenlabs (paid)")
+    p.add_argument("--asr", choices=["local", "whisper", "parakeet", "elevenlabs"], default="local",
+                   help="speech-to-text for the whole file: local (free, default; LOCAL_ASR_ENGINE, default whisper), "
+                        "whisper, parakeet or elevenlabs (paid)")
     p.add_argument("--transcript", help="use this transcript JSON instead of transcribing")
     p.add_argument("--retranscribe", action="store_true", help="ignore the cached transcript")
     p.add_argument("--workdir", help="where the transcript and candidates go (default: <video>-scout/)")

@@ -68,9 +68,21 @@ def test_render_refuses_unreviewed_unless_draft():
 
 
 def test_dropped_cards_do_not_block_render():
+    data = base(reviewed=True)
+    data["cards"].append({**data["cards"][0], "id": "c2", "reviewed": False, "include": False})
+    cards = CardsFile.model_validate(data)
+    assert [c.id for c in cards.included()] == ["c1"] and cards.unreviewed() == []
+    check_ready(cards, draft=False)  # the dropped, unreviewed c2 does not need review
+
+
+def test_all_cards_dropped_means_nothing_to_render():
+    from factclip.render import NothingToRender
+
     cards = CardsFile.model_validate(base(include=False))
     assert cards.included() == [] and cards.unreviewed() == []
-    check_ready(cards, draft=False)
+    for draft in (False, True):
+        with pytest.raises(NothingToRender):
+            check_ready(cards, draft=draft)
 
 
 def test_advisories_flag_long_text_and_paraphrase():

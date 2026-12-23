@@ -102,12 +102,18 @@ class Settings(BaseSettings):
     # Batch speech-to-text model for the offline clip tool (`clip/`). The API reference
     # lists no enum; its examples use scribe_v2.
     elevenlabs_batch_model: str = "scribe_v2"
-    # Speech-to-text for files in the clip tool: elevenlabs (batch Scribe, paid, diarized)
-    # or local (Parakeet on Apple Silicon, free, one speaker; needs the asr-local extra).
+    # Speech-to-text for files in the clip tool: elevenlabs (batch Scribe, paid, diarized),
+    # local (the LOCAL_ASR_ENGINE below), whisper or parakeet (Apple Silicon, free, one
+    # speaker; need the asr-local extra).
     file_asr_provider: str = "elevenlabs"
-    # Hugging Face id or local folder of the Parakeet MLX model for FILE_ASR_PROVIDER=local.
+    # Engine for FILE_ASR_PROVIDER=local: whisper (language forced, the default) or parakeet
+    # (faster, but drifts into English on real Spanish speeches; see clip/README.md).
+    local_asr_engine: str = "whisper"
+    # Hugging Face id or local folder of the Whisper MLX model for the whisper engine.
+    local_whisper_model: str = "mlx-community/whisper-large-v3-turbo"
+    # Hugging Face id or local folder of the Parakeet MLX model for the parakeet engine.
     local_asr_model: str = "mlx-community/parakeet-tdt-0.6b-v3"
-    # Model cache for FILE_ASR_PROVIDER=local. Empty uses the Hugging Face default (~/.cache/huggingface/hub).
+    # Model cache for the local engines. Empty uses the Hugging Face default (~/.cache/huggingface/hub).
     local_asr_cache_dir: str = ""
     # Empty picks the provider default (pplx-embed-v2-context-0.6b, or
     # sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 for local).

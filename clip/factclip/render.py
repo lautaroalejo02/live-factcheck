@@ -49,6 +49,16 @@ class RenderRefused(RuntimeError):
     pass
 
 
+class NothingToRender(RenderRefused):
+    """No card is included: there is no finding to show, so no video (draft or final) is made."""
+
+
+NOTHING_TO_RENDER = (
+    "no card to show: cards.json has no included card, so there is nothing to put in a video and none was written. "
+    "Set \"include\": true on a card you want, or check another moment."
+)
+
+
 @dataclass
 class RenderStats:
     frames_total: int
@@ -66,6 +76,8 @@ def scene_path() -> Path:
 
 
 def check_ready(cards: CardsFile, *, draft: bool) -> None:
+    if not cards.included():
+        raise NothingToRender(NOTHING_TO_RENDER)
     if draft:
         return
     pending = cards.unreviewed()

@@ -77,6 +77,97 @@ def test_rules_rank_claims_over_filler():
     assert any(r == "question" for r in scores[7].reasons) and scores[7].score < scout.MIN_RULE_SCORE
 
 
+# Sentences from a real 102-minute speech (Whisper transcript, 1 Mar 2026). The first one is a
+# known false claim with no figure (INDEC: unemployment 5.7% -> 6.6%) that rules v1 scored 3.5.
+UNEMPLOYMENT_CLAIM = ("En el caso argentino, pese a lo que repiten los profesionales de la mentira, durante nuestra "
+                      "gestión, no sólo que no aumentó el desempleo, sino que además esto pasó en un contexto donde "
+                      "aumentó la cantidad de personas que buscan trabajo.")
+
+
+@pytest.mark.parametrize("text, scope", [
+    (UNEMPLOYMENT_CLAIM, "durante nuestra gestion"),
+    ("Desde que asumimos, la pobreza bajó.", "desde que asumimos"),
+    ("En nuestro gobierno la inflación cayó todos los meses.", "en nuestro gobierno"),
+    ("Durante 2025 los salarios crecieron por encima de los precios.", "durante 2025"),
+    ("En estos dos años la deuda no aumentó.", "en estos dos anos"),
+])
+def test_a_change_in_a_measure_with_a_claimed_scope_ranks_like_a_figure(text, scope):
+    rule = score_sentence(text)
+    assert rule.substantive and rule.score >= 7.5, rule.reasons
+    assert any(r.startswith("change in a measure") for r in rule.reasons)
+    assert f"claimed scope ({scope})" in rule.reasons
+
+
+def test_change_rules_catch_negation_and_unscoped_changes_but_not_doctrine_or_hypotheticals():
+    negated = score_sentence(UNEMPLOYMENT_CLAIM)
+    assert "change in a measure (negated): aumentó el desempleo" in negated.reasons
+    assert score_sentence("Les cuento que la tasa de desempleo cayó a pesar de que aumentó la oferta.").score >= 5.5
+    assert score_sentence("Digamos, qué alergia le tienen a los datos, el desempleo bajó.").score >= 5.5
+    # Present tense is how doctrine is said: no change claim, stays under the floor.
+    doctrine = score_sentence("En definitiva, suben los salarios y los precios son más bajos, se consume más y el bienestar aumenta.")
+    assert doctrine.score < scout.MIN_RULE_SCORE and not any(r.startswith("change") for r in doctrine.reasons)
+    # "bajo" without its accent is the preposition unless it follows the measure.
+    under = score_sentence("Querían meter siete de cada diez bajo la pobreza.")
+    assert not any(r.startswith("change") for r in under.reasons)
+    assert any(r.startswith("change") for r in score_sentence("El desempleo bajo en todo el país.").reasons)
+    # Counterfactuals with a figure lose their points (rules v1 scored both 7.0).
+    for text in ("Miren los números y se darán cuenta que si el progreso técnico generara desempleo, esa lógica "
+                 "luego de la revolución industrial implica que el desempleo en el mundo sería del 90%.",
+                 "Por ende, habría un desempleo de 90 % y ustedes estarían al duplicar los votos."):
+        rule = score_sentence(text)
+        assert any(r.startswith("hypothetical") for r in rule.reasons) and rule.score <= 4.0
+    # Opinion and slogans without a measure and a change stay out.
+    assert score_sentence("Les devolvimos la esperanza a los argentinos.").score < scout.MIN_RULE_SCORE
+    assert score_sentence("Si para eso hay que trabajar, trabajamos.").score < scout.MIN_RULE_SCORE
+
+
+def test_the_unemployment_claim_outranks_generic_sentences_in_a_run(video):
+    turns, cursor = [], 1000
+    filler = ["Ahora pasemos al análisis de la eficiencia económica.",
+              "Una de las grandes mentiras que nos han inculcado es que abrir la economía perderá puestos de trabajo.",
+              UNEMPLOYMENT_CLAIM,
+              "En definitiva, suben los salarios y los precios son más bajos, se consume más y el bienestar aumenta.",
+              "Ganan 48 millones de argentinos y pierden unos pocos."]
+    for index, text in enumerate(filler, start=1):
+        turns.append(Turn(utterance_id=f"t{index}", start_ms=cursor, end_ms=cursor + 6000, text=text))
+        cursor += 6700
+    transcript = Transcript(language="es", source="test", turns=turns, duration_ms=cursor + 1000)
+    result = asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
+                                   transcript=transcript, transcript_label="t.json", log=lambda *_: None))
+    assert result.candidates[0].text == UNEMPLOYMENT_CLAIM
+
+
+def test_language_guard_flags_drifted_text_and_passes_spanish(video, tmp_path):
+    from factclip.language import language_warning
+
+    drifted = [
+        "Hoy a 30% of commercial exterior from the PBI, when we have one of the triple, circa del 93%.",
+        "…ahorrándole 2.000 millones de dollars a year to the society sin afectar la qualidad.",
+        "In esta línea logramos eliminar in tan solo seis meses el déficit cuasi fiscal.",
+    ]
+    for text in drifted:
+        assert language_warning(text).startswith("looks language-mixed"), text
+    spanish = [
+        "Hoy tenemos un 30% de comercio exterior sobre el PBI, cuando deberíamos tener uno del triple, cerca del 93%.",
+        "Esto no es solo un acuerdo entre el presidente Trump y el presidente Milei.",
+        "No he dicho que me son indiferentes; a mí no me fue mal, sin duda.",
+        "Los F-16 ya custodian nuestro espacio aéreo.",
+    ]
+    for text in spanish:
+        assert language_warning(text) == "", text
+    turns = [Turn(utterance_id="t1", start_ms=1000, end_ms=7000, text=drifted[0]),
+             Turn(utterance_id="t2", start_ms=8000, end_ms=14000, text="Durante 2024 redujimos en un 30% el gasto primario del Estado Nacional.")]
+    transcript = Transcript(language="es", source="test", turns=turns, duration_ms=20000)
+    result = asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
+                                   transcript=transcript, transcript_label="t.json", log=lambda *_: None))
+    flags = {c.text: c.language_warning for c in result.candidates}
+    assert flags[drifted[0]] and flags["Durante 2024 redujimos en un 30% el gasto primario del Estado Nacional."] == ""
+    md = video.with_name("discurso-scout").joinpath("candidates.md").read_text(encoding="utf-8")
+    assert "look language-mixed" in md and "⚠ Language:" in md
+    saved = load_scout(video.with_name("discurso-scout") / "candidates.json")
+    assert any(c.language_warning for c in saved.candidates)
+
+
 def test_figures_said_in_words_and_digits():
     assert figures_in("bajó al cinco coma siete por ciento") == ["cinco coma siete por ciento"]
     assert figures_in("era del doscientos once por ciento en 2023") == ["doscientos once por ciento"]
@@ -302,7 +393,7 @@ def test_transcript_is_cached_next_to_the_file(video, monkeypatch):
     monkeypatch.setattr("factclip.media.extract_audio", lambda src, out: Path(out))
     first = asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
                                   transcriber=FakeTranscriber(), log=lambda *_: None))
-    assert len(calls) == 1 and first.asr.startswith("local parakeet-mlx")
+    assert len(calls) == 1 and first.asr.startswith("local mlx-whisper")
     asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
                           transcriber=FakeTranscriber(), log=lambda *_: None))
     assert len(calls) == 1  # cached
@@ -310,6 +401,12 @@ def test_transcript_is_cached_next_to_the_file(video, monkeypatch):
     asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
                           transcriber=FakeTranscriber(), log=lambda *_: None))
     assert len(calls) == 2  # the file changed
+    second = asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
+                                   asr="parakeet", transcriber=FakeTranscriber(), log=lambda *_: None))
+    assert len(calls) == 3 and second.asr.startswith("local parakeet-mlx")  # another engine: not the cached one
+    asyncio.run(run_scout(video, settings=Settings(), context=CONTEXT, options=ScoutOptions(api=False),
+                          asr="parakeet", transcriber=FakeTranscriber(), log=lambda *_: None))
+    assert len(calls) == 3
 
 
 # --- queue ------------------------------------------------------------------------------
@@ -407,7 +504,7 @@ def test_cli_scout_no_api_and_sources(video, tmp_path, capsys):
                      "--queue", str(tmp_path / "none.json")])
     assert code == 0
     printed = capsys.readouterr().out
-    assert "factclip run" in printed and "wrote" in printed
+    assert "factclip run" in printed and "wrote" in printed and "language-mixed" not in printed
     assert cli.main(["scout", str(video), "--check", "2", "--no-api"]) == 2
     assert cli.main(["sources", "casarosada"]) == 0
     assert "CONFIRMED on the site" in capsys.readouterr().out

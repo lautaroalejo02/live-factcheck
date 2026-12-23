@@ -219,7 +219,7 @@ def build_cards(
 
 
 async def transcribe(video: Path, settings: Settings, asr: str | None = None) -> Transcript:
-    """Speech-to-text for a local file. `asr` (local | elevenlabs) overrides FILE_ASR_PROVIDER."""
+    """Speech-to-text for a local file. `asr` (local | whisper | parakeet | elevenlabs) overrides FILE_ASR_PROVIDER."""
 
     with tempfile.TemporaryDirectory(prefix="factclip-") as tmp:
         audio = extract_audio(video, Path(tmp) / "audio.wav")

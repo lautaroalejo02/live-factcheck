@@ -176,3 +176,37 @@ def test_run_with_a_trim_renders_a_real_draft(tmp_path):
         check=True, capture_output=True, text=True,
     ).stdout)
     assert duration > 3.5
+
+
+def test_run_with_no_card_exits_cleanly_without_a_draft(stubbed, tmp_path, capsys):
+    """A transcript where nothing comes out (mock providers, no gold) used to crash in the cover step."""
+
+    original, rendered = stubbed
+    transcript = tmp_path / "transcript.json"
+    transcript.write_text(json.dumps({
+        "format": "factclip-transcript@1", "language": "es", "speakers": {"speaker_1": ""},
+        "turns": [{"utterance_id": "t1", "speaker_id": "speaker_1", "start_ms": 500, "end_ms": 2500,
+                   "text": "Buenas tardes a todos."}],
+    }), encoding="utf-8")
+    workdir = tmp_path / "work"
+    code = cli.main(["run", str(original), "--transcript", str(transcript), "--providers", "mock", "--workdir", str(workdir)])
+    assert code == 0
+    assert rendered == [] and not (workdir / "draft.mp4").exists() and not (workdir / "final.mp4").exists()
+    assert "nothing rendered: no card to show" in capsys.readouterr().out
+
+
+def test_render_with_no_included_card_is_refused_before_any_work(tmp_path, capsys):
+    from factclip.cards import CardsFile
+    from factclip.render import NothingToRender, check_ready
+
+    empty = CardsFile.model_validate({"video": {"width": 1280, "height": 720, "duration_ms": 6000}, "cards": [], "transcript": []})
+    for draft in (True, False):
+        with pytest.raises(NothingToRender, match="no card to show"):
+            check_ready(empty, draft=draft)
+    cards_path = tmp_path / "cards.json"
+    cards_path.write_text(empty.model_dump_json(), encoding="utf-8")
+    out = tmp_path / "draft.mp4"
+    # Refused before probing the video (there is none here), so no draft and no traceback.
+    code = cli.main(["render", str(tmp_path / "missing.mp4"), str(cards_path), "--draft", "-o", str(out)])
+    assert code == 3 and not out.exists()
+    assert "nothing rendered: no card to show" in capsys.readouterr().err
