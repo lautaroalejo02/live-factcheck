@@ -3,10 +3,14 @@
 A real draft opened on "Trabajo.", the tail of the sentence before the claim, and
 ended after the verdict on "El análisis es muy simple: cuando". The cut fixes both:
 
-- **In point**: the start of the sentence that leads into the lead claim, or of the
-  clause inside it that does, never on a word that ends a previous sentence. The
-  earliest such start that still puts the verdict by `VERDICT_TARGET_MS` wins; when
-  none does, the clause closest to the claim.
+- **In point**: the start of the sentence that leads into the lead claim, or of a
+  clause inside it, never on a word that ends a previous sentence, and never inside the
+  claim's own clause with its subject and time frame ("durante nuestra gestión no solo
+  que no aumentó…": starting at "no solo" loses who and when). The verdict should land
+  in `VERDICT_RANGE_MS` (7 to 11 s): the earliest start that does wins, else the claim's
+  clause even if the verdict lands a little later. Only when the claim's clause would put
+  the verdict past `VERDICT_HARD_MS` (about 12 s) does the cut start inside it, and the
+  reasons say so.
 - **Out point**: the end of the claim's sentence. A long run-on sentence ends at the
   first clause end after the claim instead. A following clause that qualifies the
   claim ("pero", "salvo", "sino", ... or the "sino" a "no solo" waits for) is kept,
@@ -36,7 +40,9 @@ PRE_ROLL_MS = 120  # room before the first word
 POST_ROLL_MS = 150  # room after the last word
 GAP_GUARD_MS = 30  # never start inside the previous word
 HANDLE_MS = 70  # never end this close before the next word
-VERDICT_TARGET_MS = 10_000  # the verdict should land by about 7-10 s
+VERDICT_RANGE_MS = (7_000, 11_000)  # where the verdict should land: a soft range
+VERDICT_HARD_MS = 12_000  # past this, the cut may start inside the claim's clause
+VERDICT_TARGET_MS = VERDICT_RANGE_MS[1]
 RUN_ON_MS = 6_000  # a sentence that goes on this long after the claim ends at a clause
 TOTAL_TARGET_MS = (18_000, 25_000)
 
@@ -105,6 +111,44 @@ def _core_start(words: list[W], q0: int, q1: int, cards: CardsFile) -> int:
         if k == len(head):
             return i
     return q0
+
+
+# A clause that only sets the claim's subject or time frame belongs to the claim: "durante
+# nuestra gestión," before "no solo que no aumentó el desempleo".
+_FRAME = re.compile(
+    r"^(?:durante|desde|en|con|bajo|a lo largo|hasta|entre|hoy|ahora|este|esta|estos|estas|nuestro|nuestra|"
+    r"nuestros|nuestras|mi|mis|nosotros|yo|el gobierno|la gestión|el año|los últimos|las últimas)\b"
+    r"|\b(?:gestión|gobierno|mandato|administración)\b"
+)
+FRAME_MAX_WORDS = 8
+
+
+def _punct_break(prev: W, word: W) -> bool:
+    """A clause boundary the speaker marked (sentence end, punctuation, a speaker change); a pause alone is not."""
+
+    return _sentence_break(prev, word) or bool(_CLAUSE_END.search(prev.text))
+
+
+def _claim_clause_start(words: list[W], sentence: int, core: int) -> int:
+    """First word of the claim's own clause, with the subject and time frame that open it.
+
+    Walks back from the core to the last marked clause boundary (a pause inside a phrase
+    does not count), then over preceding short clauses that only set the frame
+    ("durante nuestra gestión,"), never over a qualifier ("pese a lo que dicen,")."""
+
+    start = core
+    while start > sentence and not _punct_break(words[start - 1], words[start]):
+        start -= 1
+    while start > sentence:
+        prev = start - 1
+        while prev > sentence and not _punct_break(words[prev - 1], words[prev]):
+            prev -= 1
+        text = " ".join(_bare(w.text) for w in words[prev:start])
+        if start - prev > FRAME_MAX_WORDS or _starts_with_qualifier(words, prev) or text.startswith("pese") \
+                or not _FRAME.search(text):
+            break
+        start = prev
+    return start
 
 
 def _starts_with_qualifier(words: list[W], index: int) -> str:
@@ -191,13 +235,17 @@ def propose_cut(cards: CardsFile) -> Cut | None:
     sentence = q0
     while sentence > 0 and not _sentence_break(words[sentence - 1], words[sentence]):
         sentence -= 1
-    # A clause inside the quote may open the video too, never past the clause with the claim's
-    # core (where the headline starts): "Pese a lo que dicen los críticos," can go, "no aumentó" cannot.
+    # A clause inside the quote may open the video too, but not past the claim's own clause
+    # (its subject and time frame included): "Pese a lo que dicen los críticos," can go,
+    # "durante nuestra gestión" cannot, unless the verdict would land past VERDICT_HARD_MS.
     core = _core_start(words, q0, q1, cards)
+    claim_start = _claim_clause_start(words, sentence, core)
     latest = core
-    while latest > q0 and not _clause_break(words[latest - 1], words[latest]):
+    while latest > claim_start and not _clause_break(words[latest - 1], words[latest]):
         latest -= 1
-    candidates = [i for i in range(sentence, latest + 1) if i == sentence or _clause_break(words[i - 1], words[i])]
+
+    def starts(first: int, last: int) -> list[int]:
+        return [i for i in range(first, last + 1) if i == sentence or i == claim_start or _clause_break(words[i - 1], words[i])]
 
     def in_for(index: int) -> int:
         start = words[index].start - PRE_ROLL_MS
@@ -206,24 +254,46 @@ def propose_cut(cards: CardsFile) -> Cut | None:
         return max(0, min(start, words[index].start))
 
     verdict_ms = out_ms + round(4 * 1000 / FPS)
-    chosen = next((i for i in candidates if verdict_ms - in_for(i) <= VERDICT_TARGET_MS), candidates[-1])
+
+    def lands(index: int) -> float:
+        return (verdict_ms - in_for(index)) / 1000
+
+    soft = VERDICT_RANGE_MS[1]
+    outer = starts(sentence, claim_start)  # never inside the claim's clause
+    chosen = next((i for i in outer if verdict_ms - in_for(i) <= soft), claim_start)
+    into_clause = False
+    if verdict_ms - in_for(chosen) > VERDICT_HARD_MS:
+        inner = [i for i in starts(claim_start, latest) if i > claim_start]
+        if inner:
+            chosen = next((i for i in inner if verdict_ms - in_for(i) <= soft), inner[-1])
+            into_clause = True
     in_ms = in_for(chosen)
-    lead_in = "the sentence" if chosen == sentence else "the clause"
+    lead_in = "the sentence" if chosen == sentence else ("the claim's clause" if chosen == claim_start else "the clause")
     dropped_before = _snippet(words, 0, chosen, tail=True) if chosen > 0 else ""
     why_in = f"in at {in_ms / 1000:.2f} s: the start of {lead_in} that leads into the claim (\"{_snippet(words, chosen, q1 + 1)}\")"
     if dropped_before:
         why_in += f"; cut before it: \"{dropped_before}\""
     reasons.insert(0, why_in)
-    if chosen > q0:
+    if chosen > q0 and not into_clause:
         reasons.append(f"in: starts inside the quote, after its lead-in \"{_snippet(words, q0, chosen, tail=True)}\"; "
                        "the export caption keeps the full quote")
-    if chosen != sentence:
+    if chosen != sentence and not into_clause:
         reasons.append(f"in: starting at the sentence (\"{_snippet(words, sentence, q0 + 1)}\") would put the verdict at "
-                       f"{(verdict_ms - in_for(sentence)) / 1000:.1f} s, past the {VERDICT_TARGET_MS / 1000:.0f} s target; "
-                       f"move in_ms to {in_for(sentence)} to keep it")
-    if verdict_ms - in_ms > VERDICT_TARGET_MS:
-        reasons.append(f"the verdict lands at about {(verdict_ms - in_ms) / 1000:.1f} s even from the claim's clause, "
-                       f"past the {VERDICT_TARGET_MS / 1000:.0f} s target")
+                       f"{lands(sentence):.1f} s, past the {soft / 1000:.0f} s soft target; move in_ms to {in_for(sentence)} "
+                       "to keep it")
+    if into_clause:
+        reasons.append(f"in: CUT INTO THE CLAIM'S CLAUSE: from its start (\"{_snippet(words, claim_start, min(q1 + 1, core + 4))}\") the "
+                       f"verdict would land at {lands(claim_start):.1f} s, past about {VERDICT_HARD_MS / 1000:.0f} s, so the "
+                       f"video starts at \"{_snippet(words, chosen, q1 + 1, limit=5)}\" and drops "
+                       f"\"{_snippet(words, claim_start, chosen)}\"; check the subject and the time frame still read, or "
+                       f"move in_ms to {in_for(claim_start)}")
+    elif chosen == claim_start and lands(chosen) * 1000 > soft:
+        reasons.append(f"in: kept the claim's clause with its subject and time frame (\"{_snippet(words, claim_start, min(q1 + 1, core + 4))}\"): "
+                       f"the verdict lands at {lands(chosen):.1f} s, a little past the {VERDICT_RANGE_MS[0] / 1000:.0f}-"
+                       f"{soft / 1000:.0f} s range, rather than starting mid-clause")
+    if lands(chosen) * 1000 > VERDICT_HARD_MS:
+        reasons.append(f"the verdict lands at about {lands(chosen):.1f} s even from the claim's core, "
+                       f"past the {soft / 1000:.0f} s target")
     if chosen == 0 and words[0].start < 200 and words[0].text[:1].islower():
         reasons.append("the clip itself may start mid-sentence (the first word is lowercase at 0 s): check the opening words")
     return Cut(in_ms=in_ms, out_ms=out_ms, card=card.id, kept_clause=kept, reasons=reasons,

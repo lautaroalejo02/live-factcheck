@@ -266,6 +266,12 @@ def print_review(cards: CardsFile, video: Path | None = None) -> None:
             problem = editorial.before_after_problem(card)
             if problem:
                 print(f"  before/after: {problem}")
+            if card.fact_variant:
+                print(f"  variant:     {card.fact_variant} (by rule: a spoken figure -> said_vs_data; a change without one -> before_after)")
+            if card.before_after is not None and card.before_after.baseline:
+                print(f"  baseline:    {card.before_after.baseline}")
+            if card.before_after is not None and card.before_after.needs_confirmation:
+                print("  CONFIRM:     the evidence dates a value differently: " + " | ".join(card.before_after.alternatives))
             context = editorial.context_line(card)
             if context:
                 print(f"  context:     {context}  (later data, never the basis of the verdict; empty `context_beat.text` turns it off)")
@@ -334,7 +340,7 @@ def print_copy(cards: CardsFile) -> None:
     if included:
         shown = editorial.opening(cards)
         print(f"  opening:     {shown['style']} (editorial.hook_style){'' if cards.editorial.hook else ' (hook: false, no large opening)'}")
-        print(f"  claim:       {editorial.claim_kicker(cards)} «{editorial.headline(cards)}»"
+        print(f"  claim:       {editorial.claim_kicker(cards)} {editorial.OPEN_QUOTE}{editorial.headline(cards)}{editorial.CLOSE_QUOTE}"
               + ("  (editorial.headline)" if cards.editorial.headline.strip() else "  (template)"))
         print(f"  question:    {editorial.hook_question(cards) if cards.editorial.hook_question.strip() else editorial.default_question(cards)}"
               "  (for hook_style: question)")

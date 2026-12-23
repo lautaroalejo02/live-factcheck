@@ -52,9 +52,9 @@ from live_factcheck.session import services_from_lanes
 from live_factcheck.statement_context import StatementContext, parse_statement_date
 
 from live_factcheck.protocol import SourceLink
-from live_factcheck.providers.primary_source import PrimarySourceResolver
+from live_factcheck.providers.primary_source import PrimarySourceResolver, institution_named, on_primary_domain, parse_evidence
 
-from factclip.cards import Card, CardsFile, ClipContext, PrimarySource, Source, VideoInfo, source_name
+from factclip.cards import Card, CardsFile, ClipContext, EvidenceSnippet, PrimarySource, Source, VideoInfo, source_name
 from factclip.cut import propose_cut
 from factclip.editorial import prefill_compare
 from factclip.media import MediaInfo, extract_audio, probe
@@ -140,7 +140,23 @@ def card_from_alert(alert: AlertCard, turns: dict[str, Turn], index: int, eviden
         escalated=alert.escalated,
         utterance_id=alert.utterance_id,
         evidence_dates=evidence_dates(evidence),
+        evidence=evidence_snippets(evidence),
     )
+
+
+SNIPPET_MAX_CHARS = 1500
+
+
+def evidence_snippets(evidence: str) -> list[EvidenceSnippet]:
+    """The rendered evidence back as snippets, kept on the card so the before/after candidates
+    can be read again from cards.json without a vendor call."""
+
+    return [
+        EvidenceSnippet(n=item.index, title=item.title, url=item.url, date=item.date,
+                        text=" ".join(item.snippet.split())[:SNIPPET_MAX_CHARS])
+        for item in parse_evidence(evidence)
+        if item.index >= 1
+    ]
 
 
 async def run_pipeline(
@@ -286,6 +302,8 @@ async def analyze(
             resolver = PrimarySourceResolver() if chosen == "mock" else PrimarySourceResolver.from_settings(settings)
         warnings.extend(await attach_primary_sources(cards, resolver, evidence))
         cards.providers["primary_source"] = primary_summary(resolver)
+        if resolver.search is not None:
+            warnings.extend(await follow_up_missing_values(cards, resolver))
     return AnalyzeResult(cards=cards, transcript=transcript, warnings=warnings)
 
 
@@ -319,6 +337,41 @@ async def attach_primary_sources(cards: CardsFile, resolver: PrimarySourceResolv
             {**found.model_dump(exclude={"cited_via"}), "method": found.method}
         )
         card.intermediaries = [Source(name=source_name(link.url, link.title), url=link.url, title=link.title) for link in found.cited_via]
+        return None
+
+    results = await asyncio.gather(*(one(card) for card in cards.cards))
+    return [warning for warning in results if warning]
+
+
+async def follow_up_missing_values(cards: CardsFile, resolver: PrimarySourceResolver) -> list[str]:
+    """Mutates `cards`: for a before/after card whose evidence lacks one of the two values while
+    its producer is known, ONE search restricted to the producer's domains for the missing
+    period's figure (`datapoints.missing_period`). Results on that domain join `card.evidence`
+    as `followup` snippets; nothing else changes. Analysis time only: render never searches."""
+
+    from factclip.datapoints import display_period, missing_period
+
+    async def one(card: Card) -> str | None:
+        wanted = missing_period(card, cards.context)
+        if wanted is None or card.primary_source is None:
+            return None
+        period, query = wanted
+        institution = institution_named(card.primary_source.name)
+        if institution is None:
+            return None
+        try:
+            found = await resolver.search_domains(query, institution)
+        except Exception as exc:  # the follow-up is an addition; it must not lose the analysis
+            return f"{card.id}: follow-up search for {display_period(period)} failed ({type(exc).__name__})"
+        kept = [item for item in found or [] if on_primary_domain(item.url, institution, resolver.policy)]
+        next_n = max((s.n for s in card.evidence), default=0) + 1
+        for offset, item in enumerate(kept):
+            card.evidence.append(EvidenceSnippet(n=next_n + offset, title=item.title, url=item.url, date=item.date,
+                                                 text=" ".join(item.snippet.split())[:SNIPPET_MAX_CHARS], origin="followup"))
+        card.primary_source.notes.append(
+            f"follow-up search for the missing {display_period(period)} value ({query!r}): "
+            + (f"{len(kept)} result(s) on {', '.join(institution.domains)}" if found is not None else "could not run")
+        )
         return None
 
     results = await asyncio.gather(*(one(card) for card in cards.cards))

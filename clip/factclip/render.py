@@ -75,6 +75,14 @@ def check_ready(cards: CardsFile, *, draft: bool) -> None:
             f"cards not reviewed: {ids}. Read them (factclip review), fix or drop what is wrong, "
             "set \"reviewed\": true, or render a watermarked draft with --draft."
         )
+    unconfirmed = [card for card in cards.included() if card.before_after is not None and card.before_after.needs_confirmation]
+    if unconfirmed:
+        ids = ", ".join(card.id for card in unconfirmed)
+        raise RenderRefused(
+            f"before/after needs confirmation: {ids}. The evidence dates a value differently in different snippets "
+            "(see before_after.alternatives): open the primary document, fix the periods if needed and set "
+            "\"needs_confirmation\": false, or render a draft with --draft."
+        )
     unsourced = cards.unsourced()
     if unsourced:
         ids = ", ".join(card.id for card in unsourced)

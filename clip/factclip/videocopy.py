@@ -36,7 +36,16 @@ from live_factcheck.providers.primary_source import Period, fold, parse_period, 
 from live_factcheck.providers.text_completion import AnthropicCompleter, ChatCompletionsCompleter, completer_for
 
 from factclip import editorial
-from factclip.cards import BeforeAfter, Card, CardsFile, Compare, ContextBeat, Point
+from factclip.cards import BeforeAfter, Card, CardsFile, ClipContext, Compare, ContextBeat
+from factclip.datapoints import (
+    MEASURE_LABELS,
+    Candidate,
+    before_after_from,
+    display_period,
+    extract_candidates,
+    fact_variant,
+    resolve_pair,
+)
 from factclip.editorial import (
     FACT_LINE_CHARS,
     FACT_MAX_CHARS,
@@ -94,19 +103,23 @@ COPY_SYSTEM = (
     "fuentes de esa misma tarjeta; no cambies el veredicto, no lo repitas como etiqueta y no agregues matices "
     "nuevos. Si un matiz imprescindible no entra, escribilo igual: una persona lo revisa. "
     "topic: el tema en hasta 4 palabras y 22 caracteres, por ejemplo \"Casas entregadas\" o \"Inflación de 2024\". "
-    "compare: solo si la explicación o las fuentes de la tarjeta traen las dos cifras, la que dijo el orador y la "
-    "del dato, en la misma unidad, lugar, población y período, y cada cifra escrita al estilo argentino (coma "
-    "decimal) ocupa como máximo 5 caracteres: "
+    "Cada tarjeta trae \"variante\", que ya decidió el sistema; completá solo la que corresponde y dejá la otra "
+    "en null. variante \"cifra_dicha\" (el orador dijo una cifra): compare, solo si la explicación o las fuentes "
+    "traen la cifra del dato en la misma unidad, lugar, población y período que la que dijo el orador, y cada "
+    "cifra escrita al estilo argentino (coma decimal) ocupa como máximo 5 caracteres: "
     '{"said":2,"data":4.8,"unit":"%","period":"2024","source":"nombre exacto de una de sus fuentes"}; '
-    "period en hasta 12 caracteres; si falta algo o las cifras no son comparables, null. "
-    "before_after: cuando la afirmación no trae una cifra pero la evidencia da el mismo indicador en dos "
-    "momentos (por ejemplo la desocupación al empezar y al final del período), los dos valores con su período: "
-    '{"label":"desempleo","unit":"%","source":"INDEC","before":{"period":"3.er trim. 2023","value":5.7},'
-    '"after":{"period":"3.er trim. 2025","value":6.6}}; '
-    "cada valor y cada período tienen que estar escritos en la explicación o en las fuentes de esa tarjeta, con la "
-    "misma precisión (si dicen trimestre, trimestre: \"3.er trim. 2025\", nunca solo \"2025\"); period en hasta 16 "
-    "caracteres; source es el productor del dato o una de sus fuentes; si no hay dos valores comparables, null. "
-    "Si usás before_after, no uses compare. "
+    "said es la cifra que dijo el orador, tal como está en la cita; period en hasta 12 caracteres; si falta algo, "
+    "null; before_after: null. "
+    "variante \"antes_despues\" (la afirmación habla de un cambio, o de que algo no cambió, sin decir una cifra): "
+    "compare: null, y before_after elige entre \"candidatos\", los pares de valor y período que el sistema leyó "
+    "en la evidencia: "
+    '{"before":"p1","after":"p3","label":"el desempleo"}; '
+    "before y after son ids de candidatos del mismo indicador y la misma unidad que la afirmación (no mezcles, por "
+    "ejemplo, la tasa de actividad con la de desocupación); after es el dato más reciente anterior a la "
+    "declaración; before es el punto de partida que pide la afirmación (para \"durante nuestra gestión\", el "
+    "último período al inicio del mandato o antes); label nombra el indicador en hasta 24 caracteres, sin cifras; "
+    "nunca escribas valores ni períodos: solo ids; si ningún par sirve, null. "
+    "variante \"un_dato\": compare y before_after en null. "
     "context: opcional, una sola línea corta que responde la objeción obvia o da un dato posterior a la "
     "declaración, siempre rotulada: "
     '{"label":"DESPUÉS","text":"8,3% (3.er trim. 2026)"}; '
@@ -466,9 +479,28 @@ def copy_system(cards: CardsFile) -> str:
     return COPY_SYSTEM + (COPY_DATE_RULE if cards.context.date.strip() else "")
 
 
-def copy_request(cards: CardsFile, lead_id: str) -> str:
+VARIANT_NAMES = {"said_vs_data": "cifra_dicha", "before_after": "antes_despues", "single": "un_dato"}
+
+
+def candidates_payload(candidates: list[Candidate]) -> list[dict]:
+    """The before/after candidates as the model sees them: ids to choose, nothing to copy."""
+
+    return [
+        {
+            "id": c.id,
+            "valor": editorial.value_text(c.value, c.unit),
+            "periodo": display_period(c.period),
+            "indicador": MEASURE_LABELS.get(c.measure, ""),
+            "fuentes": len(c.snippets),
+        }
+        for c in candidates
+    ]
+
+
+def copy_request(cards: CardsFile, lead_id: str, extracted: dict[str, tuple] | None = None) -> str:
     items = []
     for card in cards.cards:
+        variant = card.fact_variant or fact_variant(card)
         items.append(
             {
                 "id": card.id,
@@ -478,8 +510,12 @@ def copy_request(cards: CardsFile, lead_id: str) -> str:
                 "afirmacion": card.claim,
                 "explicacion": card.pipeline_explanation or card.explanation,
                 "fuentes": [{"nombre": s.name, "titulo": s.title} for s in card.sources],
+                "variante": VARIANT_NAMES.get(variant, "un_dato"),
             }
         )
+        if variant == "before_after":
+            candidates = (extracted or {}).get(card.id) or extract_candidates(card)
+            items[-1]["candidatos"] = candidates_payload(candidates[0])
         primary = card.primary_source
         if primary is not None and primary.name.strip():
             items[-1]["fuente_primaria"] = {
@@ -528,12 +564,50 @@ def _fallback(card: Card, reason: str) -> None:
 COPY_ATTEMPTS = 2
 
 
+def apply_before_after(card: Card, context: ClipContext, choice: object, extracted: tuple, method: str) -> str:
+    """Sets `card.before_after` from the candidates (or leaves the single fact). Returns the note."""
+
+    label = ""
+    if isinstance(choice, dict):
+        label = " ".join(str(choice.get("label") or "").split())
+        if label and (unbacked(label, evidence_text(card)) or len(label) > 24):
+            label = ""
+    result = resolve_pair(card, context, choice if isinstance(choice, dict) else None, extracted)
+    ba = before_after_from(result, card, label) if result.problem is None else None
+    problem = result.problem
+    if ba is not None:
+        ba.method = method
+        shown = editorial.value_text
+        for point in (ba.before, ba.after):
+            if len(shown(point.value, ba.unit)) > editorial.BA_VALUE_MAX_CHARS:
+                problem = f"value {shown(point.value, ba.unit)!r} is over {editorial.BA_VALUE_MAX_CHARS} characters on screen"
+        if ba.problem():
+            problem = ba.problem()
+    if ba is None or problem:
+        card.before_after = None
+        extra = "; ".join(result.notes)
+        return f"before/after not possible ({problem or 'no source to credit'}); single fact shown" + (f"; {extra}" if extra else "")
+    card.before_after = ba
+    parts = [f"before/after by {method}: {ba.before.period} {shown(ba.before.value, ba.unit)} -> "
+             f"{ba.after.period} {shown(ba.after.value, ba.unit)}; baseline {ba.baseline}"]
+    parts += result.notes
+    if ba.needs_confirmation:
+        parts.append("CONFIRM the period: " + " | ".join(ba.alternatives))
+    return "; ".join(parts)
+
+
 async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyReport:
-    """Mutates `cards`: short explanation, topic, compare per card; the hook question. Never raises for the model."""
+    """Mutates `cards`: short explanation, topic, the fact's comparison per card; the hook question.
+    Never raises for the model.
+
+    The comparison variant is decided by rule first (`datapoints.fact_variant`), and a
+    before/after is built only from the (value, period) candidates read from the evidence."""
 
     for card in cards.cards:
         if not card.pipeline_explanation:
             card.pipeline_explanation = card.explanation
+        card.fact_variant = fact_variant(card)
+    extracted = {card.id: extract_candidates(card) for card in cards.cards if card.fact_variant == "before_after"}
     included = cards.included()
     lead = included[0] if included else (min(cards.cards, key=lambda c: c.start_ms) if cards.cards else None)
     if not cards.cards:
@@ -545,7 +619,7 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
         # falling back to truncated copy for the whole clip.
         for _attempt in range(COPY_ATTEMPTS):
             try:
-                reply = await chat.complete(copy_system(cards), copy_request(cards, lead.id if lead else ""))
+                reply = await chat.complete(copy_system(cards), copy_request(cards, lead.id if lead else "", extracted))
             except Exception as exc:  # a vendor failure must not lose the analysis
                 reason = f"chat call failed ({type(exc).__name__}: {str(exc)[:120]})"
                 continue
@@ -558,10 +632,13 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
         for card in cards.cards:
             _fallback(card, reason)
             report.fallback_cards[card.id] = reason
+            if card.id in extracted:
+                card.copy_note += "; " + apply_before_after(card, cards.context, None, extracted[card.id], "rules")
         if lead is not None:
             cards.editorial.headline = editorial.template_headline(lead)
         if chat is not None:
             report.warnings.append(f"video copy: {reason}; every card uses its explanation cut to fit")
+        report.warnings.extend(confirmation_warnings(cards))
         return report
 
     report = CopyReport(origin=f"model {chat.name}")  # type: ignore[union-attr]
@@ -572,6 +649,8 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
         if entry is None:
             _fallback(card, "the model skipped this card")
             report.fallback_cards[card.id] = "skipped"
+            if card.id in extracted:
+                card.copy_note += "; " + apply_before_after(card, cards.context, None, extracted[card.id], "rules")
             continue
         notes: list[str] = []
         text = strip_citations(str(entry.get("explanation") or ""))
@@ -590,18 +669,22 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
                 notes.append(f"topic rejected ({topic_problem})")
             else:
                 card.topic = topic
-        compare, compare_problem = parse_compare(entry.get("compare"), card)
-        if compare is not None:
-            card.compare = compare
-            notes.append("compare from the evidence")
-        elif compare_problem:
-            notes.append(f"compare rejected ({compare_problem})")
-        ba, ba_problem = parse_before_after(entry.get("before_after"), card)
-        if ba is not None:
-            card.before_after = ba
-            notes.append("before/after from the evidence")
-        elif ba_problem:
-            notes.append(f"before/after rejected ({ba_problem})")
+        notes.append(f"variant {card.fact_variant} (by rule)")
+        if card.fact_variant == "said_vs_data":
+            compare, compare_problem = parse_compare(entry.get("compare"), card)
+            if compare is not None:
+                card.compare = compare
+                notes.append("compare from the evidence")
+            elif compare_problem:
+                notes.append(f"compare rejected ({compare_problem})")
+        elif entry.get("compare") not in (None, "", {}):
+            notes.append("compare ignored: the quote has no spoken figure")
+        if card.fact_variant == "before_after":
+            choice = entry.get("before_after")
+            method = "model" if isinstance(choice, dict) and (choice.get("before") or choice.get("after")) else "rules"
+            notes.append(apply_before_after(card, cards.context, choice, extracted[card.id], method))
+        elif entry.get("before_after") not in (None, "", {}):
+            notes.append(f"before/after ignored: the variant is {card.fact_variant}")
         context_beat, context_problem = parse_context(entry.get("context"), card, cards.context.date)
         if context_beat is not None:
             card.context_beat = context_beat
@@ -630,7 +713,17 @@ async def write_video_copy(cards: CardsFile, chat: ChatClient | None) -> CopyRep
         else:
             cards.editorial.headline = headline
             report.headline = headline
+    report.warnings.extend(confirmation_warnings(cards))
     return report
+
+
+def confirmation_warnings(cards: CardsFile) -> list[str]:
+    return [
+        f"{card.id}: before/after needs confirmation: the evidence dates a value differently in different snippets; "
+        "see before_after.alternatives"
+        for card in cards.cards
+        if card.include and card.before_after is not None and card.before_after.needs_confirmation
+    ]
 
 
 def tidy_headline(text: str) -> str:
@@ -675,72 +768,55 @@ def normalize_period(label: str) -> str:
     return str(period.year)
 
 
-def period_problem(label: str, card: Card) -> str | None:
-    """A period on screen must be one the evidence gives, at the evidence's precision."""
+def parse_before_after(raw: object, card: Card, context: ClipContext | None = None) -> tuple[BeforeAfter | None, str | None]:
+    """A before/after from a pick among the candidates: ids (`{"before": "p1", "after": "p2"}`) or,
+    for older replies and reviewer tools, values with their periods. A value is accepted only with
+    the period the evidence attaches to that same value."""
 
-    normalized = normalize_period(label)
-    if not normalized:
-        return f"no period in {label!r}"
-    period = parse_period(re.sub(r"(\d)\.(er|º|°|o)\b", r"\1\2", normalized))
-    assert period is not None
-    evidence = evidence_text(card)
-    found = periods_in(evidence)
-    if not any(p.year == period.year for p in found):
-        return f"{label!r} is not a period of the evidence"
-    precise = [p for p in found if p.precise and p.year == period.year]
-    if precise and not period.precise:
-        return f"{label!r} is less precise than the evidence ({precise[0].short()})"
-    if period.precise and not period_in(evidence, period):
-        return f"{label!r} is not a period of the evidence"
-    return None
-
-
-def parse_before_after(raw: object, card: Card) -> tuple[BeforeAfter | None, str | None]:
     if raw in (None, "", {}):
         return None, None
     if not isinstance(raw, dict):
         return None, "before_after is not an object"
-    names = {source.name.lower(): source.name for source in card.sources}
-    if card.primary_source is not None and card.primary_source.name.strip():
-        names[card.primary_source.name.strip().lower()] = card.primary_source.name.strip()
-    source = names.get(str(raw.get("source") or "").strip().lower())
-    if source is None:
-        source = card.primary_source.name.strip() if card.primary_source is not None and card.primary_source.name.strip() else None
-    if source is None:
-        return None, "before_after.source is not one of the card's sources"
-    data_text = " ".join([card.pipeline_explanation or card.explanation] + [s.title for s in card.sources]
-                         + ([card.primary_source.figure] if card.primary_source is not None else []))
-    points = []
+    extracted = extract_candidates(card)
+    candidates = extracted[0]
+    choice: dict = {"label": raw.get("label") or ""}
     for side in ("before", "after"):
         item = raw.get(side)
+        if isinstance(item, str):
+            choice[side] = item
+            continue
         if not isinstance(item, dict):
             return None, f"before_after.{side} is missing"
         try:
             value = float(item.get("value"))  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return None, f"before_after.{side}.value is not a number"
-        if not _has_value(data_text, value):
-            return None, f"before_after.{side}.value {value:g} is not a figure in the explanation or sources"
+        same = [c for c in candidates if round(c.value, 6) == round(value, 6)]
+        if not same:
+            return None, f"before_after.{side}.value {value:g} is not a value next to a period in the evidence"
         label = str(item.get("period") or "")
-        problem = period_problem(label, card)
-        if problem:
-            return None, f"before_after.{side}: {problem}"
-        points.append(Point(period=normalize_period(label), value=value))
-    unit = str(raw.get("unit") or "").strip()
-    ba = BeforeAfter(before=points[0], after=points[1], unit=unit, label=" ".join(str(raw.get("label") or "").split())[:24],
-                     source=source)
-    problem = ba.problem()
-    if problem:
-        return None, f"before_after {problem}"
-    for point in points:
-        shown = editorial.value_text(point.value, unit)
+        normalized = normalize_period(label)
+        period = parse_period(re.sub(r"(\d)\.(er|º|°|o)\b", r"\1\2", normalized)) if normalized else None
+        if period is None:
+            return None, f"before_after.{side}: no period in {label!r}"
+        match = [c for c in same if c.period == period]
+        if not match:
+            dated = ", ".join(display_period(c.period) for c in same)
+            return None, f"before_after.{side}: the evidence gives {value:g} for {dated}, not {label!r}"
+        choice[side] = match[0].id
+    result = resolve_pair(card, context or ClipContext(), choice, extracted)
+    if result.problem:
+        return None, result.problem
+    label = " ".join(str(raw.get("label") or "").split())
+    if label and unbacked(label, evidence_text(card)):
+        return None, f"before_after.label has figures not in the evidence: {', '.join(unbacked(label, evidence_text(card)))}"
+    ba = before_after_from(result, card, label)
+    if ba is None:
+        return None, "before_after.source is not one of the card's sources"
+    for point in (ba.before, ba.after):
+        shown = editorial.value_text(point.value, ba.unit)
         if len(shown) > editorial.BA_VALUE_MAX_CHARS:
             return None, f"before_after value {shown!r} is over {editorial.BA_VALUE_MAX_CHARS} characters on screen"
-        if len(point.period) > editorial.PERIOD_LABEL_MAX_CHARS:
-            return None, f"before_after period {point.period!r} is over {editorial.PERIOD_LABEL_MAX_CHARS} characters"
-    loose = unbacked(ba.label, evidence_text(card))
-    if loose:
-        return None, f"before_after.label has figures not in the evidence: {', '.join(loose)}"
     return ba, None
 
 

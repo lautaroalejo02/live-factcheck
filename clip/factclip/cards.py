@@ -220,6 +220,13 @@ class BeforeAfter(_Strict):
     unit: str = ""
     label: str = ""
     source: str = ""
+    # Analyze's account, for the reviewer (render does not read them). `needs_confirmation` is
+    # true when the evidence dated one of the two values differently in different snippets;
+    # a final render is refused until a person checks the primary document and sets it false.
+    needs_confirmation: bool = False
+    baseline: str = ""  # which baseline was used and why
+    alternatives: list[str] = Field(default_factory=list)  # the conflicting (value, period) readings
+    method: str = ""  # model | rules | reviewer
 
     def problem(self) -> str | None:
         if not self.before.period.strip() or not self.after.period.strip():
@@ -229,6 +236,18 @@ class BeforeAfter(_Strict):
         if not self.source.strip():
             return "needs a `source`"
         return None
+
+
+class EvidenceSnippet(_Strict):
+    """One search result the verdict was judged on (or the primary-domain follow-up found), as
+    analyze saw it. The before/after candidates are read from these; render ignores them."""
+
+    n: int = Field(ge=1)  # its number in the rendered evidence ("[2]"); follow-ups continue the count
+    title: str = ""
+    url: str = ""
+    date: str = ""
+    text: str = ""
+    origin: Literal["verdict", "followup"] = "verdict"
 
 
 class ContextBeat(_Strict):
@@ -291,6 +310,10 @@ class Card(_Strict):
     # not be confirmed against the statement date (see `factclip.period`). Render ignores both.
     evidence_dates: list[str] = Field(default_factory=list)
     period_flags: list[str] = Field(default_factory=list)
+    # The snippets of the evidence (see EvidenceSnippet) and the comparison the rules chose
+    # for the fact: said_vs_data (a spoken figure), before_after (a change without one), single.
+    evidence: list[EvidenceSnippet] = Field(default_factory=list)
+    fact_variant: str = ""
 
     @model_validator(mode="after")
     def _check(self) -> "Card":
@@ -518,6 +541,11 @@ def advisories(cards: CardsFile) -> list[str]:
         )
     for card in included:
         notes.extend(primary_source_advisories(card))
+    for card in included:
+        ba = card.before_after
+        if ba is not None and ba.needs_confirmation:
+            notes.append(f"{card.id}: CONFIRM the before/after periods (a final render is refused until "
+                         f"before_after.needs_confirmation is false): {' | '.join(ba.alternatives)}")
     for card in included:
         for flag in card.period_flags:
             notes.append(f"{card.id}: period not confirmed: {flag}")

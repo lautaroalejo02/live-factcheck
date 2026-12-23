@@ -75,7 +75,8 @@ OPEN_FRAMES = 45  # the large opening, then it settles into the claim bar
 BAR_MOVE_FRAMES = 8
 FINAL_FRAMES = 90  # the final card
 CONTEXT_MIN_FRAMES = 75
-VERDICT_TARGET_FRAMES = 300  # the verdict should land by about 10 s
+VERDICT_TARGET_FRAMES = 330  # the verdict should land by about 11 s (a soft 7-11 s range)
+VERDICT_HARD_FRAMES = 360  # past about 12 s the cut should start later
 TOTAL_TARGET_FRAMES = (540, 750)  # 18-25 s for one claim
 COVER_BEFORE_END_MS = 300  # the cover frame: near the end of the lead quote
 PUNCH_FIRST = 1.04
@@ -776,8 +777,8 @@ def build_timeline(
     for card_id in pacing_info.deferred:
         warnings.append(f"{card_id} needed a still over {pacing.max_still / fps:.1f} s; it is shown after the out point instead")
     first = next((beat for beat in beats if not beat.final), None)
-    if first is not None and first.v > VERDICT_TARGET_FRAMES:
-        warnings.append(f"the verdict lands at {first.v / fps:.1f} s, past the {VERDICT_TARGET_FRAMES / fps:.0f} s target: "
+    if first is not None and first.v > VERDICT_HARD_FRAMES:
+        warnings.append(f"the verdict lands at {first.v / fps:.1f} s, past about {VERDICT_HARD_FRAMES / fps:.0f} s: "
                         "move cut.in_ms to a later clause start")
     if beats and not TOTAL_TARGET_FRAMES[0] <= total <= TOTAL_TARGET_FRAMES[1]:
         warnings.append(f"the video is {total / fps:.1f} s; the target for one claim is "
