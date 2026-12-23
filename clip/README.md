@@ -1,6 +1,6 @@
 # factclip: vertical debunk videos from a local clip
 
-An offline tool. Give it a short video you already have on disk (a saved TikTok, Reel, or a cut of a broadcast). It transcribes the clip, runs the same fact-check pipeline as the live backend, and writes `cards.json` for a person to check. After review it renders a 1080x1920 (9:16) mp4 with the original audio in the "Al dato" design (`design/TIKTOK-V2.md`, prototype `design/tiktok-v2.html`): the speaker full frame, a hook question, word-by-word captions, one verdict word per claim with a short sound cue, then one sourced fact (a said-versus-data comparison when reviewed figures allow it). The last fact is the end card. It also writes a cover image. The first design ("En foco", `design/TIKTOK-MOTION.md`) has been replaced; there is no switch back to it.
+An offline tool. Give it a short video you already have on disk (a saved TikTok, Reel, or a cut of a broadcast). It transcribes the clip, runs the same fact-check pipeline as the live backend, and writes `cards.json` for a person to check. After review it renders a 1080x1920 (9:16) mp4 with the original audio in the "Al dato" design (`design/TIKTOK-V2.md`, prototype `design/tiktok-v2.html`): cut to the claim (no stray words before it, no fragment after it), the speaker full frame under an identity strip ("PÉREZ · 1 MAR 2026"), the attributed claim as the opening ("PÉREZ: «No aumentó el desempleo»"), word-by-word captions, one verdict word per claim with a short sound cue, one sourced fact (a before/after pair with periods, or said versus data), an optional later-data line, and a final card that carries the claim, the verdict, the source and the disclosure. It also writes a cover image and a narration script you can record and mix back in with `render --voice`. The first design ("En foco", `design/TIKTOK-MOTION.md`) has been replaced; there is no switch back to it.
 
 The tool takes local files only. It never downloads a video.
 
@@ -51,7 +51,7 @@ python -m factclip render clip.mp4 clip-factclip/cards.json    # -> final.mp4 (r
 python -m factclip render clip.mp4 clip-factclip/cards.json --draft   # watermarked preview
 ```
 
-Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Analyze and run also take the speaker context, `--speaker "Nombre"`, `--speaker-role`, `--date` (YYYY-MM-DD; a free-text date is shown but cannot be checked), `--event`, `--country`, `--term-start` and `--context` (see "Speaker context" below), which name the main speaker on the cards, build the hook kicker and tell the checks whose term and which date are meant (with `--item` they default to the queue item's speaker, date and context sentence); `--max-cards N` (findings included by default; about three per 45 s otherwise) and `--min-confidence X` (cards below it are not included by default; 0.75 unless set). Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`.
+Useful flags: `--providers mock|live|auto`, `--ledger PATH` (keeps the claim cache in a DuckDB file; the default is in memory), `--keep-frames DIR`, `--crf`, `--preset`, and `-o` on every stage. Analyze and run also take the speaker context, `--speaker "Nombre"`, `--speaker-role`, `--date` (YYYY-MM-DD; a free-text date is shown but cannot be checked), `--event`, `--country`, `--term-start` and `--context` (see "Speaker context" below), which name the main speaker on the cards, build the hook kicker and tell the checks whose term and which date are meant (with `--item` they default to the queue item's speaker, date and context sentence); `--max-cards N` (findings included by default; about three per 45 s otherwise) and `--min-confidence X` (cards below it are not included by default; 0.75 unless set). `--speaker-short NAME` sets the name on the identity strip (default: the last word of `--speaker`). Render and run also take `--style pulso|indice|noche` (series look, default `pulso`), `--no-sfx`, `--no-cover`, `--low-motion` and `--workers N`. `render --voice take.m4a` mixes a recording you made over the fact and context (see "Voice track").
 
 ### Try it with no key
 
@@ -66,7 +66,21 @@ cd clip/samples/out
 
 `fill_review.py` plays the reviewer for the sample: it adds a topic, an excerpt and a period to each card, fact copy within the limits, the comparison figures for the inflation card and the `EJEMPLO FICTICIO` flag. `--all` includes every card (three findings), `--one` keeps only the first. It does not mark anything reviewed.
 
-The sample is an invented exchange spoken by `say`, in a horizontal (1280x720) and a vertical (720x1280) version. Its frames show a test pattern with a seconds counter and the audio waveform. The transcript has exact turn times and `gold` answers for the mock providers.
+For the cut-to-the-claim edit there is a second sample: one fictional minister, one claim in three clauses, a stray "…el trabajo." before it and a cut-off "El análisis es muy simple: cuando" after it, with a fake broadcaster badge in the top-right corner:
+
+```bash
+backend/.venv/bin/python clip/samples/make_claim_sample.py   # writes clip/samples/out-claim/ (needs Chrome, ffmpeg, say)
+cd clip/samples/out-claim
+F=../../../backend/.venv/bin/factclip
+$F analyze claim-horizontal.mp4 --transcript transcript.json --providers mock --no-primary-source \
+   --speaker "Ana Pérez" --date 2026-03-01 --event "Entrevista radial"
+../../../backend/.venv/bin/python ../fill_review.py claim-horizontal-factclip/cards.json --claim   # before/after, context, INDEC
+$F review claim-horizontal-factclip/cards.json --video claim-horizontal.mp4
+$F render claim-horizontal.mp4 claim-horizontal-factclip/cards.json --draft
+$F render claim-horizontal.mp4 claim-horizontal-factclip/cards.json --draft --voice voice.m4a -o claim-horizontal-factclip/draft-voice.mp4
+```
+
+The first sample is an invented exchange spoken by `say`, in a horizontal (1280x720) and a vertical (720x1280) version. Its frames show a test pattern with a seconds counter and the audio waveform. The transcript has exact turn times and `gold` answers for the mock providers.
 
 ## Stage 1: analyze
 
@@ -177,7 +191,9 @@ This is the checkpoint. The video publicly labels a real person's statement, so 
 | `include` | `false` drops the card from the video. |
 | `reviewed` | `true` once you have checked the quote against the audio, the verdict, the explanation, and the sources. Render refuses any included card that is still `false`, unless you pass `--draft`. `review --approve` sets it on every included card, after asking. |
 | `start_ms`, `end_ms` | Move the card. The verdict lands four frames after `end_ms` (and at least 36 frames after `start_ms`), at the first clean boundary: no word in the 4 frames before it or the 70 ms after it. At least 400 ms apart, and the card must start inside the video. |
-| `quote` | The words shown in quotation marks. Keep them verbatim; review warns when they are not in the transcript. Aim for under 140 characters. |
+| `quote` | What was said, verbatim (review warns when it is not in the transcript). The caption quotes it in full; the screen shows the shorter `editorial.headline` taken from it. Without a `cut`, aim for under 140 characters. |
+| `before_after` | Optional. Two values of the same measure at two periods, see "Before/after and context". |
+| `context_beat` | Optional. A labelled line after the fact (`DESPUÉS: 8,3 % (3.er trim. 2026)`); empty `text` turns it off. |
 | `verdict` | `refuted`, `misleading`, `supported`, `uncertain`. On screen: FALSO, ENGAÑOSO, VERDADERO, NO SE PUEDE / SABER, each with its own shape (octagon with a cross, triangle, circled check, a question mark). |
 | `label` | Optional display word from a small allowed list: only `misleading` has a choice, `ENGAÑOSO` (default) or `EXAGERADO`. Anything else is an error. The shape stays the verdict's. When a Chequeado rating names an allowed label, review prints it as a SUGGESTION; it is never applied for you. |
 | `explanation` | The sourced fact on screen when there is no comparison: at most 9 words and 42 characters, two lines of 21, in Rioplatense Spanish. Analyze's video-copy step writes it within those limits (see Stage 1); review and render name any element over its limit. Render still draws it (condensed), never crashes. Each word adds `editorial.read_s_per_word` of reading time. |
@@ -192,7 +208,8 @@ This is the checkpoint. The video publicly labels a real person's statement, so 
 | `topic` | Optional. The short subject (at most 4 words and 22 characters, "Inflación interanual") shown above the verdict as it lands. Empty uses the claim cut to 22 characters; review flags it. |
 | `compare` | Optional. Reviewed figures for the comparison bars, see below. |
 | `speakers` | Display names. An empty name hides the speaker line. A diarization id is never shown. `--speaker` fills the main speaker's. |
-| `context` | `speaker`, `speaker_role`, `date`, `event`, `country`, `term_start`, `note` as given to analyze. Informational; the kicker is already written into `editorial.hook_kicker`. |
+| `context` | `speaker`, `speaker_short`, `speaker_role`, `date`, `event`, `country`, `term_start`, `note` as given to analyze. The identity strip reads `speaker_short` (or the last word of `speaker`) and `date`; `event` is its optional second line (at most 32 characters). |
+| `cut` | The part of the source the video plays, see "Cut". |
 | `evidence_dates`, `period_flags` | One date (or `undated`) per search result the verdict was judged on, and why the card's period could not be confirmed against `context.date`. For you; render ignores both. Review prints the flags of every card. |
 | `confidence`, `escalated`, `utterance_id`, `note` | Information from analyze, plus a free note. Render ignores them. |
 | `transcript` | Drives the word-by-word captions, with each word's own `start_ms`. Fix a misheard word here (`text` and the word's `text`). |
@@ -200,13 +217,40 @@ This is the checkpoint. The video publicly labels a real person's statement, so 
 | `framing` | Optional. How the source fills the vertical frame, see below. |
 | `video` | Written by analyze. Render checks that the clip's duration matches, within 0.5 s. |
 
-`factclip review` prints, under each card, the primary source (name, document, period and figure, URL or "none found; never invented", VERIFIED or UNVERIFIED, how it was found) and every intermediary, and lists among the things to look at every UNVERIFIED attribution and every primary document dated after the statement. It also lists copy over its limit (element, length and limit), cards without sources, quotes not found in the transcript, overlapping cards, incomplete comparisons, missing topics, hook figures the lead card does not back and label suggestions. It prints the on-screen copy that will render (flag, hook lines, cover), the framing (mode, focus, scale, the source window that stays visible and where the eyes land) and how long the video will be and why: each finding's verdict frame, the still inserted for its reading time, and whether the cap cut them. `review --preview --video clip.mp4` also writes `framing.png`: the placed first frame with the platform zones in red, the face box in green and the eye target in yellow.
+`factclip review` prints the cut and why (what it drops before and after), the on-screen copy (identity strip, opening, claim headline, question alternative, cover time), the picture checks (softness, a possible broadcaster logo in a corner and whether the crop shows it), and the structure second by second with the total length, the verdict time against the 7-10 s target and the silent time. It writes `narration.txt` next to `cards.json` (see "Voice track"). Under each card it prints the video fact (before/after, comparison or prose), the context line, the primary source (name, document, period and figure, URL or "none found; never invented", VERIFIED or UNVERIFIED, how it was found) and every intermediary, and lists among the things to look at every UNVERIFIED attribution and every primary document dated after the statement. It also lists copy over its limit (element, length and limit), cards without sources, quotes not found in the transcript, overlapping cards, incomplete comparisons, missing topics, hook figures the lead card does not back and label suggestions. It prints the on-screen copy that will render (flag, hook lines, cover), the framing (mode, focus, scale, the source window that stays visible and where the eyes land) and how long the video will be and why: each finding's verdict frame, the still inserted for its reading time, and whether the cap cut them. `review --preview --video clip.mp4` also writes `framing.png`: the placed first frame with the platform zones in red, the face box in green and the eye target in yellow.
+
+### Cut (`cut`)
+
+```json
+"cut": {"enabled": true, "in_ms": 3699, "out_ms": 11938, "method": "auto", "card": "c1", "kept_clause": false,
+        "reasons": ["in at 3.70 s: the start of the clause that leads into the claim ...", "out at 11.94 s: ..."],
+        "dropped_before": "… trabajo. Pese a lo que dicen los críticos,", "dropped_after": "El análisis es muy simple: cuando"}
+```
+
+Analyze proposes it around the lead claim from word timings: sentence punctuation, clause punctuation, pauses (700 ms ends a sentence, 250 ms a clause) and speaker changes.
+
+- **In**: the start of the sentence that leads into the claim, or of a later clause in it, never inside the previous word. The earliest start that puts the verdict by 10 s wins. A clause inside the quote may open the video ("Pese a lo que dicen los críticos," can go), never past the clause where the claim headline starts ("no aumentó" cannot).
+- **Out**: the end of the claim's sentence, or of its clause when the sentence runs on more than 6 s past the claim. A following clause that qualifies it ("pero", "salvo", "sino", ..., or the "sino" a "no solo" waits for) is kept, and `kept_clause` flags it.
+
+Source speech is heard only inside `[in_ms, out_ms)`; it fades out over 120 ms at `out_ms`. After that the source picture keeps playing muted under the verdict and the fact, and when the source runs out its last frame is held. Move `in_ms` and `out_ms` freely; `"enabled": false` plays the whole clip. Cards entirely outside the cut are left out of the video, and review says so.
+
+### Before/after and context
+
+```json
+"before_after": {"before": {"period": "3.er trim. 2023", "value": 5.7}, "after": {"period": "3.er trim. 2025", "value": 6.6},
+                 "unit": "%", "label": "el desempleo", "source": "INDEC"},
+"context_beat": {"label": "DESPUÉS", "text": "8,3 % (3.er trim. 2026)"}
+```
+
+For a claim with no spoken figure ("no aumentó el desempleo"), the fact shows two values side by side, each under its period at the evidence's precision, and the source line becomes "Fuente: INDEC (EPH)". `source` must be one of the card's sources or its primary source, the periods must differ, and the verdict must not be `uncertain`; otherwise the card shows its explanation and review says why. The said-versus-data `compare` stays for claims with a figure. The video-copy step picks the variant and takes both values and periods only from the evidence; a value that is not in it is dropped. `context_beat` adds one labelled line after the fact (`DESPUÉS`, `ANTES` or `CONTEXTO`, at most 40 characters). It is never the basis of the verdict, and the caption says so.
 
 ### Framing (`framing`, optional)
 
 ```json
-"framing": {"mode": "fill", "focus_x": 0.5, "focus_y": 0.30}
+"framing": {"mode": "fill", "focus_x": 0.5, "focus_y": 0.30, "zoom": 1.0, "punch_in": true}
 ```
+
+`zoom` (1-2) enlarges the shot beyond what the mode needs, to push a corner logo or a second person out of the crop. `punch_in: false` turns off the two slow pushes (to 1.04 by the verdict, to 1.08 by the final card).
 
 The tool cannot detect faces. `focus_x` and `focus_y` are where the speaker's eyes are, as fractions of the source width and height; render puts that point at (500, 552) of the 1080x1920 frame, clamped so the picture always covers it.
 
@@ -238,43 +282,55 @@ The head should stay inside x 100-880, y 260-800; the face box in `review --prev
 ### On-screen copy (`editorial`, optional)
 
 ```json
-"editorial": {"series": "", "hook": true, "hook_kicker": "", "hook_question": "", "freeze": true,
-              "read_min_s": 2.5, "read_s_per_word": 0.4, "max_overrun_s": 15.0, "read_floor_s": 3.0}
+"editorial": {"series_mark": "AL DATO", "series": "", "hook": true, "hook_style": "claim", "headline": "",
+              "hook_question": "", "cover_ms": null, "max_still_s": 0.9, "freeze": true,
+              "read_min_s": 2.5, "read_s_per_word": 0.4, "read_floor_s": 3.0}
 ```
 
-Analyze fills `hook_question` (video copy) and `hook_kicker` (speaker context) when it can; edit or empty them freely.
+Analyze fills `headline` and `hook_question` (video copy) when it can; edit or empty them freely.
 
 | Field | Use, and the template when empty |
 | --- | --- |
-| `series` | The flag at the top left (`EJEMPLO FICTICIO`), at most 18 characters. Empty: the kicker when it fits, else no flag. |
-| `hook_question` | At most 7 words and 36 characters (three lines of 15). Empty: `¿De verdad 800 casas?` from the lead card's `compare.said` and `unit`; without figures, `¿Es cierto lo que dijo?`. The figure gets the large accent line. Editorial copy, never a quotation. |
-| `hook_kicker` | The lead speaker's display name, or a confirmed role or date. Shown in the flag when `series` is empty. |
-| `cta`, `punch` | Ignored (version 1 only). Kept so older files still load. |
+| `series_mark` | The small lime box before the identity strip, on every frame. |
+| `series` | An extra label under the strip (`EJEMPLO FICTICIO`), at most 18 characters. Empty: none. |
+| `hook_style` | `claim` (default): the opening is the attributed claim, `PÉREZ: «No aumentó el desempleo»`, large for 1.5 s, then a bar that stays through the verdict and the final card. `question`: `¿Es cierto que no aumentó el desempleo?`. |
+| `headline` | The claim as shown, at most 32 characters. It must be the quote's own words in the same order: it may skip up to 5 words inside the span it covers, must keep every negation of that span and must not start right after one, so the meaning and polarity cannot change. Empty: the quote's clause closest to the claim, by rule. Review names any headline that fails. |
+| `hook_question` | For `hook_style: question`, at most 9 words and 44 characters, asked positively ("¿Es cierto que …?") so the verdict word answers it. A question that opens on a negation is refused. |
+| `cover_ms` | Source time of the cover frame. Empty: about 300 ms before the end of the lead quote. |
+| `max_still_s` | The longest frozen frame inserted mid-video (default 0.9 s). `max_overrun_s` caps all of them together (default 15 s). |
+| `hook` | `false` skips the large opening; the claim bar still shows. |
+| `hook_kicker`, `cta`, `punch` | Not drawn by this design; kept so older files still load. |
 
-Pacing: each finding holds its evidence for `max(3 s, read_min_s, words × read_s_per_word)` after the fact appears. When the pause after the claim is shorter than the beat, a still of the frame before the verdict is inserted (with silence under it) for the missing frames, so nobody keeps talking under the evidence. When the stills would add more than `max_overrun_s`, every reading time above the floor is cut by one factor, never below `read_floor_s` (and never below 3 s); review says when, and when even the floor leaves it over the cap. `freeze: false` never inserts a still: a finding waits for a pause long enough to hold it, or the end of the clip. `hook: false` drops the opening question.
+Pacing: each finding holds its fact for `max(3 s, read_min_s, words × read_s_per_word)` after it appears, then its context line (at least 2.5 s) when set. A finding is shown in the pause after its claim when the pause, plus a still of at most `max_still_s`, holds its whole beat. Otherwise it waits for the out point: after it the findings run back to back over the muted picture, then the final card (3 s), then the video ends. Source speech never resumes after a verdict. `freeze: false` never inserts a mid-video still.
 
 ## Stage 3: render
 
 ### What the video does
 
-Times are output frames at 30 fps; `design/TIKTOK-V2.md` has the full score and `design/tiktok-v2.html` the prototype. V is a finding's verdict frame, D = V + 42 (V + 48 with a single finding) its fact.
+Times are output frames at 30 fps. V is a finding's verdict frame, D = V + 42 (V + 48 with a single finding) its fact. The amended design is in `design/TIKTOK-V2.md` ("Amendments"); the sample above comes out at verdict 8.2 s, total 19.7 s.
 
-- **Speaker**: the source fills the frame (see "Framing"); nothing covers the face box.
-- **Hook** (frames 0-50): the question in three lines with the figure large in the accent color, and a short rising cue at frame 5. When speech starts before frame 45, a compact hook sits under the first caption instead, so no opening word is hidden.
-- **Captions**: pages of 1-3 words and at most 15 characters (a quantity may stretch a page to 20 to stay with its unit), breaking at pauses of 600 ms and phrase ends. The active word gets a solid highlight that changes at most three times a second; words under 5 frames apart share it. A page lingers 18 frames; the claim's last page stays through V − 1.
-- **Verdict impact** (V): the topic, then the verdict word on its colored ground with its shape, scaling in over 6 frames with a low thump and a short click at V + 4. One flash at most; never more than 3 per second.
-- **Fact** (D): the verdict moves up and shrinks; the comparison ("Dijo" / "El dato", the data in the accent) or one or two lines of prose appear, with the source line ("Fuente: INDEC · junio 2026") and a soft tick at D + 5.
-- **Several claims**: one beat per finding, the same layout each time. Between beats the speaker and captions return.
-- **End card**: the last finding's fact stays to the end. When speech follows the last finding, that finding comes back over a 3 s still of the last frame (no new cue). There is no recap and no call to action.
-- **Disclosure**: "Chequeo automático con revisión humana" on every frame; a draft shows "BORRADOR · SIN REVISIÓN" in the flag and "Chequeo automático".
-- **Sound**: cues synthesized at render time (sine sweeps with a 3 ms attack; no samples or music) at fixed levels under the speech; a cue that would land on a spoken word is muted. Speech is brought to about −16 LUFS and the mix is limited below −1 dBTP. `--no-sfx` keeps only the speech.
-- **Cover**: `<output>.cover.png`, 1080x1920: the frame before the first verdict, the flag, the hook question in two lines and the first verdict.
+- **Cut**: the video starts at the cut's in point and the source is heard until its out point (see "Cut").
+- **Identity strip** (every frame, top left): the series mark, `PÉREZ · 1 MAR 2026` (at most 24 characters: the date shortens to `MAR 2026`, then `2026`, then the name is cut; it is never dropped), the event as an optional second line and the `series` label.
+- **Opening** (frames 0-45): the attributed claim headline, large, then it settles into a bar above the verdict area that stays to the end. With `hook_style: question`, the positive question.
+- **Captions**: pages of 1-3 words and at most 15 characters, breaking at pauses of 600 ms and phrase ends. The active word gets a solid highlight that changes at most three times a second. The claim's last page stays through V − 1.
+- **Verdict impact** (V): the verdict word on its colored ground with its shape, scaling in over 6 frames with a low thump and a short click at V + 4, under the claim bar. One flash at most; never more than 3 per second.
+- **Fact** (D): the verdict moves up and shrinks; the before/after pair, the said-versus-data comparison or one or two lines of prose appear, with the source line and a soft tick at D + 5.
+- **Context** (optional): the labelled later-data line under the fact, with a soft tick.
+- **Final card** (3 s, last): a dark panel over the picture with the strip, the claim, the verdict, the fact, the source line, "Fuentes en el primer comentario" and, small, "Chequeo asistido por IA, revisado por una persona". No new cue. Then the video stops.
+- **Draft**: "BORRADOR · SIN REVISIÓN" above the strip on every frame.
+- **Picture**: two slow punch-ins on the same shot (1.00 to 1.04 by the first verdict, to 1.08 by the final card), a pure function of the frame number. The gradient darkens only where text sits.
+- **Sound**: cues synthesized at render time at fixed levels under the speech; a cue that would land on a spoken word is muted. Speech is brought to about −16 LUFS and the mix is limited below −1 dBTP. `--no-sfx` keeps only the speech.
+- **Cover**: `<output>.cover.png`, 1080x1920: the frame at `editorial.cover_ms` (default: just before the end of the lead quote) with the strip, the claim and the verdict.
 
 Text stays inside x 60-900 and y 180-1500, clear of TikTok, Reels and Shorts' right action column, top tabs and bottom caption area.
 
 Series looks (`--style`): `pulso` (lime accent, default), `indice` (paper accents, lime underline on the data), `noche` (peach accents, darker middle). Color never changes a verdict's meaning; the shape carries it. `--low-motion` uses fixed sizes, no word pop, rise or impact scale, and shows the evidence settled.
 
 Fonts: Anton (display) and Inter (text), both SIL Open Font License, bundled in `factclip/scene/fonts/` with their licenses and loaded from disk (no network). Anton is scaled so its cap height matches the prototype's Impact, so sizes in the spec carry over.
+
+### Voice track
+
+Review writes `narration.txt`: two or three sentences in the voice of the series ("Pérez dijo que no aumentó el desempleo. Eso es falso. Según el INDEC, el desempleo pasó de 5,7 por ciento en el tercer trimestre de 2023 a …"), with the time the fact, context and final card leave for it. Record it yourself and pass the file to `render --voice`. The voice starts 10 frames after the fact appears, is brought to the speech's loudness, and the source is ducked 14 dB under it; a recording longer than the room fades out 6 frames before the end, and render says so. No synthetic voice is made.
 
 ### Approach
 
@@ -284,6 +340,8 @@ Python decides everything (`timeline.py`, `timemap.py`); a canvas scene (`factcl
 - **Only frames that change are captured.** The scene replays every frame into a recording context; frames whose draw list equals the previous one's are not captured. Captures are split across several Chrome processes (`--workers`, default half the cores up to 6).
 - **ffmpeg does all the pixels of the source**: fps normalization, placement (scale and crop, or the blurred, dimmed fill for `fit` and `contain`), the segments of the time map (played runs trimmed, stills one cloned frame), and the overlay. Audio: each played run is cut and padded to its exact sample count (1,600 per frame) with 3 ms fades at the cuts, silence goes under each still, and the cue track is mixed without normalization.
 - **Deterministic**: no timers, transitions or network in the scene; every value is computed from the frame index.
+- **The cut's clock**: `cut_view` shifts every time to the in point and drops speech after the out point before the timeline is built; ffmpeg trims the source at the in point (picture and sound alike) and fades the sound out at the out point.
+- **Punch-ins**: ffmpeg `perspective` with cubic interpolation and a per-frame expression, so the push moves in sub-pixel steps (zoompan's whole-pixel crop stepped visibly at this speed).
 
 ### Speed
 
@@ -435,13 +493,13 @@ It refuses, with exit code 3, when: an included card is not reviewed; there is n
 | --- | --- |
 | `video.mp4` | Re-encoded: H.264 High profile, level 4.1, yuv420p, 1080x1920, 30 fps constant, CRF 18 capped at 12 Mb/s, BT.709 tags, AAC-LC 192 kb/s 48 kHz stereo, `+faststart` (moov first). Audio is loudness-normalized in two passes with ffmpeg `loudnorm` to −14 LUFS integrated, −1.5 dBTP true peak, LRA 11 (linear mode from the first pass's measurement). −14 LUFS is the usual short-form target; the platforms do not publish one. |
 | `cover.jpg` | The designed cover render wrote (`<video>.cover.png`), as JPEG; or a frame grabbed at `--cover-at`. |
-| `caption.txt` | Template text in Rioplatense Spanish: for each card "Nombre dijo: “cita”", the verdict with its mark and the explanation, "Chequeado lo calificó como «X»." when linked; then "Fuentes: ... Los links están en el primer comentario.", "Basado en un chequeo de Chequeado (chequeado.com)." when the item came from the queue, "Chequeo automático con revisión humana.", and the hashtags. No URLs (TikTok captions do not link). At most 2,200 UTF-16 units; when longer it drops later explanations, then shortens quotes. No model is called. |
-| `hashtags.txt` | Up to 6: `#chequeo`, the verdict (`#falso`, `#engañoso`, `#verdadero`), the speaker (`#CarlosBianco`), up to two Chequeado topics, `#datos`, `#argentina`. |
-| `sources.txt` | For each card with a known producer, its primary document first ("• INDEC — Mercado de trabajo ... (tercer trimestre de 2025): URL", or "[documento original no encontrado; dato citado por los intermediarios]"), then its intermediaries ("  vía Chequeado — título: URL"); then every other source URL once, plus the Chequeado article. The caption's "Fuentes:" line follows the same order ("INDEC (vía Chequeado)"). Paste it as the first comment or in the description. |
-| `checklist.md` | What export verified (all reviewed, final render, every card sourced, caption length, duration, Chequeado attribution) and what a person must tick: watched it all, quotes match the audio, disclosure visible, cover fair, right to use the clip, privacy chosen by hand, sources posted, Chequeado's rating reported accurately, and every tool/Chequeado disagreement resolved. |
+| `caption.txt` | Template text in Rioplatense Spanish, in this order: the search phrasing ("¿Es cierto que no aumentó el desempleo? Qué dijo Pérez y qué dice el INDEC."), the attributed claim with date and event, the verdict with its mark and the explanation, the data (before/after with periods, or said versus data), the context line marked as later data, "Fuentes: ..." (primary source first, "vía" the intermediaries), the full quote, "Chequeado lo calificó como «X»." when linked, the disclosure ("Chequeo asistido por IA, revisado por una persona. Los links están en el primer comentario.") and the hashtags. No URLs. At most 2,200 UTF-16 units; when longer it drops later explanations, then shortens the head, never the disclosure or the tags. No model is called. |
+| `hashtags.txt` | 3 to 5, specific: the topic (`#desempleo`), the person (`#Perez`), the series (`#AlDato`), the country and, if room, a second topic. |
+| `sources.txt` | Formatted as a first comment: "Fuentes del chequeo 👇", then for each card with a known producer, its primary document first ("• INDEC — Mercado de trabajo ... (tercer trimestre de 2025): URL", or "[documento original no encontrado; dato citado por los intermediarios]"), then its intermediaries ("  vía Chequeado — título: URL"); then every other source URL once, plus the Chequeado article, the full quote when the caption had to shorten it, and the disclosure. The caption's "Fuentes:" line follows the same order ("INDEC (vía Chequeado)"). Paste it as the first comment or in the description. |
+| `checklist.md` | What export verified (all reviewed, final render, every card sourced, caption length, duration, Chequeado attribution) and what a person must tick: watched it all, quotes match the audio, the disclosure on the final card and in the caption, the identity strip names the right person and date, cover fair, set the cover by hand in the app (at the time the checklist gives), right to use the clip, privacy chosen by hand, sources posted, Chequeado's rating reported accurately, and every tool/Chequeado disagreement resolved. |
 | `manifest.json` | ffprobe of `video.mp4`, loudness before, the cover used, the end card in ms, caption length, the `reference`, warnings. |
 
-The disclosure label ("Chequeo automático · con revisión humana") is burned in by render and repeated in the caption.
+The disclosure ("Chequeo asistido por IA, revisado por una persona") is on the final card and in the caption; the series mark is on every frame.
 
 ### Upload targets (checked 2026-12-21)
 
@@ -471,7 +529,7 @@ What the owner would need: a TikTok developer account and app, a privacy policy 
 ## Tests
 
 ```bash
-cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, framing and timeline, time map, analyze (mock), selection, context and period checks, video copy, primary source, run, discover, queue, export
+cd clip && ../backend/.venv/bin/python -m pytest      # transcript, cards, framing and timeline, time map, analyze (mock), selection, context and period checks, video copy, primary source, run, discover, queue, export, and the amended edit (cut, strip, headline, before/after, schedule, final card, caption, voice mix, picture checks)
 cd backend && .venv/bin/python -m pytest              # includes test_elevenlabs_batch.py
 ```
 
@@ -481,7 +539,11 @@ No test calls a vendor or Chequeado. The batch Scribe client is tested over `htt
 
 - The batch Scribe request follows the API reference as read on 2026-12-21. It has not been run against the live API. The reference gives no list of model ids (its examples use `scribe_v2`) and no maximum duration.
 - Turn segmentation and quote timing come from word timestamps. If diarization merges two people, fix `speaker_id` or the times by hand.
-- Findings are shown one at a time. When speech runs through a finding's boundary, it waits for the next clean pause (over a still of its own claim, with its `excerpt`). The overrun cap shortens reading times rather than dropping a finding.
+- Findings are shown one at a time. A finding that does not fit a pause plus a still of at most `max_still_s` waits for the out point (with its `excerpt`). Several such findings run back to back there, so a clip with many claims gets long; cut it shorter or drop cards.
+- The cut is a heuristic over word timings and punctuation. ASR punctuation and pauses decide sentence and clause boundaries, so a missing comma can move the in point; review prints the reasons, and `in_ms`/`out_ms` are meant to be edited. It never splits a word, but it can keep a clause that changes the reading ("sino …"); `kept_clause` flags that.
+- When the source ends before the final card, its last frame is held under the fact and the final card (the punch-in keeps moving). A longer clip keeps the picture playing; review prints the held time.
+- The corner-logo check samples 12 frames for static, high-contrast detail. A static background can trigger it and a semi-transparent or animated logo can escape it.
+- The headline check compares words, not meaning: it blocks a dropped or added negation and reordered words, but a skipped qualifier word inside the span can still pass. Read it against the quote.
 - Period guidance is a prompt and a date tag, not a proof. A judge can still read a source's period wrongly, so a card with confident `supported` and no flags is not verified; the flags only catch what dates and wording show. Evidence dates are the search results' own `date` fields: a source without one, a publication date that differs from the period it describes, and a verdict served from the claim cache (no new evidence recorded) all show up as "not confirmed" or go unnoticed.
 - `--term-start` is free text, and only a date, "mes de año" or a bare year is compared with source dates. Anything else is still given to the prompts but not checked.
 - The ranking is a keyword heuristic (figures, dates, measured quantities, doctrinal verbs). It can misjudge a card; that is why dropped cards stay in the file with the reason.
