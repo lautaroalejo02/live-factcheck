@@ -91,7 +91,7 @@ function oval(x, y, a, b, color) { c.fillStyle = color; c.beginPath(); c.ellipse
 // Amended layout (design/TIKTOK-V2.md, "Amendments"): the face stays clear, text sits on
 // the chest and below, the identity strip at the top left, the claim bar above the verdict.
 const BAR_KICK_Y = 812, BAR_Y = 878, CAPTION_Y = 1292, VERDICT_Y = 1127, SETTLED_Y = 990;
-const LABEL_Y = 1098, VALUE_Y = 1192, CREDIT_Y = 1300, CONTEXT_Y = 1378, FOOT_Y = 1392, DISCLOSE_Y = 1442;
+const LABEL_Y = 1086, VALUE_Y = 1192, CREDIT_Y = 1300, CONTEXT_Y = 1378, FOOT_Y = 1392, DISCLOSE_Y = 1442;
 function shade() { c.fillStyle = gradient; c.fillRect(0, 0, 1080, 1920); }
 
 function mark(shape) {
@@ -176,13 +176,15 @@ function proof(card, t) {
   const pop = (i) => (i && !LM ? 0.82 + 0.21 * ease(t, 5) - 0.03 * ease(t - 5, 4) : 1);
   if (card.ba) {
     const B = card.ba;
-    [[274, B.before, 140, paper], [677, B.after, 150, accent()]].forEach(([x, side, size, color], i) => {
-      type(side.period, x, LABEL_Y, 40, paper, 360, false, 9);
+    const sides = [[274, B.before, 140, paper], [677, B.after, 150, accent()]];
+    sides.forEach(([x, side, size, color], i) => {
       group(x, VALUE_Y + rise, pop(i), () => {
         type(side.value, 0, 0, size, color, 360, true, 13);
         if (i && S.style === 1) underline(side.value, size);
       });
     });
+    // The periods go on top of the values, so a popping value never covers its label.
+    sides.forEach(([x, side]) => type(side.period, x, LABEL_Y, 40, paper, 360, false, 9));
     type("→", 480, VALUE_Y - 10 + rise, 64, paper, 90, false, 9);
   } else if (card.pair) {
     const P = card.pair;

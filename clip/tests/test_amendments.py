@@ -422,3 +422,25 @@ def test_no_voice_plan_without_findings():
 def test_both_opening_styles_reach_the_scene(style):
     tl = build_timeline(sample(editorial={"hook_style": style}))
     assert tl.to_scene()["opening"]["style"] == style
+
+
+def test_caption_keeps_the_full_quote_when_the_video_starts_after_its_lead_in():
+    claim = timed(CLAIM, 1600, per_word=440, uid="t1")
+    cards = CardsFile.model_validate({
+        "video": {"width": 1280, "height": 720, "duration_ms": claim["end_ms"] + 3000},
+        "context": {"speaker": "Ana Pérez", "date": "2026-03-01"},
+        "cards": [unemployment_card(start_ms=1600, end_ms=claim["end_ms"])],
+        "transcript": [timed("el trabajo.", 0, uid="t0"), claim],
+    })
+    cards.cut = propose_cut(cards)
+    assert cards.cut.in_ms > 1600  # the video starts at "durante"
+    assert CLAIM in caption(cards, hashtags(cards))
+
+
+def test_zoom_filter_moves_in_sub_pixels():
+    from factclip.render import zoom_filter
+
+    tl = build_timeline(sample())
+    text = zoom_filter(tl)
+    assert text.startswith("perspective=") and "interpolation=cubic" in text and "eval=frame" in text
+    assert "zoompan" not in text

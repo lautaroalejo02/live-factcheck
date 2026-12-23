@@ -30,7 +30,7 @@ from pathlib import Path
 
 from factclip.cards import CardsFile, load_cards
 from factclip.chrome import Chrome
-from factclip.media import MediaError, MediaInfo, probe, require
+from factclip.media import MediaError, MediaInfo, probe, probe_audio, require
 from factclip.sfx import cue_track, write_wav
 from factclip.timeline import CANVAS_H, CANVAS_W, DEFAULT_STYLE, STYLES, Placement, Timeline, build_timeline
 
@@ -154,19 +154,23 @@ def zoom_expression(keys: list[tuple[int, float]], var: str = "on") -> str:
 
 
 def zoom_filter(timeline: Timeline) -> str:
-    """The slow punch-ins (A8) toward the eye point, deterministic in the frame number.
+    """The slow punch-ins (A8) toward the eye point, deterministic in the output frame number.
 
-    The frame is doubled first so zoompan's whole-pixel crop moves in half pixels."""
+    `perspective` maps a sub-pixel source rectangle onto the canvas with cubic interpolation,
+    so a push of 0.2 px per frame moves evenly. (zoompan rounds its crop to whole pixels: at
+    this speed the picture stepped every few frames, which reads as jitter.)"""
 
     keys = timeline.zoom
     if len(keys) <= 1 and abs(keys[0][1] - 1.0) < 1e-9:
         return ""
-    ex = min(max(timeline.placement.eye[0], 0), CANVAS_W) * 2
-    ey = min(max(timeline.placement.eye[1], 0), CANVAS_H) * 2
-    z = zoom_expression(keys)
+    ex = min(max(timeline.placement.eye[0], 0), CANVAS_W)
+    ey = min(max(timeline.placement.eye[1], 0), CANVAS_H)
+    z = f"({zoom_expression(keys)})"
+    left, right = f"{ex:.1f}-{ex:.1f}/{z}", f"{ex:.1f}+(W-{ex:.1f})/{z}"
+    top, bottom = f"{ey:.1f}-{ey:.1f}/{z}", f"{ey:.1f}+(H-{ey:.1f})/{z}"
     return (
-        f"scale={CANVAS_W * 2}:{CANVAS_H * 2}:flags=bicubic,"
-        f"zoompan=z='{z}':x='{ex:.1f}-{ex:.1f}/zoom':y='{ey:.1f}-{ey:.1f}/zoom':d=1:s={CANVAS_W}x{CANVAS_H}:fps={timeline.fps}"
+        f"perspective=x0='{left}':y0='{top}':x1='{right}':y1='{top}':x2='{left}':y2='{bottom}':"
+        f"x3='{right}':y3='{bottom}':interpolation=cubic:eval=frame"
     )
 
 
@@ -507,7 +511,7 @@ def render(
             cues_wav = write_wav(cue_track(timeline.cues, timeline.total_frames, timeline.fps), Path(tmp) / "cues.wav")
         plan = None
         if voice is not None:
-            voice_media = probe(voice)
+            voice_media = probe_audio(voice)
             if not voice_media.has_audio:
                 raise MediaError(f"{voice} has no audio")
             voice_loudness, _ = measure_loudness(voice, voice_media, voice_media.duration_ms)

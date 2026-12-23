@@ -256,16 +256,25 @@ def long_date(value: str) -> str:
 
 
 def heard_quote(cards: CardsFile) -> str:
-    """The words the video plays (inside the cut), else the lead card's quote."""
+    """The full quote for the caption: the lead card's quote and whatever the cut plays around
+    it (a kept "sino" clause), from the earlier start to the later end. The video may start
+    after the quote's lead-in; the caption never does."""
 
     lead = editorial.lead_card(cards)
+    if lead is None:
+        return ""
+    quote = " ".join(lead.quote.split())
     cut = cards.cut
     if cut is not None and cut.enabled:
+        start, stop = min(cut.in_ms, lead.start_ms), max(cut.out_ms, lead.end_ms)
         words = [w.text.strip() for turn in cards.transcript for w in turn.words
-                 if cut.in_ms - 1 <= w.start_ms < cut.out_ms and w.text.strip()]
-        if words:
-            return " ".join(words)
-    return " ".join(lead.quote.split()) if lead is not None else ""
+                 if start - 1 <= w.start_ms < stop and w.text.strip()]
+        heard = " ".join(words)
+        if heard and editorial.fold(quote) not in editorial.fold(heard):
+            return quote  # the transcript does not hold the quote as written: keep the reviewer's text
+        if heard:
+            return heard
+    return quote
 
 
 def search_line(cards: CardsFile) -> str:
